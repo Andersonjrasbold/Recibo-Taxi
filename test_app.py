@@ -4321,8 +4321,9 @@ check("politica: 2.4 do Caixa depois da localizacao, e as seguintes renumeradas"
       < _pol_cx.find("2.5 Recibos emitidos sem conta") < _pol_cx.find("2.6 Dados que"))
 check("politica: o que o Caixa guarda, de onde vem e a versao do app",
       "a observação que você escrever" in _pol_cx and "os litros de combustível quando houver" in _pol_cx
-      and "o código do recibo quando o lançamento veio de um recibo" in _pol_cx
-      and '"Só lançar no caixa" entram sozinhos' in _pol_cx and "versão 1.8 do app" in _pol_cx)
+      and "e, quando ele veio de um recibo, o código do recibo" in _pol_cx
+      and 'e as corridas que você encerra com "Só lançar no caixa". O app não busca recibos' in _pol_cx
+      and "versão 1.8 do app" in _pol_cx)
 # Na corrida com "Estimar valor" (o fluxo normal), a origem e o destino vao ao
 # servidor e ao Google (2.3): a 2.4 fala do que o lancamento leva, sem negar
 # isso, como o aviso do topo.
@@ -4352,6 +4353,40 @@ check("politica: retencao do Caixa com o prazo da limpeza e a exclusao da conta"
 check("politica: o prazo do lancamento apagado conta de quando o app avisa o servidor",
       f"sai do nosso servidor em até {A.LANCAMENTO_APAGADO_DIAS} dias, contados de quando o app nos avisa da exclusão"
       in _pol_cx)
+# Revisao de 28/11 (aprovada pelo dono): o app nunca busca recibos no servidor,
+# entao so entram sozinhos no Caixa os recibos emitidos pelo app no mesmo
+# aparelho; na primeira abertura do 1.8, os que ja estao no aparelho viram
+# receitas; e, quando a copia comeca, sobe tambem o que ja estava no Caixa.
+check("politica 2.4: so os recibos emitidos pelo app no mesmo aparelho entram sozinhos; os do site e de outro aparelho nao",
+      'entram sozinhos no Caixa os recibos que você emite pelo app no mesmo aparelho e as corridas que você encerra com'
+      ' "Só lançar no caixa"' in _pol_cx
+      and "O app não busca recibos no nosso servidor: os emitidos no site ou em outro aparelho não entram" in _pol_cx
+      and "os recibos que você emite e as corridas que você encerra" not in _pol_cx)
+check("politica 2.4: na primeira abertura do 1.8, os recibos que ja estao no aparelho viram receitas",
+      "Ao abrir a versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas" in _pol_cx)
+check("politica 2.4: quando a copia comeca, o app manda tambem o que ja estava no Caixa (o lancado antes e as receitas dos recibos)",
+      "Quando a cópia começar, o app manda ao nosso servidor também o que já estiver no Caixa: o que você lançou antes"
+      " dessa data e as receitas dos seus recibos" in _pol_cx)
+check("politica 2.4: o que e guardado diz de onde veio o lancamento, as tres origens que o servidor grava",
+      "de onde veio o lançamento (recibo, corrida ou lançado à mão)" in _pol_cx
+      and A.LANCAMENTO_ORIGENS == {"recibo": "receipt", "corrida": "ride", "manual": "manual"})
+# O que sustenta "o app não busca recibos no nosso servidor": a API nao tem rota
+# que devolva recibos, e o app so manda (POST) os que ele emitiu.
+_get_api_pol = sorted(r.rule for r in A.app.url_map.iter_rules()
+                      if r.rule.startswith("/api/") and "GET" in (r.methods or ()))
+check("politica 2.4: a API nao tem GET de recibos (o app nao tem de onde busca-los)",
+      bool(_get_api_pol) and not [r for r in _get_api_pol if "recibo" in r], str(_get_api_pol))
+_chamadas_rec_pol = [m.end() for m in _re.finditer(r"api\(\s*['`]/api/recibos", _appjs)]
+check("politica 2.4: toda chamada do app a /api/recibos e POST (manda, nunca busca)",
+      bool(_chamadas_rec_pol) and all("method: 'POST'" in _appjs[i:i + 80] for i in _chamadas_rec_pol),
+      str(len(_chamadas_rec_pol)))
+if "completarCaixaComRecibos" in _appjs:
+    _ini_pol = _appjs[_appjs.find("async function iniciar()"):]
+    _ini_pol = _ini_pol[:_ini_pol.find("\n}\n")]
+    check("politica 2.4: a abertura do app 1.8 poe no Caixa os recibos que ja estao no aparelho",
+          "completarCaixaComRecibos()" in _ini_pol, _ini_pol[:120])
+else:
+    check("politica 2.4: recibos do aparelho no Caixa (o app deste branch ainda e o 1.7; nada a conferir)", True)
 _ter_cx = " ".join(_ter.split())
 check("termos: o Caixa nao e contabilidade e o motorista responde pelos valores",
       "4.2 Caixa: receitas e despesas" in _ter_cx and "Não é contabilidade nem declaração de imposto" in _ter_cx
@@ -4386,9 +4421,104 @@ check("termos: sem a restauracao (fase 2), o historico aparece inteiro so no apa
 check("termos: copia de todos os lancamentos sem custo pelo canal de Seus direitos (a trava e so de exibicao)",
       "sem custo, uma cópia de todos os seus lançamentos" in _ter_cx and '"Seus direitos"' in _ter_cx
       and "LGPD, art. 18" in _ter_cx and "só de exibição" in _ter_cx and "7. Seus direitos" in _pol_cx)
+check("termos 4.2: so os recibos do app no mesmo aparelho entram sozinhos; os do site e de outro aparelho nao",
+      'Entram nele sozinhos os recibos que você emite pelo app no mesmo aparelho e as corridas que você encerra com'
+      ' "Só lançar no caixa"; os recibos emitidos no site ou em outro aparelho não entram' in _ter_cx
+      and "Os recibos que você emite e as corridas que você encerra" not in _ter_cx)
+check("termos 4.2: na primeira abertura do 1.8 os recibos do aparelho viram receitas, e a copia leva o que ja estava no Caixa",
+      "Ao abrir a versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas" in _ter_cx
+      and "Quando a cópia começar, o app manda ao nosso servidor também o que já estiver no Caixa: o que você lançou"
+      " antes dessa data e as receitas dos seus recibos" in _ter_cx)
 _exc_cx = " ".join(A.app.test_client().get("/excluir-conta").get_data(as_text=True).split())
 check("excluir conta: a pagina publica diz que o Caixa tambem e apagado",
       "As receitas e despesas que você lançou no Caixa do app." in _exc_cx)
+
+# -- Politica: PilotPostAi (CRM), esclarecimento de 28/11/2026 ----------------
+# Desde 26/11/2026 o cadastro vai ao PilotPostAi (PR #64: trigger da migracao
+# 0021, fila crm_sync, /tarefas/crm). A Politica diz o que vai, o que nao vai e
+# o que acontece na exclusao, como esclarecimento de algo que ja acontece, e
+# nunca como mudanca futura com data.
+print("\n-- Politica: PilotPostAi (CRM) --")
+import inspect as _inspect_pp
+_i3_pp = _pol_cx.find("3. Por que tratamos cada dado")
+_i4_pp = _pol_cx.find("4. Com quem compartilhamos")
+_i5_pp = _pol_cx.find("5. Quem consegue ver um recibo")
+_i6_pp = _pol_cx.find("6. Por quanto tempo guardamos")
+_i7_pp = _pol_cx.find("7. Seus direitos")
+check("politica: o aviso do topo esclarece o PilotPostAi como algo que ja acontece desde 26/11/2026",
+      "<strong>Esclarecimento:</strong> desde 26 de novembro de 2026, o PilotPostAi" in _aviso_cx
+      and "CPF, placa, recibos e lançamentos do Caixa não vão para lá (seções 3, 4 e 6)" in _aviso_cx,
+      _aviso_cx[:700])
+_ini_escl_pp = _aviso_cx.find("<strong>Esclarecimento:</strong>")
+_escl_pp = _aviso_cx[_ini_escl_pp:_aviso_cx.find("</div>", _ini_escl_pp)] if _ini_escl_pp >= 0 else ""
+_ini_linha_pp = _pol_cx.find("Atender você pelo PilotPostAi", _i3_pp)
+_linha_pp = _pol_cx[_ini_linha_pp:_pol_cx.find("</tr>", _ini_linha_pp)]
+check("politica 3: a finalidade do PilotPostAi na tabela, com os dados, o que nao vai e a base legal",
+      _i3_pp < _ini_linha_pp < _i4_pp
+      and "Execução de contrato (art. 7º, V) e legítimo interesse (art. 7º, IX)" in _linha_pp
+      and "Nunca CPF, placa, recibos ou lançamentos do Caixa" in _linha_pp
+      and "o seu número também entra na lista de bloqueio do WhatsApp no PilotPostAi" in _linha_pp, _linha_pp[:400])
+_ini_item_pp = _pol_cx.find("<strong>PilotPostAi</strong>", _i4_pp)
+_item_pp = _pol_cx[_ini_item_pp:_pol_cx.find("</li>", _ini_item_pp)]
+check("politica 4: o PilotPostAi na lista, como sistema da propria empresa, na Vercel e no Supabase",
+      _i4_pp < _ini_item_pp < _i5_pp and "(www.pilotpostai.com)" in _item_pp
+      and "o sistema de atendimento da nossa própria empresa, não de outra" in _item_pp
+      and "na Vercel e no Supabase" in _item_pp and "Desde 26 de novembro de 2026" in _item_pp, _item_pp[:400])
+# O que o payload_crm manda, campo a campo, e a frase da Politica para cada um.
+# Campo novo no envio sem a frase (ou frase sem o campo) quebra aqui.
+_campos_pp = {
+    "external_id": "o código interno da conta", "name": "nome", "phone": "WhatsApp", "email": "e-mail",
+    "city": "cidade", "state": "UF", "plan": "plano", "plan_status": "situação da assinatura",
+    "signup_channel": "canal de divulgação", "signup_at": "data do cadastro",
+    "whatsapp_opt_out": "se você pediu para não receber ofertas",
+}
+# Sem dado da pessoa: o tipo, o id e a hora do evento, e o aceite das ofertas,
+# que vai sempre como sim (e o opt-out acima que o zera no PilotPostAi).
+_tecnicos_pp = {"event", "event_id", "occurred_at", "marketing_consent"}
+_em_pp = f"politica-pp-{os.urandom(3).hex()}@teste.invalid"
+novo_cliente(_em_pp)
+_did_pp = (A.get_store().get_user_by_email(_em_pp) or {}).get("_id")
+_p_pp, _p_exc_pp = {}, {}
+if _did_pp:
+    with A.get_store().pool.connection() as _conn:
+        _p_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica") or {}
+        _p_exc_pp = A.payload_crm(_conn, _did_pp, "driver.deleted", "crm-politica") or {}
+check("politica 4: o que vai ao PilotPostAi e exatamente o que a Politica lista (campo novo? descreva na Politica)",
+      bool(_did_pp) and set(_p_pp) == set(_campos_pp) | _tecnicos_pp and _p_pp.get("marketing_consent") is True
+      and all(f in _item_pp for f in _campos_pp.values()),
+      f"{sorted(set(_p_pp) ^ (set(_campos_pp) | _tecnicos_pp))} {[f for f in _campos_pp.values() if f not in _item_pp]}")
+_txt_pp = json.dumps(_p_pp, ensure_ascii=False)
+check("politica 4: CPF, placa, recibos e o Caixa nao vao ao PilotPostAi, e a Politica diz isso",
+      bool(_p_pp) and "11144477735" not in _txt_pp and "ABC1D23" not in _txt_pp.upper()
+      and not set(_p_pp) & {"cpf", "plate", "license_number", "vehicle_model", "taxi_prefix", "coop_name", "coop_cnpj"}
+      and "Não recebe CPF, placa, alvará, recibos, dados dos passageiros, dados de pagamento nem lançamentos do Caixa"
+      in _item_pp, _txt_pp[:300])
+# "Atualizado quando um desses dados muda": o trigger da 0021 vigia toda coluna
+# de drivers que o payload_crm le (o id e a data do cadastro nao mudam).
+_mig21_pp = io.open("supabase/migrations/0021_fila_crm.sql", encoding="utf-8").read()
+_vigia_pp = set(_re.findall(r"new\.(\w+)", _mig21_pp[_mig21_pp.find("elsif (new."):_mig21_pp.find("is distinct from")]))
+_sel_pp = _re.search(r"select (.*?)\s+from public\.drivers", _inspect_pp.getsource(A.payload_crm), _re.S)
+_lidos_pp = ({c.strip() for c in _sel_pp.group(1).split(",")} - {"id", "created_at"}) if _sel_pp else set()
+check("politica 4: o contato e atualizado quando um desses dados muda (o trigger vigia tudo o que vai)",
+      bool(_lidos_pp) and _lidos_pp <= _vigia_pp and "O contato é atualizado quando um desses dados muda" in _item_pp,
+      f"{sorted(_lidos_pp - _vigia_pp)}")
+_ini_ret_pp = _pol_cx.find("Contato no PilotPostAi:", _i6_pp)
+_ret_pp = _pol_cx[_ini_ret_pp:_pol_cx.find("</li>", _ini_ret_pp)]
+check("politica 6: na exclusao vai so o aviso com o codigo da conta, e o contato la e anonimizado, com o numero bloqueado",
+      set(_p_exc_pp) == {"event", "event_id", "occurred_at", "external_id"} and _p_exc_pp.get("external_id") == _did_pp
+      and _i6_pp < _ini_ret_pp < _i7_pp
+      and "só o aviso da exclusão com o código interno da conta" in _ret_pp
+      and "o contato é anonimizado" in _ret_pp and "numa lista de bloqueio" in _ret_pp, _ret_pp[:400])
+check("politica 6: as tres exclusoes (site, app e painel) avisam o PilotPostAi na hora",
+      all("sincronizar_crm_agora(" in _inspect_pp.getsource(_inspect_pp.unwrap(f))
+          for f in (A.excluir_conta, A.api_excluir_conta, A.admin_excluir_motorista)))
+# Os quatro trechos inteiros (aviso, tabela, secao 4 e secao 6), e nao so as
+# frases com a palavra: e algo que ja acontece, nunca uma mudanca com data.
+_textos_pp = [_escl_pp, _linha_pp, _item_pp, _ret_pp]
+check("politica: nenhum trecho do PilotPostAi fala dele como mudanca futura",
+      all(_textos_pp) and not [t for t in _textos_pp
+                               if any(p in t.lower() for p in ("a partir de", "passa a", "passará", "vai passar"))],
+      [t[:80] for t in _textos_pp if not t or "a partir de" in t.lower()])
 
 # -- Visao geral: faturamento mes a mes e cliques por dia (2026-11-21) ---------
 # O mensal entra todo mes; o anual, uma vez no mes da cobranca; o pago uma vez
@@ -5087,6 +5217,25 @@ check("caixa: trajeto e passageiro a mais no item nao quebram o envio",
 check("caixa: a tabela nao tem coluna de trajeto nem de passageiro",
       _colunas_cx and not _colunas_cx & {"origin", "destination", "route", "rota", "origem", "destino", "passenger"},
       str(_colunas_cx))
+# Toda coluna de dados que o servidor grava esta em "O que e guardado" (2.4).
+# A "de onde veio" (source) faltava ate a revisao de 28/11: coluna nova na
+# tabela sem a frase na Politica quebra aqui.
+_ini_guard_cx = _pol_cx.find("O que é guardado:")
+_guardado_cx = _pol_cx[_ini_guard_cx:_pol_cx.find("</li>", _ini_guard_cx)]
+_na_politica_cx = {
+    "kind": "o tipo (receita ou despesa)", "category": "a categoria", "amount": "o valor", "currency": "a moeda",
+    "entry_date": "a data", "entry_time": "a hora", "payment_method": "a forma de pagamento",
+    "note": "a observação que você escrever", "distance_km": "os km da corrida",
+    "liters": "os litros de combustível", "source": "de onde veio o lançamento (recibo, corrida ou lançado à mão)",
+    "rid": "o código do recibo",
+}
+# Sem dado do motorista: a chave, a versao, o tumulo e as datas de gravacao.
+_tecnicas_cx = {"driver_id", "id", "version", "deleted_at", "created_at", "updated_at"}
+check("politica 2.4: cada coluna de dados do Caixa no servidor esta em 'O que e guardado' (coluna nova? descreva na Politica)",
+      _ini_guard_cx > 0 and _colunas_cx == set(_na_politica_cx) | _tecnicas_cx
+      and all(f in _guardado_cx for f in _na_politica_cx.values()),
+      f"{sorted(_colunas_cx ^ (set(_na_politica_cx) | _tecnicas_cx))} "
+      f"{[f for f in _na_politica_cx.values() if f not in _guardado_cx]}")
 check("caixa: nada do trajeto nem do passageiro aparece na linha gravada",
       _crua_cx is not None and not any(t in _crua_cx["t"] for t in ("Flores", "Aeroporto", "Maria")), str(_crua_cx))
 

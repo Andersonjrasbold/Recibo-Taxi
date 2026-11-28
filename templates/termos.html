@@ -103,9 +103,13 @@
           <h3 class="legal-h3">4.2 Caixa: receitas e despesas</h3>
           <p>
             Na versão 1.8 do app, o Caixa soma as receitas e as despesas que você lança e mostra o
-            resultado do dia e do mês. Os recibos que você emite e as corridas que você encerra com
-            "Só lançar no caixa" entram nele sozinhos. A cópia dos lançamentos no nosso servidor
-            começa em {{ caixa_a_partir }}; antes disso, eles ficam só no aparelho.
+            resultado do dia e do mês. Entram nele sozinhos os recibos que você emite pelo app no mesmo
+            aparelho e as corridas que você encerra com "Só lançar no caixa"; os recibos emitidos no site
+            ou em outro aparelho não entram. Ao abrir a versão 1.8 pela primeira vez, os seus recibos que
+            já estão no aparelho viram receitas. A cópia dos lançamentos no nosso servidor começa em
+            {{ caixa_a_partir }}; antes disso, eles ficam só no aparelho. Quando a cópia começar, o app
+            manda ao nosso servidor também o que já estiver no Caixa: o que você lançou antes dessa data
+            e as receitas dos seus recibos.
           </p>
           <ul class="legal-list">
             <li>É uma ferramenta de controle pessoal. <strong>Não é contabilidade nem declaração de

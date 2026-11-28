@@ -2197,7 +2197,7 @@ check("fila: os eventos pendentes do mesmo motorista viram UM envio, 'created', 
       and _p_crm.get("external_id") == _did_crm and _p_crm.get("name") == "Ana Souza"
       and _p_crm.get("phone") == "5511999998888" and _p_crm.get("email") == _em_crm
       and _p_crm.get("city") == "Toledo" and _p_crm.get("state") == "PR" and _p_crm.get("plan") == "free"
-      and _p_crm.get("whatsapp_opt_out") is True and _p_crm.get("marketing_consent") is True
+      and _p_crm.get("whatsapp_opt_out") is True and _p_crm.get("marketing_consent") is False
       and _p_crm.get("signup_at") and "cpf" not in _p_crm and "plate" not in _p_crm
       and all(l["sent_at"] for l in _fila_crm(_did_crm)), str(_p_crm)[:300])
 _req_crm = A.montar_pedido_crm(A.crm_config(), {"event": "driver.updated", "external_id": "x"})
@@ -4482,8 +4482,11 @@ _campos_pp = {
     "signup_channel": "canal de divulgação", "signup_at": "data do cadastro",
     "whatsapp_opt_out": "se você pediu para não receber ofertas",
 }
-# Sem dado da pessoa: o tipo, o id e a hora do evento, e o aceite das ofertas,
-# que vai sempre como sim (e o opt-out acima que o zera no PilotPostAi).
+# Sem dado da pessoa: o tipo, o id e a hora do evento, e o aceite de envio em
+# massa, que vai sempre como NAO: o cadastro nao pede consentimento de
+# marketing, e as ofertas da Politica sao por legitimo interesse, so no Gratis.
+# Como sim, o PilotPostAi marcava todo motorista, Pro inclusive, como "Opt-in de
+# disparo" (bulk_opt_in), um aceite que ninguem deu.
 _tecnicos_pp = {"event", "event_id", "occurred_at", "marketing_consent"}
 _em_pp = f"politica-pp-{os.urandom(3).hex()}@teste.invalid"
 novo_cliente(_em_pp)
@@ -4494,9 +4497,19 @@ if _did_pp:
         _p_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica") or {}
         _p_exc_pp = A.payload_crm(_conn, _did_pp, "driver.deleted", "crm-politica") or {}
 check("politica 4: o que vai ao PilotPostAi e exatamente o que a Politica lista (campo novo? descreva na Politica)",
-      bool(_did_pp) and set(_p_pp) == set(_campos_pp) | _tecnicos_pp and _p_pp.get("marketing_consent") is True
+      bool(_did_pp) and set(_p_pp) == set(_campos_pp) | _tecnicos_pp and _p_pp.get("marketing_consent") is False
       and all(f in _item_pp for f in _campos_pp.values()),
       f"{sorted(set(_p_pp) ^ (set(_campos_pp) | _tecnicos_pp))} {[f for f in _campos_pp.values() if f not in _item_pp]}")
+_p_pro_pp = {}
+if _did_pp:
+    A.get_store().update_user(_did_pp, {"plan": "pro", "subscription_status": "active"})
+    with A.get_store().pool.connection() as _conn:
+        _p_pro_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica-pro") or {}
+    A.get_store().update_user(_did_pp, {"plan": "free", "subscription_status": None})
+check("crm: o aceite de envio em massa vai como nao tambem para o Pro (ninguem deu esse aceite no cadastro)",
+      _p_pro_pp.get("plan") == "pro" and "marketing_consent" in _p_pro_pp
+      and _p_pro_pp["marketing_consent"] is False and _p_pp.get("marketing_consent") is False,
+      f"{_p_pro_pp.get('plan')} {_p_pro_pp.get('marketing_consent')!r} {_p_pp.get('marketing_consent')!r}")
 _txt_pp = json.dumps(_p_pp, ensure_ascii=False)
 check("politica 4: CPF, placa, recibos e o Caixa nao vao ao PilotPostAi, e a Politica diz isso",
       bool(_p_pp) and "11144477735" not in _txt_pp and "ABC1D23" not in _txt_pp.upper()

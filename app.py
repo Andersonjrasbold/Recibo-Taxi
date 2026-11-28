@@ -6680,10 +6680,12 @@ def payload_crm(conn, driver_id: str, evento: str, event_id: str) -> dict | None
         "signup_channel": linha["signup_channel"] or "",
         "signup_at": criado.isoformat() if hasattr(criado, "isoformat") else str(criado or ""),
         "whatsapp_opt_out": linha["marketing_optout_at"] is not None,
-        # Termos e Política de hoje já cobrem as ofertas por WhatsApp com o
-        # "SAIR"; o cadastro do site diz isso em letras. Quem pediu para parar
-        # chega com o opt-out marcado, e o PilotPostAi zera o aceite.
-        "marketing_consent": True,
+        # Sempre não: o cadastro não pede consentimento de marketing. As ofertas
+        # da Política são por legítimo interesse, só no plano Grátis, e saem pelo
+        # Recibo. Lá, True vira "Opt-in de disparo" (bulk_opt_in) para todo
+        # motorista, Pro inclusive, um aceite que ninguém deu. Tirar o campo não
+        # basta: o PilotPostAi assume True quando ele falta.
+        "marketing_consent": False,
     }
 
 

@@ -1523,7 +1523,8 @@ window.addEventListener('load', async () => {
       // 429, 503, 405 (servidor sem o caixa), 404, rede caida e outros 5xx: fica
       // pendente e tenta de novo depois. Apagado em seguida, o tumulo so vai a
       // fila quando o lote pode ter gravado: rede caida, o 200 que nao e JSON e
-      // o 5xx que nao e o 503 "indisponivel" do servidor. Os outros garantem
+      // o 5xx que nao e o 503 "indisponivel" do servidor (entre eles o 503
+      // "gravacao_incerta", da conexao que caiu no COMMIT). Os outros garantem
       // que nada foi gravado.
       for (const [nome, regra, podeTerGravado] of [['429', { status: 429, corpo: { erro: 'muitos_lancamentos' } }, false],
                                    ['503', { status: 503, corpo: { erro: 'indisponivel' } }, false],
@@ -1531,6 +1532,7 @@ window.addEventListener('load', async () => {
                                    ['rede caida', { falhar: true }, true], ['500', { status: 500, corpo: {} }, true],
                                    ['502 da borda (sem JSON)', { status: 502, texto: 'Bad Gateway' }, true],
                                    ['503 sem o "indisponivel" (a borda)', { status: 503, corpo: { erro: 'FUNCTION_THROTTLED' } }, true],
+                                   ['503 "gravacao_incerta" (a conexao caiu no COMMIT)', { status: 503, corpo: { erro: 'gravacao_incerta' } }, true],
                                    ['200 que nao e JSON (o portal do wi-fi)', { status: 200, texto: '<html>Entre na rede</html>' }, true]]) {
         const fica = await criarLancamento({ tipo: 'despesa', categoria: 'lavagem', centavos: 3000, data: hojeC });
         clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;

@@ -817,8 +817,9 @@ async function passarCaixa() {
         // Nada foi gravado no 429 (o teto e contado antes), no 404 e no 405.
         // Do 5xx, so o 503 "indisponivel" garante isso: o do servidor (o
         // portao da data, o login, o contador, o banco que desfez o lote) e o
-        // do api() depois de um 401 sem renovacao. Outro 5xx, da borda ou do
-        // tempo esgotado, pode ter vindo depois de gravar.
+        // do api() depois de um 401 sem renovacao. Outro 5xx pode ter vindo
+        // depois de gravar: o da borda ou do tempo esgotado, e o 503
+        // "gravacao_incerta" do servidor (a conexao caiu no COMMIT).
         await resolver(() => [resp.status < 500 || (resp.status === 503 && erro === 'indisponivel') ? 'nada' : 'talvez']);
         break;
       } else {

@@ -4433,6 +4433,16 @@ _exc_cx = " ".join(A.app.test_client().get("/excluir-conta").get_data(as_text=Tr
 check("excluir conta: a pagina publica diz que o Caixa tambem e apagado",
       "As receitas e despesas que você lançou no Caixa do app." in _exc_cx)
 
+# A 2.1 lista o que o cadastro guarda: a UF (migracao 0019) e o canal de
+# divulgacao (0018) estavam nas secoes 3 e 4, mas faltavam aqui.
+_p21_cx = _pol_cx[_pol_cx.find("2.1 Dados do motorista"):_pol_cx.find("2.2 Dados das corridas")]
+check("politica 2.1: o cadastro guarda a UF e o canal de divulgacao",
+      "país, UF (estado), cidade" in _p21_cx and "o canal de divulgação do cadastro" in _p21_cx, _p21_cx[:300])
+# Na exclusao, o numero de WhatsApp fica sem nome na lista de bloqueio do
+# PilotPostAi: a /excluir-conta dizia "o resto some com a conta".
+check("excluir-conta: o numero de WhatsApp fica sem nome na lista de bloqueio do PilotPostAi",
+      "o seu número de WhatsApp fica sem nome numa lista de bloqueio, só para não receber mais mensagens nossas" in _exc_cx)
+
 # -- Politica: PilotPostAi (CRM), esclarecimento de 28/11/2026 ----------------
 # Desde 26/11/2026 o cadastro vai ao PilotPostAi (PR #64: trigger da migracao
 # 0021, fila crm_sync, /tarefas/crm). A Politica diz o que vai, o que nao vai e

@@ -4532,6 +4532,54 @@ check("politica 6: na exclusao vai so o aviso com o codigo da conta, e o contato
       and _i6_pp < _ini_ret_pp < _i7_pp
       and "só o aviso da exclusão com o código interno da conta" in _ret_pp
       and "o contato é anonimizado" in _ret_pp and "numa lista de bloqueio" in _ret_pp, _ret_pp[:400])
+# A limpeza do PilotPostAi na exclusao (PR #1393 de la) nao alcanca tudo: as
+# pessoas da ficha do atendimento (criadas quando a equipe abre o contato, ou
+# que ja estavam no contato adotado), o numero antigo de quem trocou de
+# WhatsApp e o contato mesclado, que ignora a exclusao e o "parar ofertas", ficam
+# com o nome e o numero. Ate a correcao de la estar no ar, a Politica diz isso,
+# com o canal para apagar, e a tabela e a secao 4 apontam a ressalva.
+check("politica 6: a exclusao no PilotPostAi ressalva o que a limpeza automatica ainda nao alcanca",
+      "Por enquanto, essa limpeza automática não alcança tudo, e o seu nome e o seu número podem continuar no"
+      " PilotPostAi" in _ret_pp
+      and "na ficha do atendimento, se a nossa equipe abriu o seu contato lá ou se você já era contato do"
+      " nosso suporte" in _ret_pp
+      and "no número antigo, se você trocou de WhatsApp" in _ret_pp
+      and "no contato que a nossa equipe juntou com outro, que guarda também o e-mail, a cidade e a UF, e cujo"
+      " número pode não entrar na lista de bloqueio" in _ret_pp
+      and "Para apagarmos o que sobrou, escreva para" in _ret_pp and "privacidade@recibotaxi.com.br" in _ret_pp,
+      _ret_pp[-700:])
+check("politica 3 e 4: o bloqueio do 'parar ofertas' e a anonimizacao no PilotPostAi apontam a ressalva da secao 6",
+      "por enquanto, isso pode não acontecer se a nossa equipe tiver juntado o seu contato com outro lá (seção 6)"
+      in _linha_pp
+      and "Na exclusão da conta, o contato é anonimizado, com as ressalvas da seção 6." in _item_pp
+      and "anonimizado (seção 6)" not in _item_pp, f"{_linha_pp[-250:]} || {_item_pp[-150:]}")
+# "Apagados imediatamente e de forma definitiva", sem ressalva, contradizia os
+# itens da mesma lista que guardam algo depois da exclusao. A ressalva cita cada
+# um, e cada um tem de existir na secao 6, depois dela.
+_ini_apos_pp = _pol_cx.find("Após a exclusão da conta:", _i6_pp)
+_apos_pp = _pol_cx[_ini_apos_pp:_pol_cx.find("</li>", _ini_apos_pp)]
+_fica_pp = {"o contato no PilotPostAi": "Contato no PilotPostAi:", "os contadores antiabuso": "Contadores antiabuso:",
+            "os registros de acesso": "Registros de acesso:", "os dados fiscais de pagamento": "Dados fiscais de pagamento:"}
+check("politica 6: 'Apos a exclusao' ressalva o que os itens abaixo dizem que fica, e cada um existe na secao 6",
+      _i6_pp < _ini_apos_pp < _i7_pp
+      and "apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no"
+      " PilotPostAi, os contadores antiabuso, os registros de acesso e os dados fiscais de pagamento." in _apos_pp
+      and _pol_cx.count("imediatamente e de forma definitiva") == 1
+      and all(_ini_apos_pp < _pol_cx.find(r, _ini_apos_pp) < _i7_pp for r in _fica_pp.values()),
+      f"{_apos_pp[:300]} {[r for r in _fica_pp.values() if not _ini_apos_pp < _pol_cx.find(r, _ini_apos_pp) < _i7_pp]}")
+# /excluir-conta: o que fica vem antes do "Fora isso, o resto some com a conta",
+# que fecha o paragrafo, com a ressalva do PilotPostAi e os contadores (7 dias).
+_ini_guard_exc = _exc_cx.find("O que pode ser guardado depois")
+_guard_exc = _exc_cx[_ini_guard_exc:_exc_cx.find("</p>", _ini_guard_exc)]
+check("excluir-conta: o que fica (PilotPostAi com a ressalva, contadores) vem antes do 'Fora isso, o resto some'",
+      _ini_guard_exc > 0 and _guard_exc.rstrip().endswith("Fora isso, o resto some com a conta.")
+      and "O resto some com a conta." not in _exc_cx
+      and f"Os contadores diários que usamos só para limitar abuso são guardados por {A.COUNTER_RETENTION_DAYS}"
+      " dias e depois apagados." in _guard_exc
+      and "Por enquanto, o seu nome e o seu número ainda podem continuar no PilotPostAi em alguns casos: se a nossa"
+      " equipe já abriu a sua ficha lá, se você já era contato do nosso suporte, se você trocou de WhatsApp ou se"
+      " o seu contato foi juntado com outro. Para apagarmos o que sobrou, escreva para" in _guard_exc
+      and _guard_exc.find("No PilotPostAi") < _guard_exc.find("Fora isso"), _guard_exc[-500:])
 check("politica 6: as tres exclusoes (site, app e painel) avisam o PilotPostAi na hora",
       all("sincronizar_crm_agora(" in _inspect_pp.getsource(_inspect_pp.unwrap(f))
           for f in (A.excluir_conta, A.api_excluir_conta, A.admin_excluir_motorista)))

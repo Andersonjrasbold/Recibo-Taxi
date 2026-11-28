@@ -693,6 +693,7 @@ async function sincronizar({ semTelaDoPro = false, contador = null } = {}) {
 // Os lancamentos pendentes DESTE motorista, do mais antigo para o mais novo,
 // em lotes de 100 (o teto do servidor por pedido). Entra no fim de cada
 // sincronizar, e cada lancamento guardado agenda uma passada ~2 s depois.
+// Nada sai antes da data da copia (CAIXA_A_PARTIR, no config.js).
 // Cada lote leva a marca de em voo antes de sair, e cada resposta diz se o
 // servidor pode ter a copia (Caixa.marcadoEmVoo e Caixa.depoisDoEnvio): e isso
 // que decide se o tumulo de quem for apagado depois sobe.
@@ -730,6 +731,22 @@ function enviarCaixa() {
 
 async function passarCaixa() {
   const resultado = { enviados: 0, recusados: 0, restantes: 0, adiada: false };
+  // Antes da data da copia (13/12/2026, 0h de Brasilia: window.CAIXA_A_PARTIR,
+  // no config.js), nada sai. O servidor recusa tudo ate la com o 503
+  // "indisponivel", sem gravar, mas bastava uma tentativa sem resposta certa
+  // (o sinal que cai no carro, o app que vai para o fundo com o POST no ar, o
+  // 504 da borda) para o lote inteiro virar "pode estar no servidor", e o que
+  // fosse apagado ainda antes da data subia depois como tumulo, com o valor, a
+  // data e os litros que o servidor nunca teve. Sem POST, tudo continua "nao",
+  // e o apagado antes da data fica so no aparelho. Sem marcar nada e sem
+  // reagendar: a primeira passada depois da data (o lancamento novo, o recibo,
+  // a volta do sinal, a abertura do app) manda o que estiver no Caixa. Com o
+  // relogio do aparelho adiantado, ele tenta antes, e o portao do servidor
+  // continua valendo; atrasado, a copia so comeca mais tarde.
+  if (!Caixa.copiaComecou(window.CAIXA_A_PARTIR)) {
+    try { resultado.restantes = (await listarLancamentos()).filter((l) => l.pendente).length; } catch { /* banco local com defeito */ }
+    return resultado;
+  }
   if (!token() || !(await temRede())) return resultado;
   const geracao = geracaoDaSessao;   // a passada e desta sessao, como a da fila dos recibos
   let tetoDoDia = false;             // 429 do teto diario: espera mais (ver reagendarCaixa)

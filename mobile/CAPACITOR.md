@@ -162,6 +162,12 @@ servidor simulado (`c=rede`, que termina com os dados e o envio do caixa) e as
 telas do caixa da 1.8 (`c=caixa`: dia, mês, lançamento, cartão do início e o
 "Quanto cobrou?" do fim da corrida). As fotos do caixa são as `c=caixa&passo=N`.
 
+A cópia do Caixa no servidor só começa em 13/12/2026, 0h de Brasília
+(`CAIXA_A_PARTIR` no `config.js`, a mesma data do `app.py`): antes dela o app
+nem manda o `POST /api/lancamentos`. A sonda põe essa data no passado, para
+conferir o envio em qualquer dia; as verificações da data a põem no futuro e a
+devolvem. Se a data do servidor mudar, a do `config.js` muda junto.
+
 Por que não o simulador: em 2026-10-03 ele caiu duas vezes no meio da rodada
 ("server died", "Data Migration Failed") com a memória da máquina no limite.
 Por que não `--virtual-time-budget`: com IndexedDB o tempo virtual não anda e o

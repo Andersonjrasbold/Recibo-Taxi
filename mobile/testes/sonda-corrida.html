@@ -50,6 +50,11 @@ window.__ordem = [];                    // 'recibo' e 'perfil', na ordem em que 
 window.__sessaoAtraso = 0;              // ms ate o GET /api/sessao responder
 window.__pedidos = [];
 window.__regraCaixa = () => ({});       // como responder a cada POST /api/lancamentos (caixa, 1.8)
+// A copia do caixa no servidor so comeca em 13/12/2026 (window.CAIXA_A_PARTIR,
+// no config.js): antes da data, o app nem manda o POST. A sonda roda antes do
+// config.js e poe a data no passado, para conferir o envio em qualquer dia; as
+// partes que conferem a data a poem no futuro e depois a devolvem.
+window.CAIXA_A_PARTIR = '2000-01-01T00:00:00-03:00';
 window.__lotes = [];                    // corpos que o app mandou para /api/lancamentos
 window.__avaliacoes = 0;                // quantas vezes o app pediu avaliacao a loja
 window.__ouvintes = {};                 // eventos do plugin App ('resume', 'pause', 'appStateChange', 'backButton')
@@ -1641,6 +1646,50 @@ window.addEventListener('load', async () => {
       }
       await enviarCaixa();
       tentativasAdiadas = 0;
+      // Antes da data da copia (13/12/2026, 0h de Brasilia: window.CAIXA_A_PARTIR,
+      // no config.js), nenhum POST sai. O servidor recusa tudo ate la com o 503
+      // "indisponivel", sem gravar, mas uma tentativa sem resposta certa (aqui, a
+      // rede que cai) deixava o lote em "pode estar no servidor", e o apagado
+      // ainda antes da data subia depois como tumulo, com o valor, a data e os
+      // litros que o servidor nunca teve. Pela passada direta e pelo
+      // sincronizar, nada sai, nada e marcado e nada e reagendado. Passada a
+      // data, o que ficou no Caixa sobe, e o apagado antes dela nao.
+      const dataDaCopia = window.CAIXA_A_PARTIR;
+      try {
+        window.CAIXA_A_PARTIR = new Date(Date.now() + 86400e3).toISOString();
+        window.__regraCaixa = () => ({ falhar: true });
+        const antesDaData = await criarLancamento({ tipo: 'despesa', categoria: 'combustivel', centavos: 8600, data: hojeC, hora: '15:10', litros: '30,5' });
+        const apagadoAntes = await criarLancamento({ tipo: 'despesa', categoria: 'combustivel', centavos: 8700, data: hojeC, hora: '15:20', litros: '31' });
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        __lotes.length = 0;
+        const passadaAntes = await enviarCaixa();
+        await sincronizar();
+        if (passadaDoCaixa) await passadaDoCaixa;
+        const naFila = (await listarLancamentos()).filter((x) => x.pendente).length;
+        const marcas = [];
+        for (const l of [antesDaData, apagadoAntes]) marcas.push(((await buscarLancamento(l.id)) || {}).no_servidor);
+        ok('caixa: antes da data da copia (13/12), nenhum POST sai, nem com a rede caindo nem pelo sincronizar: tudo fica na fila, sem copia no servidor, e nada e reagendado',
+           __lotes.length === 0 && marcas.join() === 'nao,nao' && !caixaReagendado && !passadaAntes.adiada && passadaAntes.restantes === naFila && naFila >= 2,
+           `${__lotes.length} lote(s), ${marcas.join()}, ${JSON.stringify(passadaAntes)}`);
+        await apagarLancamento(apagadoAntes.id);
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        const tumuloAntes = (await buscarLancamento(apagadoAntes.id)) || {};
+        ok('caixa: apagado antes da data: o tumulo fica so no aparelho, fora da fila', tumuloAntes.apagado === true && tumuloAntes.pendente === false
+           && tumuloAntes.no_servidor === 'nao', JSON.stringify(tumuloAntes));
+        window.CAIXA_A_PARTIR = dataDaCopia;
+        window.__regraCaixa = () => ({});
+        __lotes.length = 0;
+        await enviarCaixa();
+        const subiram = __lotes.flatMap((c) => c.lancamentos);
+        ok('caixa: passada a data, o que ficou no Caixa sobe, e nada do apagado antes dela',
+           subiram.some((x) => x.id === antesDaData.id && x.apagado === false && x.centavos === 8600)
+           && !subiram.some((x) => x.id === apagadoAntes.id) && ((await buscarLancamento(antesDaData.id)) || {}).pendente === false,
+           JSON.stringify(subiram.map((x) => [x.id, x.apagado])));
+      } finally {
+        window.CAIXA_A_PARTIR = dataDaCopia;
+        window.__regraCaixa = () => ({});
+        clearTimeout(caixaReagendado); caixaReagendado = null;
+      }
       // Guardar agenda a passada para ~2 s depois.
       __lotes.length = 0;
       const sozinho = await criarLancamento({ tipo: 'receita', categoria: 'gorjeta', centavos: 300, data: hojeC });
@@ -2994,9 +3043,10 @@ window.addEventListener('load', async () => {
       const subiu = __lotes.flatMap((c) => c.lancamentos).find((x) => x.obs === 'envio pela tela');
       ok('o lancamento da tela sobe ~2 s depois, sem a rota nem o dono', !!subiu && !('rota' in subiu) && !('dono' in subiu)
          && ((await listarLancamentos()).find((x) => x.obs === 'envio pela tela') || {}).pendente === false, JSON.stringify(subiu));
-      // Apagado pela tela antes de chegar ao servidor: com o portao da data
-      // fechado (503 "indisponivel" ate 13/12), nada foi gravado, e o tumulo
-      // fica so no aparelho. Quando o portao abre, nada dele sobe.
+      // Apagado pela tela antes de chegar ao servidor: com o portao do servidor
+      // fechado (503 "indisponivel" ate 13/12; o app so tenta antes da data com
+      // o relogio do aparelho adiantado), nada foi gravado, e o tumulo fica so
+      // no aparelho. Quando o portao abre, nada dele sobe.
       window.__regraCaixa = () => ({ status: 503, corpo: { erro: 'indisponivel' } });
       __lotes.length = 0;
       await abrirCaixa();
@@ -3005,7 +3055,7 @@ window.addEventListener('load', async () => {
       q('form-lancamento').requestSubmit(); await espera(2900);
       clearTimeout(caixaReagendado); caixaReagendado = null;
       const antesDoPortao = (await listarLancamentos()).find((x) => x.obs === 'apagado antes do portao') || {};
-      ok('com o portao fechado (503 "indisponivel"), o lancamento da tela tenta subir e fica na fila, sem copia no servidor',
+      ok('com o portao do servidor fechado (503 "indisponivel", o relogio do aparelho adiantado), o lancamento da tela tenta subir e fica na fila, sem copia no servidor',
          __lotes.some((c) => c.lancamentos.some((x) => x.id === antesDoPortao.id)) && antesDoPortao.pendente === true
          && antesDoPortao.no_servidor === 'nao' && !!itemDa(antesDoPortao.id), JSON.stringify(antesDoPortao));
       if (itemDa(antesDoPortao.id)) itemDa(antesDoPortao.id).click();
@@ -3020,6 +3070,41 @@ window.addEventListener('load', async () => {
       __lotes.length = 0;
       await enviarCaixa();
       ok('e com o portao aberto, nada dele sobe', !__lotes.some((c) => c.lancamentos.some((x) => x.id === antesDoPortao.id)), JSON.stringify(__lotes));
+      // Antes da data da copia (13/12/2026, window.CAIXA_A_PARTIR), pela tela e
+      // com o envio armado para cair (rede caida): o lancamento guardado nem
+      // tenta subir (a passada de ~2 s depois nao manda nada), e, apagado antes
+      // da data, nada dele sobe depois dela.
+      const dataDaCopia = window.CAIXA_A_PARTIR;
+      try {
+        window.CAIXA_A_PARTIR = new Date(Date.now() + 86400e3).toISOString();
+        window.__regraCaixa = () => ({ falhar: true });
+        __lotes.length = 0;
+        await abrirCaixa();
+        clicar('btn-caixa-lancamento'); await espera(100);
+        q('l-valor').value = '14,00'; q('l-obs').value = 'apagado antes da data';
+        q('form-lancamento').requestSubmit(); await espera(2900);
+        const antesDaData = (await listarLancamentos()).find((x) => x.obs === 'apagado antes da data') || {};
+        ok('antes da data da copia (13/12), o lancamento da tela nem tenta subir: fica na fila, sem copia no servidor e sem nova tentativa marcada',
+           !!antesDaData.id && __lotes.length === 0 && antesDaData.pendente === true && antesDaData.no_servidor === 'nao' && !caixaReagendado
+           && !!itemDa(antesDaData.id), `${__lotes.length} lote(s) ${JSON.stringify(antesDaData)}`);
+        if (itemDa(antesDaData.id)) itemDa(antesDaData.id).click();
+        await espera(300);
+        clicar('btn-apagar-lancamento'); await espera(100);
+        clicar('btn-apagar-lancamento'); await espera(400);
+        const tumuloAntesDaData = (await buscarLancamento(antesDaData.id)) || {};
+        ok('apagado pela tela antes da data: some do Caixa, e o tumulo fica so no aparelho, fora da fila',
+           tumuloAntesDaData.apagado === true && tumuloAntesDaData.pendente === false && tumuloAntesDaData.no_servidor === 'nao'
+           && !q('tela-caixa').hidden && !itemDa(antesDaData.id), JSON.stringify(tumuloAntesDaData));
+        window.CAIXA_A_PARTIR = dataDaCopia;
+        window.__regraCaixa = () => ({});
+        __lotes.length = 0;
+        await enviarCaixa();
+        ok('e passada a data, nada dele sobe', !__lotes.some((c) => c.lancamentos.some((x) => x.id === antesDaData.id)), JSON.stringify(__lotes));
+      } finally {
+        window.CAIXA_A_PARTIR = dataDaCopia;
+        window.__regraCaixa = () => ({});
+        clearTimeout(caixaReagendado); caixaReagendado = null;
+      }
 
       // ── Aparelho dividido ──
       localStorage.setItem('motorista_id', JSON.stringify('outro'));

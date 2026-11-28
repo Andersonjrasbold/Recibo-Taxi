@@ -304,7 +304,8 @@
   // ── A copia no servidor ────────────────────────────────────────────────────
   // O no_servidor de cada lancamento:
   //   'nao'     o servidor com certeza nao tem copia: nenhuma versao foi aceita,
-  //             e todo envio que o levou voltou dizendo que nada foi gravado
+  //             e todo envio que o levou (antes da data da copia nao sai
+  //             nenhum: ver copiaComecou) voltou dizendo que nada foi gravado
   //             (um 4xx, o 503 "indisponivel" do proprio servidor, do portao da
   //             data ou do banco que desfez o lote, ou o recusado no lote);
   //   'em_voo'  um envio que o leva saiu: o app grava a marca ANTES do POST, e
@@ -319,6 +320,17 @@
   // Na duvida, tumulo: deixar no servidor, para sempre, um lancamento que o
   // motorista apagou e pior do que mandar um tumulo a toa.
   const podeEstarNoServidor = (l) => !!l && l.no_servidor !== 'nao';
+
+  // A copia so comeca na data que a Politica anuncia (13/12/2026, 0h de
+  // Brasilia: a CAIXA_A_PARTIR do servidor, repetida no config.js). Antes dela
+  // o app nem manda o POST (ver o passarCaixa): sem envio nao ha resposta em
+  // duvida, tudo continua 'nao', e o apagado antes da data fica so no aparelho.
+  // O instante e absoluto: o fuso do aparelho nao muda nada, so o relogio.
+  // Texto que nao da instante deixa o servidor decidir: o app manda, e vale o
+  // portao de la (o 503 "indisponivel" ate a data, sem gravar nada).
+  function copiaComecou(aPartir, agora = Date.now()) {
+    return !(agora < Date.parse(aPartir));
+  }
 
   // Apagar nao tira do banco do aparelho: marca. E o tumulo que impede o recibo
   // de voltar ao caixa (completar com os recibos antigos ve que o r-<rid> ja
@@ -588,7 +600,7 @@
     diaLocal, horaLocal, dataReal, somarDias, mesDe, mesAnterior, mesSeguinte, nomeDoMes,
     dataCurta, rotuloDoDia, mesLiberado,
     novoLancamento, editado, apagado, tipoFixo, lancamentoDoRecibo, camposDaCorrida, erroDoLancamento, paraEnvio,
-    podeEstarNoServidor, marcadoEmVoo, depoisDoEnvio,
+    podeEstarNoServidor, copiaComecou, marcadoEmVoo, depoisDoEnvio,
     resumoDoDia, resumoDoMes, textoDaParte, doDia, progressoDaMeta,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

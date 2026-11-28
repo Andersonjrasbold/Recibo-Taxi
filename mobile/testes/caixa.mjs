@@ -343,6 +343,33 @@ try {
   igual('resposta sem o lancamento (saiu do aparelho no meio): nada a gravar', C.depoisDoEnvio(null, { versao: 1, desfecho: 'aceito' }), null);
   ok('a resposta nao mexe no original', emVoo.pendente === true && emVoo.no_servidor === 'em_voo' && apagadoNoVoo.pendente === true);
 
+  // ── A data da copia (13/12/2026) ────────────────────────────────────────
+  // Antes dela o app nem manda o POST (o passarCaixa pergunta ao copiaComecou):
+  // sem envio, nada fica em duvida, e o apagado antes da data nao sobe. A data
+  // vem do config.js, que roda aqui como no aparelho.
+  const configJs = fs.readFileSync(path.join(WWW, 'config.js'), 'utf8');
+  const doConfig = (janelaDoConfig) => { vm.runInNewContext(configJs, { window: janelaDoConfig }, { filename: 'config.js' }); return janelaDoConfig; };
+  const dataDaCopia = doConfig({}).CAIXA_A_PARTIR;
+  igual('a data da copia no config.js: 13/12/2026, 0h de Brasilia (a CAIXA_A_PARTIR do servidor)', dataDaCopia, '2026-12-13T00:00:00-03:00');
+  igual('o teste pode por outra data antes do config.js', doConfig({ CAIXA_A_PARTIR: '2000-01-01T00:00:00-03:00' }).CAIXA_A_PARTIR,
+    '2000-01-01T00:00:00-03:00');
+  // As duas datas andam juntas. Quando o servidor do Caixa esta no mesmo codigo
+  // (o app.py da raiz, depois do merge com o main), a do config.js e a dele.
+  const appPy = path.join(AQUI, '..', '..', 'app.py');
+  const doServidor = fs.existsSync(appPy) && /^CAIXA_A_PARTIR = "(\d{2})\/(\d{2})\/(\d{4})"/m.exec(fs.readFileSync(appPy, 'utf8'));
+  if (doServidor) {
+    igual('a data do config.js e a CAIXA_A_PARTIR do servidor (app.py), as 0h de Brasilia', dataDaCopia,
+      `${doServidor[3]}-${doServidor[2]}-${doServidor[1]}T00:00:00-03:00`);
+  }
+  igual('a copia comeca as 0h de 13/12 em Brasilia, nem um milissegundo antes',
+    ['2026-11-28T10:00:00-03:00', '2026-12-12T23:59:59.999-03:00', '2026-12-13T00:00:00-03:00', '2026-12-20T08:00:00-03:00']
+      .map((t) => C.copiaComecou(dataDaCopia, Date.parse(t))), [false, false, true, true]);
+  igual('o instante e o mesmo em qualquer fuso (Manaus, UTC, Lisboa): so o relogio conta',
+    ['2026-12-12T22:59:59-04:00', '2026-12-13T02:59:59Z', '2026-12-13T03:00:00Z', '2026-12-13T03:00:00+00:00', '2026-12-13T04:00:00+01:00']
+      .map((t) => C.copiaComecou(dataDaCopia, Date.parse(t))), [false, false, true, true, true]);
+  igual('data que nao da instante (vazia, sem o config, no formato do servidor) deixa o servidor decidir',
+    [C.copiaComecou('', 0), C.copiaComecou(undefined, 0), C.copiaComecou('13/12/2026', 0)], [true, true, true]);
+
   // ── Resumos ─────────────────────────────────────────────────────────────
   const L = (id, tipo, categoria, centavos, data, hora = '', extra = {}) => ({
     id, dono: 'id-1', tipo, categoria, centavos, moeda: 'BRL', data, hora, forma: 'Pix', origem: 'manual', rid: null,

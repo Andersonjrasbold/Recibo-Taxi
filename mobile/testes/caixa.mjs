@@ -159,11 +159,11 @@ try {
       forma_pagamento: 'Pix', km: '12,4', origem: 'Centro', destino: 'Aeroporto', passageiro: 'Maria', documento_passageiro: '123' },
   };
   const doRecibo = C.lancamentoDoRecibo(recibo, { decimalDe: decimalDoValor, moedaPadrao: 'BRL', agora });
-  igual('recibo vira receita r-<rid>, de corrida, pendente, com a rota so local', doRecibo, {
+  igual('recibo vira receita r-<rid>, de corrida, pendente, com a rota so local e sem copia no servidor', doRecibo, {
     id: 'r-0A1B2C3D4E5F60', dono: 'id-1', tipo: 'receita', categoria: 'corrida', centavos: 5800, moeda: 'BRL',
     data: '2026-11-26', hora: '18:42', forma: 'Pix', origem: 'recibo', rid: '0A1B2C3D4E5F60', rota: 'Centro → Aeroporto',
     obs: '', km: '12.4', litros: null, versao: 1, apagado: false, criado_em: '2026-11-26T21:42:10.000Z',
-    atualizado_em: agora, pendente: true, recusado: '',
+    atualizado_em: agora, pendente: true, recusado: '', no_servidor: 'nao',
   });
   ok('a receita do recibo e valida para o servidor', C.erroDoLancamento(doRecibo, { hoje: '2026-11-27' }) === '',
     C.erroDoLancamento(doRecibo, { hoje: '2026-11-27' }));
@@ -208,10 +208,11 @@ try {
     [null, null]);
   const manual = C.novoLancamento({ tipo: 'despesa', categoria: 'combustivel', centavos: 8600, data: '2026-11-26', hora: '15:10',
     forma: ' Pix ', obs: '  posto da esquina ', litros: '30,5' }, { id: 'l-0123456789abcdef', dono: 'id-1', moeda: 'BRL', agora });
-  igual('lancamento a mao: manual, sem recibo, campos limpos, versao 1 e pendente', manual, {
+  igual('lancamento a mao: manual, sem recibo, campos limpos, versao 1, pendente e sem copia no servidor', manual, {
     id: 'l-0123456789abcdef', dono: 'id-1', tipo: 'despesa', categoria: 'combustivel', centavos: 8600, moeda: 'BRL',
     data: '2026-11-26', hora: '15:10', forma: 'Pix', origem: 'manual', rid: null, rota: '', obs: 'posto da esquina',
     km: null, litros: '30.5', versao: 1, apagado: false, criado_em: agora, atualizado_em: agora, pendente: true, recusado: '',
+    no_servidor: 'nao',
   });
   igual('sem data, o lancamento e de hoje (local)', C.novoLancamento({ tipo: 'receita', categoria: 'gorjeta', centavos: 1 },
     { id: 'l-1', dono: 'x', agora: '2026-11-27T02:30:00.000Z' }).data, '2026-11-26');
@@ -263,8 +264,22 @@ try {
     ['receita', 4000, 2, 'receita', 'despesa']);
   igual('tipo fixo: recibo e corrida sim; manual e nada, nao',
     [C.tipoFixo(doRecibo), C.tipoFixo(daCorridaL), C.tipoFixo(gorjetaL), C.tipoFixo(null)], [true, true, false, false]);
-  const tumulo = C.apagado(editadoL, { agora: depois });
-  igual('apagar vira tumulo: apagado, versao + 1, pendente', [tumulo.apagado, tumulo.versao, tumulo.pendente, tumulo.centavos], [true, 3, true, 9000]);
+  // Apagar vira tumulo; ele so vai a fila quando o servidor pode ter uma copia.
+  const aceitoL = { ...editadoL, pendente: false, no_servidor: 'talvez' };   // a versao 2 subiu
+  const tumulo = C.apagado(aceitoL, { agora: depois });
+  igual('apagar o que pode estar no servidor vira tumulo na fila: apagado, versao + 1, pendente',
+    [tumulo.apagado, tumulo.versao, tumulo.pendente, tumulo.centavos, tumulo.atualizado_em, tumulo.no_servidor], [true, 3, true, 9000, depois, 'talvez']);
+  // O editadoL nunca foi aceito: a versao 1 foi recusada, e a 2 nao subiu.
+  const tumuloLocal = C.apagado(editadoL, { agora: depois });
+  igual('apagar o que com certeza nunca chegou ao servidor: tumulo so no aparelho (apagado, versao + 1, fora da fila)',
+    [tumuloLocal.apagado, tumuloLocal.versao, tumuloLocal.pendente, tumuloLocal.recusado, tumuloLocal.no_servidor, tumuloLocal.centavos],
+    [true, 3, false, '', 'nao', 9000]);
+  const semMarca = (l) => { const { no_servidor, ...resto } = l; return resto; };   // lancamento de um build anterior
+  igual('apagar o que esta em voo, o que ficou em duvida e o sem a marca (build anterior): tumulo na fila; o recem-criado: so no aparelho',
+    [C.apagado({ ...editadoL, no_servidor: 'em_voo' }).pendente, C.apagado({ ...editadoL, no_servidor: 'talvez' }).pendente,
+      C.apagado(semMarca(editadoL)).pendente, C.apagado(manual).pendente, C.apagado(doRecibo).pendente],
+    [true, true, true, false, false]);
+  ok('apagar nao mexe no original', editadoL.apagado === false && editadoL.versao === 2 && editadoL.pendente === true);
 
   // ── O que vai ao servidor ───────────────────────────────────────────────
   const enviado = C.paraEnvio({ ...doRecibo, pendente: true, recusado: 'x' });
@@ -279,6 +294,54 @@ try {
     [C.paraEnvio(tumulo).obs, C.paraEnvio(tumulo).forma, C.paraEnvio(tumulo).centavos, C.paraEnvio(tumulo).versao, tumulo.obs, tumulo.forma,
       C.paraEnvio(editadoL).obs, C.paraEnvio(editadoL).forma, C.paraEnvio(manual).obs],
     ['', '', 9000, 3, 'troco', 'Pix', 'troco', 'Pix', 'posto da esquina']);
+  ok('envio: a marca da copia no servidor e so do aparelho', ['nao', 'em_voo', 'talvez'].every((m) => !('no_servidor' in C.paraEnvio({ ...manual, no_servidor: m }))));
+
+  // ── A copia no servidor: a marca antes do POST e a resposta ────────────
+  igual('pode estar no servidor: so o "nao" garante que nao; em voo, talvez e o sem marca (build anterior) podem',
+    [C.podeEstarNoServidor(manual), C.podeEstarNoServidor({ ...manual, no_servidor: 'em_voo' }), C.podeEstarNoServidor({ ...manual, no_servidor: 'talvez' }),
+      C.podeEstarNoServidor(semMarca(manual))], [false, true, true, true]);
+  igual('antes do POST: o que nunca subiu fica em voo; o que ja estava em voo (o app morto no meio), o talvez e o sem marca ficam talvez',
+    [C.marcadoEmVoo(manual).no_servidor, C.marcadoEmVoo({ ...manual, no_servidor: 'em_voo' }).no_servidor,
+      C.marcadoEmVoo({ ...manual, no_servidor: 'talvez' }).no_servidor, C.marcadoEmVoo(semMarca(manual)).no_servidor],
+    ['em_voo', 'talvez', 'talvez', 'talvez']);
+  ok('antes do POST: a marca nao muda o que vai no lote, nem a versao, nem a fila', JSON.stringify(C.paraEnvio(C.marcadoEmVoo(manual))) === JSON.stringify(C.paraEnvio(manual))
+    && C.marcadoEmVoo(manual).versao === 1 && C.marcadoEmVoo(manual).pendente === true && manual.no_servidor === 'nao');
+  const tumuloNaFilaSemCopia = { ...manual, apagado: true, versao: 2 };   // nao nasce assim, mas se aparecer
+  igual('antes do POST: o tumulo de quem nunca subiu nao viaja, sai da fila e fica so no aparelho',
+    [C.marcadoEmVoo(tumuloNaFilaSemCopia).pendente, C.marcadoEmVoo(tumuloNaFilaSemCopia).no_servidor, C.marcadoEmVoo(tumuloNaFilaSemCopia).apagado],
+    [false, 'nao', true]);
+  const emVoo = C.marcadoEmVoo(manual);   // versao 1, na fila, em voo
+  const depoisDe = (desfecho, l = emVoo, erro) => C.depoisDoEnvio(l, { versao: 1, desfecho, erro });
+  igual('resposta aceita: sai da fila e pode estar no servidor', [depoisDe('aceito').pendente, depoisDe('aceito').recusado, depoisDe('aceito').no_servidor],
+    [false, '', 'talvez']);
+  igual('resposta com o lancamento recusado: sai da fila com o motivo, e o servidor nao tem copia',
+    [depoisDe('recusado', emVoo, 'data_invalida').pendente, depoisDe('recusado', emVoo, 'data_invalida').recusado, depoisDe('recusado', emVoo, 'data_invalida').no_servidor,
+      depoisDe('recusado').recusado], [false, 'data_invalida', 'nao', 'recusado']);
+  igual('resposta de que nada foi gravado (4xx, 503 "indisponivel"): continua na fila, sem copia no servidor', [depoisDe('nada').pendente, depoisDe('nada').no_servidor],
+    [true, 'nao']);
+  igual('sem resposta certa (rede caida, outro 5xx) ou um desfecho desconhecido: continua na fila, e pode estar no servidor',
+    [depoisDe('talvez').pendente, depoisDe('talvez').no_servidor, depoisDe('???').no_servidor, depoisDe(undefined).no_servidor], [true, 'talvez', 'talvez', 'talvez']);
+  // A duvida nao volta atras: o envio seguinte, que o servidor garante que nao gravou, nao apaga a chance de o anterior ter gravado.
+  const deNovo = (l, desfecho) => C.depoisDoEnvio(C.marcadoEmVoo(l), { versao: l.versao, desfecho });
+  igual('a duvida e o aceito nao voltam atras com um "nada gravado" depois', [deNovo(depoisDe('talvez'), 'nada').no_servidor,
+    deNovo(C.editado(depoisDe('aceito'), { centavos: 9100 }), 'nada').no_servidor, deNovo(deNovo(manual, 'nada'), 'nada').no_servidor], ['talvez', 'talvez', 'nao']);
+  // O ciclo inteiro: tentou subir, a resposta chegou, e depois ele apagou.
+  igual('tentou subir e depois apagou: so no aparelho se nada foi gravado (503 "indisponivel", 4xx) ou foi recusado; na fila se foi aceito ou ficou sem resposta certa',
+    ['nada', 'recusado', 'aceito', 'talvez'].map((d) => C.apagado(C.depoisDoEnvio(C.marcadoEmVoo(manual), { versao: 1, desfecho: d })).pendente),
+    [false, false, true, true]);
+  // Mudou enquanto o lote viajava (a versao 2 nao viajou).
+  const editadoNoVoo = C.editado(emVoo, { centavos: 9100 });
+  igual('editado durante o voo: continua na fila com a versao nova, e a marca segue a resposta',
+    [depoisDe('aceito', editadoNoVoo).pendente, depoisDe('aceito', editadoNoVoo).versao, depoisDe('aceito', editadoNoVoo).no_servidor,
+      depoisDe('nada', editadoNoVoo).pendente, depoisDe('nada', editadoNoVoo).no_servidor], [true, 2, 'talvez', true, 'nao']);
+  const apagadoNoVoo = C.apagado(emVoo);
+  igual('apagado durante o voo: o tumulo vai a fila (o lote pode gravar)', [apagadoNoVoo.apagado, apagadoNoVoo.pendente, apagadoNoVoo.versao], [true, true, 2]);
+  igual('e na resposta: aceito ou sem resposta certa, o tumulo continua na fila; nada gravado ou recusado, fica so no aparelho',
+    [depoisDe('aceito', apagadoNoVoo).pendente, depoisDe('talvez', apagadoNoVoo).pendente, depoisDe('nada', apagadoNoVoo).pendente,
+      depoisDe('recusado', apagadoNoVoo, 'x').pendente, depoisDe('nada', apagadoNoVoo).apagado, depoisDe('nada', apagadoNoVoo).recusado],
+    [true, true, false, false, true, '']);
+  igual('resposta sem o lancamento (saiu do aparelho no meio): nada a gravar', C.depoisDoEnvio(null, { versao: 1, desfecho: 'aceito' }), null);
+  ok('a resposta nao mexe no original', emVoo.pendente === true && emVoo.no_servidor === 'em_voo' && apagadoNoVoo.pendente === true);
 
   // ── Resumos ─────────────────────────────────────────────────────────────
   const L = (id, tipo, categoria, centavos, data, hora = '', extra = {}) => ({

@@ -84,9 +84,10 @@ function abrirBanco() {
 // uma aberta ate o app morrer — centenas num dia de trabalho, uns 10 KB cada
 // no WebView do Android. Fecha no fim, e nao logo depois de criar: o get que
 // grava no proprio onsuccess (mudarLancamentos) segue na mesma transacao.
-function transacao(db, lojas, modo) {
+// `opcoes` vai para o navegador como esta (a durabilidade; ver mudarLancamentos).
+function transacao(db, lojas, modo, opcoes) {
   let tx;
-  try { tx = db.transaction(lojas, modo); } catch (e) { db.close(); throw e; }
+  try { tx = db.transaction(lojas, modo, opcoes); } catch (e) { db.close(); throw e; }
   const fechar = () => db.close();
   tx.addEventListener('complete', fechar);
   tx.addEventListener('abort', fechar);
@@ -275,10 +276,14 @@ async function salvarLancamento(l) {
 // `muda(atual, id)` devolve o lancamento novo, ou null para deixar como esta.
 // Sem await la dentro: a transacao do IndexedDB fecha sozinha quando fica sem
 // pedido pendente, e uma promessa no meio a encontraria fechada.
-async function mudarLancamentos(ids, muda) {
+// `duravel`: o "complete" so chega com a gravacao ja no disco, e nao so
+// entregue ao sistema. E a marca de em voo do envio do caixa, que tem de
+// sobreviver ao celular que desliga logo depois do POST. Navegador que nao
+// conhece a opcao a ignora.
+async function mudarLancamentos(ids, muda, { duravel = false } = {}) {
   const db = await abrirBanco();
   return new Promise((ok, falha) => {
-    const tx = transacao(db, 'lancamentos', 'readwrite');
+    const tx = transacao(db, 'lancamentos', 'readwrite', duravel ? { durability: 'strict' } : undefined);
     const loja = tx.objectStore('lancamentos');
     const gravados = [];
     for (const id of ids) {
@@ -331,12 +336,14 @@ async function editarLancamento(id, mudancas = {}) {
   return salvo || null;
 }
 
-// Fica guardado como apagado (o tumulo): e ele que avisa o servidor e que
-// impede o recibo de voltar ao caixa na proxima abertura.
+// Fica guardado como apagado (o tumulo): e ele que impede o recibo de voltar
+// ao caixa na proxima abertura. So vai a fila, para avisar o servidor, quando o
+// servidor pode ter uma copia (ver Caixa.apagado): o que com certeza nunca
+// chegou la e apagado so aqui, e nada dele sobe.
 async function apagarLancamento(id) {
   const [salvo] = await mudarLancamentos([String(id)], (atual) => (
     ehMeuLancamento(atual) && !atual.apagado ? Caixa.apagado(atual) : null));
-  if (salvo) agendarEnvioDoCaixa();
+  if (salvo && salvo.pendente) agendarEnvioDoCaixa();
   return salvo || null;
 }
 
@@ -686,6 +693,9 @@ async function sincronizar({ semTelaDoPro = false, contador = null } = {}) {
 // Os lancamentos pendentes DESTE motorista, do mais antigo para o mais novo,
 // em lotes de 100 (o teto do servidor por pedido). Entra no fim de cada
 // sincronizar, e cada lancamento guardado agenda uma passada ~2 s depois.
+// Cada lote leva a marca de em voo antes de sair, e cada resposta diz se o
+// servidor pode ter a copia (Caixa.marcadoEmVoo e Caixa.depoisDoEnvio): e isso
+// que decide se o tumulo de quem for apagado depois sobe.
 const LANCAMENTOS_POR_LOTE = 100;
 let passadaDoCaixa = null;       // uma passada por vez; quem chama no meio recebe a mesma
 let envioDoCaixaAgendado = null;
@@ -727,8 +737,30 @@ async function passarCaixa() {
     const fila = (await listarLancamentos()).filter((l) => l.pendente).sort((a, b) =>
       String(a.criado_em).localeCompare(String(b.criado_em)) || String(a.id).localeCompare(String(b.id)));
     for (let i = 0; i < fila.length && geracao === geracaoDaSessao; i += LANCAMENTOS_POR_LOTE) {
-      const lote = fila.slice(i, i + LANCAMENTOS_POR_LOTE);
+      // O lote sai do que o aparelho tem agora, e nao da fila lida no comeco:
+      // o que foi apagado so aqui desde entao nao vai. E cada um fica marcado
+      // em voo, gravado no disco, ANTES do POST: apagado a partir dai, ou com o
+      // app morto no meio do envio, conta como "pode estar no servidor" e
+      // manda o tumulo.
+      const lote = (await mudarLancamentos(fila.slice(i, i + LANCAMENTOS_POR_LOTE).map((l) => l.id),
+        (atual) => (atual && atual.pendente ? Caixa.marcadoEmVoo(atual) : null), { duravel: true }))
+        .filter((l) => l.pendente);
       const versoes = new Map(lote.map((l) => [l.id, l.versao]));
+      // O que a resposta diz de cada um do lote: [desfecho, erro] (ver
+      // Caixa.depoisDoEnvio). Sai da fila so a versao que subiu: se ele editou
+      // enquanto o lote viajava, o lancamento continua pendente, com a versao nova.
+      const resolver = (desfechoDe) => mudarLancamentos([...versoes.keys()], (atual, id) => {
+        const [desfecho, erro] = desfechoDe(id);
+        const novo = Caixa.depoisDoEnvio(atual, { versao: versoes.get(id), desfecho, erro });
+        if (novo && atual.pendente && !novo.pendente && atual.versao === versoes.get(id)) {
+          if (desfecho === 'aceito') resultado.enviados++;
+          else if (desfecho === 'recusado') resultado.recusados++;
+        }
+        return novo;
+      });
+      // "Sair" enquanto a marca era gravada: o lote nem saiu.
+      if (geracao !== geracaoDaSessao) { await resolver(() => ['nada']); break; }
+      if (!lote.length) continue;
       let resp, corpo = {};
       try {
         resp = await api('/api/lancamentos', {
@@ -740,35 +772,43 @@ async function passarCaixa() {
         if (geracao === geracaoDaSessao && resp.status === 200) corpo = (await resp.json()) || {};
       } catch {
         resultado.adiada = true;   // sem rede de verdade: tenta na proxima
+        // Sem resposta (rede, tempo esgotado, o portal do wi-fi): o lote pode
+        // ter chegado e gravado.
+        await resolver(() => ['talvez']);
         break;
       }
-      if (geracao !== geracaoDaSessao) break;
+      // A resposta e de uma sessao que ja acabou, mas o pedido saiu.
+      if (geracao !== geracaoDaSessao) { await resolver(() => ['talvez']); break; }
       if (resp.status === 200) {
         const aceitos = new Set(Array.isArray(corpo.aceitos) ? corpo.aceitos : []);
         const erros = new Map((Array.isArray(corpo.recusados) ? corpo.recusados : [])
           .filter((x) => x && x.id).map((x) => [x.id, String(x.erro || 'recusado')]));
-        // Sai da fila so a versao que subiu: se ele editou enquanto o lote
-        // viajava, o lancamento continua pendente, com a versao nova.
-        const marcados = await mudarLancamentos([...versoes.keys()], (atual, id) => {
-          if (!atual || !atual.pendente || atual.versao !== versoes.get(id)) return null;
-          if (aceitos.has(id)) return { ...atual, pendente: false, recusado: '' };
-          if (erros.has(id)) return { ...atual, pendente: false, recusado: erros.get(id) };
-          return null;
-        });
-        marcados.forEach((l) => { if (l.recusado) resultado.recusados++; else resultado.enviados++; });
+        // O servidor cita todos os ids do lote; o que nao vier citado fica em duvida.
+        await resolver((id) => (aceitos.has(id) ? ['aceito'] : erros.has(id) ? ['recusado', erros.get(id)] : ['talvez']));
       } else if (resp.status === 401) {
-        // O api() ja tentou renovar: sessao morta de verdade, como na fila dos recibos.
-        encerrarSessao();
+        // O api() ja tentou renovar: sessao morta de verdade, como na fila dos
+        // recibos. O 401 nao gravou nada; a sessao acaba mesmo se o banco falhar.
+        try { await resolver(() => ['nada']); } finally { encerrarSessao(); }
         break;
       } else if (resp.status === 429 || resp.status === 404 || resp.status === 405 || resp.status >= 500) {
         // Fora do ar, pedindo calma, ou sem a rota: o servidor anterior ao caixa
         // responde 405 (e nao 404) ao POST, por causa da rota de OPTIONS. Os
         // outros lotes levariam a mesma resposta; fica tudo para a proxima.
         resultado.adiada = true;
-        if (resp.status === 429) tetoDoDia = ((await resp.json().catch(() => null)) || {}).erro === 'muitos_lancamentos';
+        const erro = ((await resp.json().catch(() => null)) || {}).erro;
+        if (resp.status === 429) tetoDoDia = erro === 'muitos_lancamentos';
+        // Nada foi gravado no 429 (o teto e contado antes), no 404 e no 405.
+        // Do 5xx, so o 503 "indisponivel" garante isso: o do servidor (o
+        // portao da data, o login, o contador, o banco que desfez o lote) e o
+        // do api() depois de um 401 sem renovacao. Outro 5xx, da borda ou do
+        // tempo esgotado, pode ter vindo depois de gravar.
+        await resolver(() => [resp.status < 500 || (resp.status === 503 && erro === 'indisponivel') ? 'nada' : 'talvez']);
         break;
       } else {
-        break;   // inesperado: fica pendente, sem marcar recusado nem insistir agora
+        // Inesperado: fica pendente, sem marcar recusado nem insistir agora.
+        // Um 4xx (400 lote_invalido, 413, o 403 da borda) nao gravou nada.
+        await resolver(() => [resp.status >= 400 && resp.status < 500 ? 'nada' : 'talvez']);
+        break;
       }
     }
     if (geracao !== geracaoDaSessao) return resultado;

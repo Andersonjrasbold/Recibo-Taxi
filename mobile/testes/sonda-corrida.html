@@ -118,14 +118,18 @@ window.fetch = async (url, op) => {
   }
   // O caixa sobe no fim de cada passada da fila. Sem esta resposta, cada
   // passada do modo rede acabaria em "rede caida" e reagendaria a seguinte.
-  // __regraCaixa(corpo) pode atrasar, derrubar a conexao, mudar o status ou
-  // recusar alguns ids ({recusados: [{id, erro}]}); o resto volta aceito.
+  // __regraCaixa(corpo) pode atrasar, derrubar a conexao, nunca responder
+  // (pendurar: o app morto no meio do envio), mudar o status, responder sem
+  // JSON (texto: a pagina de erro da borda, o portal do wi-fi) ou recusar
+  // alguns ids ({recusados: [{id, erro}]}); o resto volta aceito.
   if (SERVIDOR && String(url).endsWith('/api/lancamentos') && op && op.method === 'POST') {
     const corpo = JSON.parse(op.body);
     window.__lotes.push(corpo);
     const regra = window.__regraCaixa(corpo) || {};
     await new Promise((ok) => setTimeout(ok, regra.atraso || 0));
     if (regra.falhar) throw new TypeError('sonda: a conexao caiu');
+    if (regra.pendurar) await new Promise(() => {});
+    if (regra.texto != null) return new Response(regra.texto, { status: regra.status || 200, headers: { 'Content-Type': 'text/html' } });
     const recusados = regra.recusados || [];
     const aceitos = (corpo.lancamentos || []).map((l) => l.id).filter((id) => !recusados.some((x) => x.id === id));
     return json(regra.corpo || { aceitos, recusados }, regra.status || 200);
@@ -1337,10 +1341,15 @@ window.addEventListener('load', async () => {
          doRecibo('A0000000000001').categoria === 'corrida' && doRecibo('A0000000000001').origem === 'recibo'
          && doRecibo('A0000000000001').rota === 'Rodoviária → Centro' && doRecibo('A0000000000001').versao === 1
          && doRecibo('A0000000000001').pendente === true && doRecibo('A0000000000001').dono === 'web-motorista');
-      // Uma observacao com o telefone de alguem, posta antes de apagar (sem
-      // mudar a versao): o tumulo que sobe nao a leva, nem a forma (ver o envio).
-      await mudarLancamentos(['r-A0000000000001'], (atual) => ({ ...atual, obs: 'ligar para a Maria 11 99999-0000' }));
+      // A receita de um recibo apagada antes de subir (sem sessao, nada saiu):
+      // o servidor nunca a viu, e o tumulo fica so no aparelho, fora da fila.
+      // Continua la: e ele que impede o completar de recriar a receita.
+      clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
       await apagarLancamento('r-A0000000000001');
+      const tumuloLocal = (await buscarLancamento('r-A0000000000001')) || {};
+      ok('caixa: a receita apagada antes de subir vira tumulo so no aparelho (versao + 1, fora da fila, sem agendar envio)',
+         tumuloLocal.apagado === true && tumuloLocal.versao === 2 && tumuloLocal.pendente === false && tumuloLocal.no_servidor === 'nao'
+         && !envioDoCaixaAgendado, JSON.stringify(tumuloLocal));
       ok('caixa: completar de novo nao cria nada e nao ressuscita o apagado', (await completarCaixaComRecibos()) === 0
          && (await buscarLancamento('r-A0000000000001') || {}).apagado === true && (await listarLancamentos()).length === 5);
       // Emitir o recibo cria a receita dele.
@@ -1380,18 +1389,30 @@ window.addEventListener('load', async () => {
       const envio1 = await enviarCaixa();
       const itensEnviados = __lotes.flatMap((c) => c.lancamentos);
       ok('caixa: envio em lotes de 100, do mais antigo para o mais novo', __lotes.length === 2 && __lotes[0].lancamentos.length === 100
-         && __lotes[1].lancamentos.length === 57 && __lotes[0].lancamentos[0].id === 'l-lote000', JSON.stringify(__lotes.map((c) => c.lancamentos.length)));
+         && __lotes[1].lancamentos.length === 56 && __lotes[0].lancamentos[0].id === 'l-lote000', JSON.stringify(__lotes.map((c) => c.lancamentos.length)));
       ok('caixa: envio manda so os meus, sem rota, dono nem o estado do aparelho', !itensEnviados.some((x) => x.id === 'l-deoutromotorista')
-         && itensEnviados.every((x) => !('rota' in x) && !('dono' in x) && !('pendente' in x) && !('criado_em' in x))
+         && itensEnviados.every((x) => !('rota' in x) && !('dono' in x) && !('pendente' in x) && !('criado_em' in x) && !('no_servidor' in x))
          && !JSON.stringify(__lotes).includes('Rodoviária'));
-      ok('caixa: o apagado sobe como apagado, com a versao nova', (itensEnviados.find((x) => x.id === 'r-A0000000000001') || {}).apagado === true
-         && (itensEnviados.find((x) => x.id === 'r-A0000000000001') || {}).versao === 2);
-      const tumuloEnviado = itensEnviados.find((x) => x.id === 'r-A0000000000001') || {};
-      ok('caixa: o tumulo sobe sem a observacao nem a forma (no aparelho, ele continua inteiro)', tumuloEnviado.obs === '' && tumuloEnviado.forma === ''
-         && !JSON.stringify(__lotes).includes('99999-0000') && ((await buscarLancamento('r-A0000000000001')) || {}).obs === 'ligar para a Maria 11 99999-0000'
-         && ((await buscarLancamento('r-A0000000000001')) || {}).forma === 'Pix', JSON.stringify(tumuloEnviado));
-      ok('caixa: aceito sai de pendente', envio1.enviados === 157 && (await listarLancamentos()).every((x) => !x.pendente), JSON.stringify(envio1));
+      ok('caixa: a receita apagada antes de subir nao entra em lote nenhum, nem com o servidor aceitando',
+         !itensEnviados.some((x) => x.id === 'r-A0000000000001') && ((await buscarLancamento('r-A0000000000001')) || {}).pendente === false);
+      ok('caixa: aceito sai de pendente e fica como "pode estar no servidor"', envio1.enviados === 156 && envio1.restantes === 0
+         && (await listarLancamentos()).every((x) => !x.pendente) && ((await buscarLancamento('r-A0000000000002')) || {}).no_servidor === 'talvez',
+         JSON.stringify(envio1));
       ok('caixa: o do outro motorista fica pendente e dele', ((await todosOsLancamentos()).find((x) => x.id === 'l-deoutromotorista') || {}).pendente === true);
+      // Aceito e depois apagado: o servidor tem a copia, e o tumulo sobe. Uma
+      // observacao com o telefone de alguem, posta antes de apagar (sem mudar
+      // a versao): o tumulo nao a leva, nem a forma (ver o envio).
+      await mudarLancamentos(['r-A0000000000002'], (atual) => ({ ...atual, obs: 'ligar para a Maria 11 99999-0000' }));
+      await apagarLancamento('r-A0000000000002');
+      clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+      __lotes.length = 0;
+      await enviarCaixa();
+      const tumuloEnviado = __lotes.flatMap((c) => c.lancamentos).find((x) => x.id === 'r-A0000000000002') || {};
+      ok('caixa: aceito e depois apagado: o tumulo sobe como apagado, com a versao nova, e sai da fila', tumuloEnviado.apagado === true
+         && tumuloEnviado.versao === 2 && ((await buscarLancamento('r-A0000000000002')) || {}).pendente === false, JSON.stringify(tumuloEnviado));
+      ok('caixa: o tumulo sobe sem a observacao nem a forma (no aparelho, ele continua inteiro)', tumuloEnviado.obs === '' && tumuloEnviado.forma === ''
+         && !JSON.stringify(__lotes).includes('99999-0000') && ((await buscarLancamento('r-A0000000000002')) || {}).obs === 'ligar para a Maria 11 99999-0000'
+         && ((await buscarLancamento('r-A0000000000002')) || {}).forma === 'Pix', JSON.stringify(tumuloEnviado));
       // Editado enquanto o lote viajava: continua pendente, com a versao nova.
       const lento = await criarLancamento({ tipo: 'despesa', categoria: 'pedagio', centavos: 1250, data: hojeC });
       clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
@@ -1407,6 +1428,85 @@ window.addEventListener('load', async () => {
       window.__regraCaixa = () => ({});
       await enviarCaixa();
       ok('caixa: e sobe na passada seguinte', (await buscarLancamento(lento.id)).pendente === false);
+      // Apagado com o envio em voo: a marca ja esta gravada no aparelho antes
+      // do POST, e o tumulo vai a fila. Aceito o lote, ou sem resposta certa, o
+      // tumulo sobe; se o servidor diz que nada gravou, fica so no aparelho.
+      for (const [nome, regra, sobe] of [['aceito', {}, true], ['rede caida', { falhar: true }, true],
+                                         ['503 "indisponivel"', { status: 503, corpo: { erro: 'indisponivel' } }, false]]) {
+        const voando = await criarLancamento({ tipo: 'despesa', categoria: 'pedagio', centavos: 1400, data: hojeC });
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        window.__regraCaixa = () => ({ ...regra, atraso: 600 });
+        __lotes.length = 0;
+        const passadaEmVoo = enviarCaixa();
+        await espera(200);
+        const marcaNoVoo = ((await buscarLancamento(voando.id)) || {}).no_servidor;
+        await apagarLancamento(voando.id);
+        const tumuloNoVoo = (await buscarLancamento(voando.id)) || {};
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        await passadaEmVoo;
+        clearTimeout(caixaReagendado); caixaReagendado = null;
+        ok(`caixa: apagado com o envio em voo (${nome}): a marca foi gravada antes do POST, e o tumulo foi a fila`,
+           __lotes.length === 1 && marcaNoVoo === 'em_voo' && tumuloNoVoo.apagado === true && tumuloNoVoo.pendente === true,
+           `${marcaNoVoo} ${JSON.stringify(tumuloNoVoo)}`);
+        window.__regraCaixa = () => ({});
+        __lotes.length = 0;
+        await enviarCaixa();
+        const tumuloDoVoo = __lotes.flatMap((c) => c.lancamentos).find((x) => x.id === voando.id);
+        const depoisDoVoo = (await buscarLancamento(voando.id)) || {};
+        ok(`caixa: apagado com o envio em voo (${nome}): ${sobe ? 'o tumulo sobe na passada seguinte' : 'nada foi gravado, e o tumulo fica so no aparelho'}`,
+           (sobe ? !!tumuloDoVoo && tumuloDoVoo.apagado === true && tumuloDoVoo.versao === 2 : !tumuloDoVoo) && depoisDoVoo.pendente === false,
+           JSON.stringify(tumuloDoVoo || depoisDoVoo));
+      }
+      // App morto no meio do envio: a resposta nunca chega, e a marca de em voo
+      // fica no aparelho. Na abertura seguinte (aqui, a passada esquecida), o
+      // apagado manda o tumulo: o lote pode ter gravado.
+      const doAppMorto = await criarLancamento({ tipo: 'despesa', categoria: 'pedagio', centavos: 1450, data: hojeC });
+      clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+      window.__regraCaixa = () => ({ pendurar: true });
+      __lotes.length = 0;
+      enviarCaixa();
+      await espera(200);
+      passadaDoCaixa = null;   // o app morreu: a passada que esperava a resposta nao existe mais
+      window.__regraCaixa = () => ({});
+      await apagarLancamento(doAppMorto.id);
+      clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+      const tumuloDoAppMorto = (await buscarLancamento(doAppMorto.id)) || {};
+      await enviarCaixa();
+      const subiuDoAppMorto = __lotes.slice(1).flatMap((c) => c.lancamentos).find((x) => x.id === doAppMorto.id) || {};
+      ok('caixa: app morto no meio do envio, e depois apagado: o tumulo vai a fila e sobe (o lote pode ter gravado)',
+         __lotes.length === 2 && tumuloDoAppMorto.no_servidor === 'em_voo' && tumuloDoAppMorto.pendente === true
+         && subiuDoAppMorto.apagado === true && subiuDoAppMorto.versao === 2, JSON.stringify(tumuloDoAppMorto));
+      // Lancamento de um build anterior a marca (aparelho de teste): sem como
+      // saber se ja foi aceito ou tentado, o apagado manda o tumulo.
+      const doBuildAnterior = Caixa.novoLancamento({ tipo: 'despesa', categoria: 'lavagem', centavos: 1700, data: hojeC },
+        { id: 'l-buildanterior', dono: 'web-motorista' });
+      delete doBuildAnterior.no_servidor;
+      await salvarLancamento(doBuildAnterior);
+      await apagarLancamento(doBuildAnterior.id);
+      clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+      __lotes.length = 0;
+      await enviarCaixa();
+      ok('caixa: lancamento sem a marca (build anterior), apagado: na duvida, o tumulo sobe',
+         (__lotes.flatMap((c) => c.lancamentos).find((x) => x.id === 'l-buildanterior') || {}).apagado === true
+         && ((await buscarLancamento('l-buildanterior')) || {}).pendente === false);
+      // O tumulo so no aparelho nao conta como pendente: com ele so, a passada
+      // nao manda nada nem reagenda, e o aviso de fila (dos recibos) nao muda.
+      const soNoAparelho = await criarLancamento({ tipo: 'despesa', categoria: 'lavagem', centavos: 3200, data: hojeC });
+      clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+      clearTimeout(caixaReagendado); caixaReagendado = null;
+      window.__regraCaixa = () => ({ status: 503, corpo: { erro: 'indisponivel' } });
+      const comUm = await enviarCaixa();
+      clearTimeout(caixaReagendado); caixaReagendado = null;
+      await apagarLancamento(soNoAparelho.id);
+      __lotes.length = 0;
+      const semNenhum = await enviarCaixa();
+      await atualizarAvisoFila();
+      const recibosNaFila = (await pendentes()).length;
+      ok('caixa: o tumulo so no aparelho nao conta como pendente: a passada nao manda nada nem reagenda, e o aviso de fila conta so os recibos',
+         comUm.restantes === 1 && semNenhum.restantes === 0 && !semNenhum.adiada && __lotes.length === 0 && !caixaReagendado
+         && q('aviso-fila').hidden === (recibosNaFila === 0) && (recibosNaFila === 0 || q('aviso-fila').textContent.startsWith(`${recibosNaFila} recibo(s)`)),
+         `${JSON.stringify(comUm)} ${JSON.stringify(semNenhum)} ${recibosNaFila}`);
+      window.__regraCaixa = () => ({});
       // Recusado: sai da fila e guarda o motivo.
       const ruim = await criarLancamento({ tipo: 'receita', categoria: 'gorjeta', centavos: 700, data: hojeC });
       clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
@@ -1415,9 +1515,18 @@ window.addEventListener('load', async () => {
       const ruimDepois = await buscarLancamento(ruim.id);
       ok('caixa: recusado sai da fila e fica marcado com o motivo', ruimDepois.pendente === false && ruimDepois.recusado === 'categoria_invalida'
          && envioRuim.recusados === 1, JSON.stringify(ruimDepois));
-      // 429, 503, 405 (servidor sem o caixa) e rede caida: fica pendente e tenta de novo depois.
-      for (const [nome, regra] of [['429', { status: 429, corpo: { erro: 'muitos_lancamentos' } }], ['503', { status: 503, corpo: { erro: 'indisponivel' } }],
-                                   ['405 (servidor sem o caixa)', { status: 405, corpo: {} }], ['rede caida', { falhar: true }]]) {
+      // 429, 503, 405 (servidor sem o caixa), 404, rede caida e outros 5xx: fica
+      // pendente e tenta de novo depois. Apagado em seguida, o tumulo so vai a
+      // fila quando o lote pode ter gravado: rede caida, o 200 que nao e JSON e
+      // o 5xx que nao e o 503 "indisponivel" do servidor. Os outros garantem
+      // que nada foi gravado.
+      for (const [nome, regra, podeTerGravado] of [['429', { status: 429, corpo: { erro: 'muitos_lancamentos' } }, false],
+                                   ['503', { status: 503, corpo: { erro: 'indisponivel' } }, false],
+                                   ['405 (servidor sem o caixa)', { status: 405, corpo: {} }, false], ['404', { status: 404, corpo: {} }, false],
+                                   ['rede caida', { falhar: true }, true], ['500', { status: 500, corpo: {} }, true],
+                                   ['502 da borda (sem JSON)', { status: 502, texto: 'Bad Gateway' }, true],
+                                   ['503 sem o "indisponivel" (a borda)', { status: 503, corpo: { erro: 'FUNCTION_THROTTLED' } }, true],
+                                   ['200 que nao e JSON (o portal do wi-fi)', { status: 200, texto: '<html>Entre na rede</html>' }, true]]) {
         const fica = await criarLancamento({ tipo: 'despesa', categoria: 'lavagem', centavos: 3000, data: hojeC });
         clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
         clearTimeout(caixaReagendado); caixaReagendado = null;
@@ -1426,6 +1535,30 @@ window.addEventListener('load', async () => {
         const ficou = await buscarLancamento(fica.id);
         ok(`caixa: ${nome} deixa pendente, sem marcar recusado, e agenda outra tentativa`,
            envioAdiado.adiada && ficou.pendente === true && !ficou.recusado && !!caixaReagendado, JSON.stringify(envioAdiado));
+        await apagarLancamento(fica.id);
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        const apagadoDepois = (await buscarLancamento(fica.id)) || {};
+        ok(`caixa: ${nome} e depois apagado: ${podeTerGravado ? 'o tumulo vai a fila (o lote pode ter gravado)' : 'o tumulo fica so no aparelho (nada foi gravado)'}`,
+           apagadoDepois.apagado === true && apagadoDepois.pendente === podeTerGravado, JSON.stringify(apagadoDepois));
+      }
+      // As que nao adiam (o app nao insiste agora): o 400 e o 413 nao gravaram
+      // nada; o 200 que nao cita o id fica em duvida.
+      for (const [nome, regra, podeTerGravado] of [['400 (lote_invalido)', { status: 400, corpo: { erro: 'lote_invalido', maximo: 100 } }, false],
+                                                   ['413', { status: 413, texto: 'Request Entity Too Large' }, false],
+                                                   ['200 sem o id na resposta', { corpo: { aceitos: [], recusados: [] } }, true]]) {
+        const fica = await criarLancamento({ tipo: 'despesa', categoria: 'lavagem', centavos: 3100, data: hojeC });
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        clearTimeout(caixaReagendado); caixaReagendado = null;
+        window.__regraCaixa = () => regra;
+        __lotes.length = 0;
+        await enviarCaixa();
+        const ficou = (await buscarLancamento(fica.id)) || {};
+        await apagarLancamento(fica.id);
+        clearTimeout(envioDoCaixaAgendado); envioDoCaixaAgendado = null;
+        const apagadoDepois = (await buscarLancamento(fica.id)) || {};
+        ok(`caixa: ${nome}: fica na fila, e apagado depois ${podeTerGravado ? 'manda o tumulo' : 'fica so no aparelho'}`,
+           __lotes.length === 1 && ficou.pendente === true && !ficou.recusado && apagadoDepois.apagado === true && apagadoDepois.pendente === podeTerGravado,
+           `${JSON.stringify(ficou)} ${JSON.stringify(apagadoDepois)}`);
       }
       clearTimeout(caixaReagendado); caixaReagendado = null;
       if (sincronizacaoAgendada) { clearTimeout(sincronizacaoAgendada); sincronizacaoAgendada = null; }
@@ -1535,8 +1668,9 @@ window.addEventListener('load', async () => {
       window.__regraCaixa = () => ({ status: 401, corpo: { erro: 'nao_autenticado' } });
       window.__refresh = { status: 401, corpo: { erro: 'refresh_invalido' } };
       await enviarCaixa();
-      ok('caixa: 401 com a sessao morta leva ao login, e o caixa fica no aparelho', !q('tela-login').hidden && !localStorage.getItem('access_token')
-         && (await todosOsLancamentos()).some((x) => x.id === antesDaSessao.id && x.pendente));
+      ok('caixa: 401 com a sessao morta leva ao login, e o caixa fica no aparelho, sem copia no servidor (o 401 nao grava nada)',
+         !q('tela-login').hidden && !localStorage.getItem('access_token')
+         && (await todosOsLancamentos()).some((x) => x.id === antesDaSessao.id && x.pendente && x.no_servidor === 'nao'));
       // Aparelho dividido: o outro motorista ve e sobe so o dele.
       localStorage.setItem('access_token', JSON.stringify('token-outro'));
       localStorage.setItem('motorista_id', JSON.stringify('outro'));
@@ -2242,8 +2376,8 @@ window.addEventListener('load', async () => {
       clicar('btn-apagar-lancamento'); await espera(100);
       clicar('btn-apagar-lancamento'); await espera(400);
       const tumulo = await buscarLancamento(despesa.id);
-      ok('apagar: o segundo toque vira tumulo (versao + 1, na fila) e volta ao Caixa', tumulo.apagado === true && tumulo.versao === 3
-         && !q('tela-caixa').hidden, JSON.stringify(tumulo));
+      ok('apagar: o segundo toque vira tumulo (versao + 1, na fila: a despesa ja tinha subido) e volta ao Caixa', tumulo.apagado === true
+         && tumulo.versao === 3 && tumulo.pendente === true && !q('tela-caixa').hidden, JSON.stringify(tumulo));
       ok('o apagado some da lista e dos totais', !itemDa(despesa.id) && textoDe('caixa-despesas') === 'R$ 0,00'
          && textoDe('caixa-n-despesas') === '0 lançamentos', textoDe('caixa-despesas'));
 
@@ -2860,6 +2994,32 @@ window.addEventListener('load', async () => {
       const subiu = __lotes.flatMap((c) => c.lancamentos).find((x) => x.obs === 'envio pela tela');
       ok('o lancamento da tela sobe ~2 s depois, sem a rota nem o dono', !!subiu && !('rota' in subiu) && !('dono' in subiu)
          && ((await listarLancamentos()).find((x) => x.obs === 'envio pela tela') || {}).pendente === false, JSON.stringify(subiu));
+      // Apagado pela tela antes de chegar ao servidor: com o portao da data
+      // fechado (503 "indisponivel" ate 13/12), nada foi gravado, e o tumulo
+      // fica so no aparelho. Quando o portao abre, nada dele sobe.
+      window.__regraCaixa = () => ({ status: 503, corpo: { erro: 'indisponivel' } });
+      __lotes.length = 0;
+      await abrirCaixa();
+      clicar('btn-caixa-lancamento'); await espera(100);
+      q('l-valor').value = '13,00'; q('l-obs').value = 'apagado antes do portao';
+      q('form-lancamento').requestSubmit(); await espera(2900);
+      clearTimeout(caixaReagendado); caixaReagendado = null;
+      const antesDoPortao = (await listarLancamentos()).find((x) => x.obs === 'apagado antes do portao') || {};
+      ok('com o portao fechado (503 "indisponivel"), o lancamento da tela tenta subir e fica na fila, sem copia no servidor',
+         __lotes.some((c) => c.lancamentos.some((x) => x.id === antesDoPortao.id)) && antesDoPortao.pendente === true
+         && antesDoPortao.no_servidor === 'nao' && !!itemDa(antesDoPortao.id), JSON.stringify(antesDoPortao));
+      if (itemDa(antesDoPortao.id)) itemDa(antesDoPortao.id).click();
+      await espera(300);
+      clicar('btn-apagar-lancamento'); await espera(100);
+      clicar('btn-apagar-lancamento'); await espera(400);
+      const tumuloDaTela = (await buscarLancamento(antesDoPortao.id)) || {};
+      ok('apagado pela tela antes de chegar ao servidor: some do Caixa, e o tumulo fica so no aparelho, fora da fila',
+         tumuloDaTela.apagado === true && tumuloDaTela.pendente === false && !q('tela-caixa').hidden && !itemDa(antesDoPortao.id),
+         JSON.stringify(tumuloDaTela));
+      window.__regraCaixa = () => ({});
+      __lotes.length = 0;
+      await enviarCaixa();
+      ok('e com o portao aberto, nada dele sobe', !__lotes.some((c) => c.lancamentos.some((x) => x.id === antesDoPortao.id)), JSON.stringify(__lotes));
 
       // ── Aparelho dividido ──
       localStorage.setItem('motorista_id', JSON.stringify('outro'));

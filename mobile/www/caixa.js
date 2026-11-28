@@ -234,10 +234,12 @@
   //
   // { id, dono, tipo, categoria, centavos, moeda, data, hora, forma, origem,
   //   rid, rota, obs, km, litros, versao, apagado, criado_em, atualizado_em,
-  //   pendente, recusado }
+  //   pendente, recusado, no_servidor }
   //
   // A versao sobe a cada mudanca: e por ela que o servidor sabe qual copia e a
   // mais nova (e o envio, se o motorista mexeu no lancamento enquanto ele subia).
+  // O no_servidor diz se o servidor pode ter uma copia (ver "A copia no
+  // servidor", abaixo): e ele que decide se o tumulo sobe.
 
   // Km e litros invalidos ficam como vieram, para o erroDoLancamento apontar;
   // vazios viram null, e os validos, o texto com ponto.
@@ -271,6 +273,7 @@
       atualizado_em: quando,
       pendente: true,
       recusado: '',
+      no_servidor: 'nao',
     };
   }
 
@@ -298,10 +301,35 @@
     return marcadoParaEnviar(novo, atual, agora);
   }
 
-  // Apagar nao tira do banco: marca. E o tumulo que impede o recibo de voltar
-  // ao caixa (completar com os recibos antigos ve que o r-<rid> ja existe), e o
-  // que avisa o servidor que o lancamento saiu.
-  const apagado = (atual, { agora } = {}) => marcadoParaEnviar({ ...atual, apagado: true }, atual, agora);
+  // ── A copia no servidor ────────────────────────────────────────────────────
+  // O no_servidor de cada lancamento:
+  //   'nao'     o servidor com certeza nao tem copia: nenhuma versao foi aceita,
+  //             e todo envio que o levou voltou dizendo que nada foi gravado
+  //             (um 4xx, o 503 "indisponivel" do proprio servidor, do portao da
+  //             data ou do banco que desfez o lote, ou o recusado no lote);
+  //   'em_voo'  um envio que o leva saiu: o app grava a marca ANTES do POST, e
+  //             o app morto no meio do envio a deixa no aparelho;
+  //   'talvez'  pode ter: uma versao foi aceita, ou um envio ficou sem resposta
+  //             certa (rede caida, tempo esgotado, o app morto no meio, outro
+  //             5xx). Nao volta atras.
+  // Sem o campo (lancamento de um build de teste anterior a ele) vale 'talvez':
+  // ali nao da para saber se ele ja foi aceito ou tentado. O que vier do
+  // servidor (fase 2) tambem tem de nascer 'talvez'.
+  //
+  // Na duvida, tumulo: deixar no servidor, para sempre, um lancamento que o
+  // motorista apagou e pior do que mandar um tumulo a toa.
+  const podeEstarNoServidor = (l) => !!l && l.no_servidor !== 'nao';
+
+  // Apagar nao tira do banco do aparelho: marca. E o tumulo que impede o recibo
+  // de voltar ao caixa (completar com os recibos antigos ve que o r-<rid> ja
+  // existe). Se o servidor pode ter uma copia, o tumulo vai a fila e avisa que
+  // o lancamento saiu. Se com certeza nao tem, o tumulo fica so no aparelho,
+  // fora da fila: subir levaria o valor, a categoria, a data, o km e os litros
+  // de um lancamento apagado, que o servidor nunca viu, para ficar la ate 30 dias.
+  function apagado(atual, { agora } = {}) {
+    const tumulo = marcadoParaEnviar({ ...atual, apagado: true }, atual, agora);
+    return podeEstarNoServidor(atual) ? tumulo : { ...tumulo, pendente: false };
+  }
 
   function marcadoParaEnviar(novo, atual, agora) {
     return {
@@ -409,6 +437,36 @@
       versao: l.versao,
       apagado,
     };
+  }
+
+  // Antes do POST: o app grava isto no aparelho e so depois manda o lote. O
+  // tumulo de um lancamento que nunca chegou ao servidor nao viaja: sai da fila
+  // e fica so no aparelho. O que ja estava em voo (o envio de um app que morreu
+  // no meio, sem resposta) passa a 'talvez'. O que vai no lote nao muda.
+  function marcadoEmVoo(l) {
+    if (l.apagado && !podeEstarNoServidor(l)) return { ...l, pendente: false, recusado: '' };
+    return { ...l, no_servidor: l.no_servidor === 'nao' ? 'em_voo' : 'talvez' };
+  }
+
+  // Depois da resposta, com o lancamento relido no aparelho (ele pode ter
+  // mudado enquanto o lote viajava). `versao` e a que viajou, e `desfecho`, o
+  // que se sabe dela: 'aceito', 'recusado' (com o `erro`), 'nada' (o servidor
+  // respondeu que nao gravou nada) ou 'talvez' (sem resposta certa). So a
+  // versao que viajou sai da fila. O tumulo feito durante o voo de um
+  // lancamento que, no fim, nao chegou ao servidor fica so no aparelho.
+  function depoisDoEnvio(atual, { versao, desfecho, erro = '' } = {}) {
+    if (!atual) return null;
+    const novo = { ...atual };
+    // So 'nada' e 'recusado' garantem que esta versao nao foi gravada; o resto
+    // (aceito, talvez, ou um desfecho que este app nao conhece) pode ter sido.
+    if (desfecho !== 'nada' && desfecho !== 'recusado') novo.no_servidor = 'talvez';
+    else if (novo.no_servidor === 'em_voo') novo.no_servidor = 'nao';
+    if (novo.pendente && novo.versao === versao) {
+      if (desfecho === 'aceito') Object.assign(novo, { pendente: false, recusado: '' });
+      else if (desfecho === 'recusado') Object.assign(novo, { pendente: false, recusado: String(erro || 'recusado') });
+    }
+    if (novo.apagado && novo.pendente && !podeEstarNoServidor(novo)) Object.assign(novo, { pendente: false, recusado: '' });
+    return novo;
   }
 
   // ── Resumos ────────────────────────────────────────────────────────────────
@@ -530,6 +588,7 @@
     diaLocal, horaLocal, dataReal, somarDias, mesDe, mesAnterior, mesSeguinte, nomeDoMes,
     dataCurta, rotuloDoDia, mesLiberado,
     novoLancamento, editado, apagado, tipoFixo, lancamentoDoRecibo, camposDaCorrida, erroDoLancamento, paraEnvio,
+    podeEstarNoServidor, marcadoEmVoo, depoisDoEnvio,
     resumoDoDia, resumoDoMes, textoDaParte, doDia, progressoDaMeta,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

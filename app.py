@@ -1441,6 +1441,17 @@ def get_stripe():
 
 # ── Store ───────────────────────────────────────────────────────────────────
 
+class GravacaoIncerta(Exception):
+    """A conexão caiu no COMMIT: o banco pode ter gravado, sem a confirmação chegar.
+
+    Não é "nada gravado". O POST /api/lancamentos responde 503
+    "gravacao_incerta", que o app trata como "talvez": se o motorista apagar o
+    lançamento antes da próxima passada, o túmulo vai, e a cópia viva não fica
+    esquecida no servidor. O "indisponivel" fica para quando é certo que nada
+    foi gravado (portão, login, contador, erro no INSERT com rollback).
+    """
+
+
 class PostgresStore:
     """Store em Postgres (Supabase).
 
@@ -1889,6 +1900,10 @@ class PostgresStore:
         a second time"). A versão decide: a guardada só é trocada por uma igual
         ou maior, então o reenvio atrasado de uma versão velha não desfaz uma
         edição. O driver_id vem do token, nunca do corpo do pedido.
+
+        Erro no INSERT desfaz tudo (nada gravado, e quem chama responde
+        "indisponivel"). Erro no COMMIT levanta GravacaoIncerta: a conexão pode
+        ter caído depois de o Postgres gravar.
         """
         with self.pool.connection() as conn:
             conn.execute(
@@ -1919,6 +1934,12 @@ class PostgresStore:
                     where ledger_entries.version <= excluded.version""",
                 (driver_id, Json(itens)),
             )
+            # O COMMIT sai aqui, e não na saída do with, para separar a dúvida
+            # da certeza: o erro dele pode vir depois de o banco gravar.
+            try:
+                conn.commit()
+            except psycopg.Error as exc:
+                raise GravacaoIncerta() from exc
 
     def list_ledger_entries_by_driver(self, driver_id: str) -> list[dict]:
         """Todos os lançamentos do motorista, apagados inclusive: o túmulo também
@@ -5254,6 +5275,16 @@ _LANCAMENTO_RID_RE = re.compile(r"[0-9A-F]{%d}" % RID_LENGTH)
 _LANCAMENTO_DATA_MINIMA = datetime(2000, 1, 1).date()
 _LANCAMENTO_VERSAO_MAXIMA = 2**31 - 1   # integer do Postgres
 _LITROS_MAXIMO = Decimal("999.99")
+# O túmulo (lançamento apagado no app) não guarda o conteúdo do lançamento:
+# valor, categoria e data, que o banco exige, viram estes marcadores, e o resto
+# fica vazio. Sobram o id, o tipo, a moeda, a origem e a versão, que é o que
+# barra a versão velha que chegar depois. Vale também para o túmulo de um
+# lançamento que nunca chegou ao servidor: na dúvida ("talvez"), o app manda o
+# túmulo, e antes da data do portão o servidor não gravou nada.
+LANCAMENTO_TUMULO = {
+    "category": "apagado", "amount": "0.01", "entry_date": "2000-01-01", "entry_time": "",
+    "payment_method": "", "note": "", "distance_km": None, "liters": None, "rid": None,
+}
 
 
 class LancamentoRecusado(ValueError):
@@ -5348,10 +5379,10 @@ def ler_lancamento(item: dict, moeda_do_cadastro: str, hoje) -> dict:
     hora = hora_valida(hora if isinstance(hora, str) else "")
 
     # Só o booleano true apaga: "true", 1 ou qualquer outra coisa não. O túmulo
-    # só marca o id como apagado: a forma e a observação, texto livre onde cabe
-    # o nome ou o telefone de alguém, não ficam nele (gravadas vazias, também
-    # somem do lançamento que já tinha subido), e nem são conferidas, para um
-    # texto longo não recusar a exclusão.
+    # só marca o id como apagado (ver LANCAMENTO_TUMULO): a forma e a
+    # observação, texto livre onde cabe o nome ou o telefone de alguém, não
+    # ficam nele (gravadas vazias, também somem do lançamento que já tinha
+    # subido), e nem são conferidas, para um texto longo não recusar a exclusão.
     apagado = item.get("apagado") is True
     forma = "" if apagado else _texto_do_lancamento(item.get("forma"), 40)
     if forma is None:
@@ -5389,13 +5420,18 @@ def ler_lancamento(item: dict, moeda_do_cadastro: str, hoje) -> dict:
     if versao is None:
         raise LancamentoRecusado("versao_invalida")
 
-    return {
+    linha = {
         "id": lid, "kind": LANCAMENTO_TIPOS[tipo], "category": categoria,
         "amount": str(Decimal(centavos).scaleb(-casas)), "currency": moeda,
         "entry_date": data, "entry_time": hora, "payment_method": forma,
         "source": LANCAMENTO_ORIGENS[origem], "rid": rid, "note": obs,
         "distance_km": km, "liters": litros, "version": versao, "apagado": apagado,
     }
+    # Conferido como um lançamento vivo (fora a forma e a observação), o túmulo
+    # é gravado sem o conteúdo: no INSERT e no UPDATE, que copia todas as colunas.
+    if apagado:
+        linha.update(LANCAMENTO_TUMULO)
+    return linha
 
 
 def ler_lote_de_lancamentos(itens: list, moeda_do_cadastro: str, hoje) -> tuple[list, list, list]:
@@ -5457,7 +5493,9 @@ def api_lancamentos():
     Idempotente como /api/recibos: a fila do app reenvia o que ficou sem
     resposta, e a versão de cada lançamento decide quem vale. O item errado vai
     para `recusados` e os outros seguem; só lote malformado, teto do dia e
-    banco fora do ar recusam o pedido inteiro, e aí nada é gravado.
+    banco fora do ar recusam o pedido inteiro, e aí nada é gravado. A exceção é
+    a conexão que cai no COMMIT: 503 "gravacao_incerta", porque o lote pode ter
+    sido gravado (o app o trata como "talvez").
     """
     lista = corpo_json().get("lancamentos")
     if not isinstance(lista, list) or not 1 <= len(lista) <= LANCAMENTOS_POR_LOTE:
@@ -5486,6 +5524,10 @@ def api_lancamentos():
     if linhas:
         try:
             store.upsert_ledger_entries(motorista, linhas)
+        except GravacaoIncerta as exc:
+            app.logger.error("Caixa: lote de %s sem a confirmação do COMMIT (%s válidos): %s",
+                             len(lista), len(linhas), _codigo_do_erro(exc.__cause__ or exc))
+            return jsonify({"erro": "gravacao_incerta"}), 503
         except Exception as exc:
             # O app guarda o lote como pendente e tenta de novo mais tarde.
             app.logger.error("Caixa: lote de %s não gravado (%s válidos): %s",
@@ -6638,10 +6680,12 @@ def payload_crm(conn, driver_id: str, evento: str, event_id: str) -> dict | None
         "signup_channel": linha["signup_channel"] or "",
         "signup_at": criado.isoformat() if hasattr(criado, "isoformat") else str(criado or ""),
         "whatsapp_opt_out": linha["marketing_optout_at"] is not None,
-        # Termos e Política de hoje já cobrem as ofertas por WhatsApp com o
-        # "SAIR"; o cadastro do site diz isso em letras. Quem pediu para parar
-        # chega com o opt-out marcado, e o PilotPostAi zera o aceite.
-        "marketing_consent": True,
+        # Sempre não: o cadastro não pede consentimento de marketing. As ofertas
+        # da Política são por legítimo interesse, só no plano Grátis, e saem pelo
+        # Recibo. Lá, True vira "Opt-in de disparo" (bulk_opt_in) para todo
+        # motorista, Pro inclusive, um aceite que ninguém deu. Tirar o campo não
+        # basta: o PilotPostAi assume True quando ele falta.
+        "marketing_consent": False,
     }
 
 

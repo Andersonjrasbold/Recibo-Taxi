@@ -36,6 +36,12 @@
                 aparelho; o recibo continua levando os dois, como antes. O Caixa chega na versão 1.8 do app,
                 e a cópia no nosso servidor começa em <strong>{{ caixa_a_partir }}</strong>.
               </div>
+              <div class="mb-2">
+                <strong>Esclarecimento:</strong> desde 26 de novembro de 2026, o PilotPostAi, o sistema de
+                atendimento da nossa própria empresa, recebe o seu nome, WhatsApp, e-mail, cidade, UF, plano
+                e os outros dados do cadastro listados na seção 4, e você aparece lá como contato do nosso
+                suporte. CPF, placa, recibos e lançamentos do Caixa não vão para lá (seções 3, 4 e 6).
+              </div>
               <div>
                 <strong>Em 21 de novembro de 2026:</strong> a nossa equipe pode criar a sua conta a seu
                 pedido e mandar um link de pagamento pelo WhatsApp (seções 2.1 e 3), e um representante de
@@ -68,7 +74,8 @@
           <h3 class="legal-h3">2.1 Dados do motorista (conta cadastrada)</h3>
           <ul class="legal-list">
             <li><strong>Identificação:</strong> nome completo, CPF (ou documento de identidade, fora do Brasil), e-mail e WhatsApp.</li>
-            <li><strong>Dados profissionais:</strong> país, cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
+            <li><strong>Dados profissionais:</strong> país, UF (estado), cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
+            <li><strong>Como você chegou até nós:</strong> quando houver, o canal de divulgação do cadastro, ou seja, o código do anúncio ou do link por onde você veio.</li>
             <li><strong>Credenciais:</strong> senha, armazenada apenas como hash criptográfico — nunca em texto legível.</li>
             <li><strong>Assinatura e pagamentos:</strong> plano contratado, identificadores de cliente e assinatura na Stripe e, quando o pagamento vem de um link enviado pela nossa equipe, o registro de que a venda veio desse link.</li>
             <li><strong>Conta criada pela nossa equipe:</strong> se você pedir, por telefone ou WhatsApp, a nossa equipe cria a conta com os dados que você informar e registra que ela foi criada assim. Você recebe um link pessoal, confere o e-mail e cria a sua senha, confirmando um dado do seu cadastro (no Brasil, os 4 primeiros números do CPF). Enquanto a senha não existe, não mandamos e-mails automáticos para esse endereço.</li>
@@ -101,15 +108,20 @@
           <p>
             Na versão 1.8 do app, o Caixa mostra quanto você ganhou, quanto gastou e o que sobrou no dia
             e no mês. A cópia dos lançamentos no nosso servidor começa em {{ caixa_a_partir }}; antes
-            disso, eles ficam só no aparelho.
+            disso, eles ficam só no aparelho. Quando a cópia começar, o app manda ao nosso servidor também
+            o que já estiver no Caixa: o que você lançou antes dessa data e as receitas dos seus recibos.
           </p>
           <ul class="legal-list">
             <li><strong>O que é guardado:</strong> de cada lançamento, o tipo (receita ou despesa), a
               categoria, o valor e a moeda, a data e a hora, a forma de pagamento, a observação que você
-              escrever, os km da corrida e os litros de combustível quando houver, e o código do recibo
-              quando o lançamento veio de um recibo.</li>
-            <li><strong>De onde vem:</strong> os recibos que você emite e as corridas que você encerra com
-              "Só lançar no caixa" entram sozinhos. O resto só entra se você lançar.</li>
+              escrever, os km da corrida e os litros de combustível quando houver, de onde veio o
+              lançamento (recibo, corrida ou lançado à mão) e, quando ele veio de um recibo, o código do
+              recibo.</li>
+            <li><strong>De onde vem:</strong> entram sozinhos no Caixa os recibos que você emite pelo app
+              no mesmo aparelho e as corridas que você encerra com "Só lançar no caixa". O app não busca
+              recibos no nosso servidor: os emitidos no site ou em outro aparelho não entram. Ao abrir a
+              versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas. O
+              resto só entra se você lançar.</li>
             <li><strong>Onde fica:</strong> no aparelho e, como cópia de segurança, no nosso servidor,
               ligada à sua conta, para você não perder o que lançou. Por enquanto, o app não traz essa
               cópia de volta sozinho para um aparelho novo ou para o app reinstalado: nesse caso, nós a
@@ -190,6 +202,11 @@
                   <td>Legítimo interesse (art. 7º, IX). Diga a quem te procurou que não quer mais contato, responda "SAIR" ou peça por suporte@recibotaxi.com.br: marcamos na sua conta e paramos as ofertas por e-mail, WhatsApp e telefone</td>
                 </tr>
                 <tr>
+                  <td>Atender você pelo PilotPostAi, o sistema de atendimento da nossa própria empresa, onde o seu cadastro vira um contato do nosso suporte (seção 4)</td>
+                  <td>Código interno da conta, nome, WhatsApp, e-mail, cidade, UF, plano, situação da assinatura, canal de divulgação e data do cadastro, e se você pediu para não receber ofertas. Nunca CPF, placa, recibos ou lançamentos do Caixa</td>
+                  <td>Execução de contrato (art. 7º, V) e legítimo interesse (art. 7º, IX). Se você pedir para não receber ofertas, o seu número também entra na lista de bloqueio do WhatsApp no PilotPostAi; por enquanto, isso pode não acontecer se a nossa equipe tiver juntado o seu contato com outro lá (seção 6)</td>
+                </tr>
+                <tr>
                   <td>Programa de indicação: ligar o seu cadastro a quem te indicou e conceder as recompensas</td>
                   <td>Código de indicação, quem indicou quem, data do primeiro recibo. Quem indicou vê o seu primeiro nome e se você já emitiu recibo. A página do convite (recibotaxi.com.br/i/CÓDIGO) mostra o primeiro nome de quem indicou a quem tiver o link, que é enviado pelo próprio motorista</td>
                   <td>Execução de contrato (art. 7º, V)</td>
@@ -220,6 +237,14 @@
             <li><strong>Supabase</strong> — banco de dados e autenticação, onde contas, recibos e lançamentos do Caixa ficam armazenados.</li>
             <li><strong>Resend</strong> — envio dos nossos e-mails: nova senha, recibo para o passageiro e dicas e ofertas.</li>
             <li><strong>Vercel</strong> — hospedagem e entrega da aplicação.</li>
+            <li><strong>PilotPostAi</strong> (www.pilotpostai.com) — o sistema de atendimento da nossa
+              própria empresa, não de outra: roda, como o {{ app_name }}, na Vercel e no Supabase.
+              Desde 26 de novembro de 2026, o seu cadastro vira lá um contato do nosso suporte, com o
+              código interno da conta, nome, WhatsApp, e-mail, cidade, UF, plano, situação da assinatura,
+              canal de divulgação e data do cadastro, e se você pediu para não receber ofertas. O contato
+              é atualizado quando um desses dados muda. Não recebe CPF, placa, alvará, recibos,
+              dados dos passageiros, dados de pagamento nem lançamentos do Caixa. Na exclusão da conta, o
+              contato é anonimizado, com as ressalvas da seção 6.</li>
             <li><strong>Google (Routes API)</strong> — calcula a rota da estimativa de valor. Recebe
               a posição de partida, o destino e a cidade (a de onde o aparelho está ou, na falta
               dela, a do seu cadastro, para achar o endereço certo), sem seu nome nem outros
@@ -264,11 +289,22 @@
           <h2 class="legal-h2">6. Por quanto tempo guardamos</h2>
           <ul class="legal-list">
             <li><strong>Conta ativa:</strong> enquanto você mantiver a conta.</li>
-            <li><strong>Após a exclusão da conta:</strong> seus dados, todos os seus recibos e todos os lançamentos do Caixa são apagados imediatamente e de forma definitiva.</li>
+            <li><strong>Após a exclusão da conta:</strong> seus dados, todos os seus recibos e todos os lançamentos do Caixa são apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no PilotPostAi, os contadores antiabuso, os registros de acesso e os dados fiscais de pagamento.</li>
             <li><strong>Lançamentos do Caixa:</strong> ficam guardados enquanto a conta existir. Um lançamento
               que você apaga no app sai do nosso servidor em até 30 dias, contados de quando o app nos avisa
               da exclusão (sem internet, o aviso vai quando o aparelho voltar a se conectar), e excluir a
               conta apaga todos na hora.</li>
+            <li><strong>Contato no PilotPostAi:</strong> fica enquanto a conta existir. Quando você exclui
+              a conta, mandamos ao PilotPostAi, na hora, só o aviso da exclusão com o código interno da
+              conta (se a conexão falhar, o aviso é repetido até chegar). Lá, o contato é anonimizado: saem
+              o nome, o e-mail, a cidade e a UF, e o número de WhatsApp fica sem nome, numa lista de
+              bloqueio, para não receber mais mensagens nossas. Por enquanto, essa limpeza automática não
+              alcança tudo, e o seu nome e o seu número podem continuar no PilotPostAi: na ficha do
+              atendimento, se a nossa equipe abriu o seu contato lá ou se você já era contato do nosso
+              suporte (de uma conversa pelo WhatsApp, por exemplo); no número antigo, se você trocou de
+              WhatsApp; e no contato que a nossa equipe juntou com outro, que guarda também o e-mail, a
+              cidade e a UF, e cujo número pode não entrar na lista de bloqueio. Para apagarmos o que
+              sobrou, escreva para <a href="mailto:privacidade@recibotaxi.com.br">privacidade@recibotaxi.com.br</a>.</li>
             <li><strong>Recibos emitidos sem conta (gerador desativado):</strong> mantidos por até
               12 meses a partir da emissão e depois removidos automaticamente por rotina diária.</li>
             <li><strong>Contadores antiabuso:</strong> guardamos por 7 dias contadores diários por

@@ -2197,7 +2197,7 @@ check("fila: os eventos pendentes do mesmo motorista viram UM envio, 'created', 
       and _p_crm.get("external_id") == _did_crm and _p_crm.get("name") == "Ana Souza"
       and _p_crm.get("phone") == "5511999998888" and _p_crm.get("email") == _em_crm
       and _p_crm.get("city") == "Toledo" and _p_crm.get("state") == "PR" and _p_crm.get("plan") == "free"
-      and _p_crm.get("whatsapp_opt_out") is True and _p_crm.get("marketing_consent") is True
+      and _p_crm.get("whatsapp_opt_out") is True and _p_crm.get("marketing_consent") is False
       and _p_crm.get("signup_at") and "cpf" not in _p_crm and "plate" not in _p_crm
       and all(l["sent_at"] for l in _fila_crm(_did_crm)), str(_p_crm)[:300])
 _req_crm = A.montar_pedido_crm(A.crm_config(), {"event": "driver.updated", "external_id": "x"})
@@ -4321,8 +4321,9 @@ check("politica: 2.4 do Caixa depois da localizacao, e as seguintes renumeradas"
       < _pol_cx.find("2.5 Recibos emitidos sem conta") < _pol_cx.find("2.6 Dados que"))
 check("politica: o que o Caixa guarda, de onde vem e a versao do app",
       "a observação que você escrever" in _pol_cx and "os litros de combustível quando houver" in _pol_cx
-      and "o código do recibo quando o lançamento veio de um recibo" in _pol_cx
-      and '"Só lançar no caixa" entram sozinhos' in _pol_cx and "versão 1.8 do app" in _pol_cx)
+      and "e, quando ele veio de um recibo, o código do recibo" in _pol_cx
+      and 'e as corridas que você encerra com "Só lançar no caixa". O app não busca recibos' in _pol_cx
+      and "versão 1.8 do app" in _pol_cx)
 # Na corrida com "Estimar valor" (o fluxo normal), a origem e o destino vao ao
 # servidor e ao Google (2.3): a 2.4 fala do que o lancamento leva, sem negar
 # isso, como o aviso do topo.
@@ -4352,6 +4353,40 @@ check("politica: retencao do Caixa com o prazo da limpeza e a exclusao da conta"
 check("politica: o prazo do lancamento apagado conta de quando o app avisa o servidor",
       f"sai do nosso servidor em até {A.LANCAMENTO_APAGADO_DIAS} dias, contados de quando o app nos avisa da exclusão"
       in _pol_cx)
+# Revisao de 28/11 (aprovada pelo dono): o app nunca busca recibos no servidor,
+# entao so entram sozinhos no Caixa os recibos emitidos pelo app no mesmo
+# aparelho; na primeira abertura do 1.8, os que ja estao no aparelho viram
+# receitas; e, quando a copia comeca, sobe tambem o que ja estava no Caixa.
+check("politica 2.4: so os recibos emitidos pelo app no mesmo aparelho entram sozinhos; os do site e de outro aparelho nao",
+      'entram sozinhos no Caixa os recibos que você emite pelo app no mesmo aparelho e as corridas que você encerra com'
+      ' "Só lançar no caixa"' in _pol_cx
+      and "O app não busca recibos no nosso servidor: os emitidos no site ou em outro aparelho não entram" in _pol_cx
+      and "os recibos que você emite e as corridas que você encerra" not in _pol_cx)
+check("politica 2.4: na primeira abertura do 1.8, os recibos que ja estao no aparelho viram receitas",
+      "Ao abrir a versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas" in _pol_cx)
+check("politica 2.4: quando a copia comeca, o app manda tambem o que ja estava no Caixa (o lancado antes e as receitas dos recibos)",
+      "Quando a cópia começar, o app manda ao nosso servidor também o que já estiver no Caixa: o que você lançou antes"
+      " dessa data e as receitas dos seus recibos" in _pol_cx)
+check("politica 2.4: o que e guardado diz de onde veio o lancamento, as tres origens que o servidor grava",
+      "de onde veio o lançamento (recibo, corrida ou lançado à mão)" in _pol_cx
+      and A.LANCAMENTO_ORIGENS == {"recibo": "receipt", "corrida": "ride", "manual": "manual"})
+# O que sustenta "o app não busca recibos no nosso servidor": a API nao tem rota
+# que devolva recibos, e o app so manda (POST) os que ele emitiu.
+_get_api_pol = sorted(r.rule for r in A.app.url_map.iter_rules()
+                      if r.rule.startswith("/api/") and "GET" in (r.methods or ()))
+check("politica 2.4: a API nao tem GET de recibos (o app nao tem de onde busca-los)",
+      bool(_get_api_pol) and not [r for r in _get_api_pol if "recibo" in r], str(_get_api_pol))
+_chamadas_rec_pol = [m.end() for m in _re.finditer(r"api\(\s*['`]/api/recibos", _appjs)]
+check("politica 2.4: toda chamada do app a /api/recibos e POST (manda, nunca busca)",
+      bool(_chamadas_rec_pol) and all("method: 'POST'" in _appjs[i:i + 80] for i in _chamadas_rec_pol),
+      str(len(_chamadas_rec_pol)))
+if "completarCaixaComRecibos" in _appjs:
+    _ini_pol = _appjs[_appjs.find("async function iniciar()"):]
+    _ini_pol = _ini_pol[:_ini_pol.find("\n}\n")]
+    check("politica 2.4: a abertura do app 1.8 poe no Caixa os recibos que ja estao no aparelho",
+          "completarCaixaComRecibos()" in _ini_pol, _ini_pol[:120])
+else:
+    check("politica 2.4: recibos do aparelho no Caixa (o app deste branch ainda e o 1.7; nada a conferir)", True)
 _ter_cx = " ".join(_ter.split())
 check("termos: o Caixa nao e contabilidade e o motorista responde pelos valores",
       "4.2 Caixa: receitas e despesas" in _ter_cx and "Não é contabilidade nem declaração de imposto" in _ter_cx
@@ -4386,9 +4421,175 @@ check("termos: sem a restauracao (fase 2), o historico aparece inteiro so no apa
 check("termos: copia de todos os lancamentos sem custo pelo canal de Seus direitos (a trava e so de exibicao)",
       "sem custo, uma cópia de todos os seus lançamentos" in _ter_cx and '"Seus direitos"' in _ter_cx
       and "LGPD, art. 18" in _ter_cx and "só de exibição" in _ter_cx and "7. Seus direitos" in _pol_cx)
+check("termos 4.2: so os recibos do app no mesmo aparelho entram sozinhos; os do site e de outro aparelho nao",
+      'Entram nele sozinhos os recibos que você emite pelo app no mesmo aparelho e as corridas que você encerra com'
+      ' "Só lançar no caixa"; os recibos emitidos no site ou em outro aparelho não entram' in _ter_cx
+      and "Os recibos que você emite e as corridas que você encerra" not in _ter_cx)
+check("termos 4.2: na primeira abertura do 1.8 os recibos do aparelho viram receitas, e a copia leva o que ja estava no Caixa",
+      "Ao abrir a versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas" in _ter_cx
+      and "Quando a cópia começar, o app manda ao nosso servidor também o que já estiver no Caixa: o que você lançou"
+      " antes dessa data e as receitas dos seus recibos" in _ter_cx)
 _exc_cx = " ".join(A.app.test_client().get("/excluir-conta").get_data(as_text=True).split())
 check("excluir conta: a pagina publica diz que o Caixa tambem e apagado",
       "As receitas e despesas que você lançou no Caixa do app." in _exc_cx)
+
+# A 2.1 lista o que o cadastro guarda: a UF (migracao 0019) e o canal de
+# divulgacao (0018) estavam nas secoes 3 e 4, mas faltavam aqui.
+_p21_cx = _pol_cx[_pol_cx.find("2.1 Dados do motorista"):_pol_cx.find("2.2 Dados das corridas")]
+check("politica 2.1: o cadastro guarda a UF e o canal de divulgacao",
+      "país, UF (estado), cidade" in _p21_cx and "o canal de divulgação do cadastro" in _p21_cx, _p21_cx[:300])
+# Na exclusao, o numero de WhatsApp fica sem nome na lista de bloqueio do
+# PilotPostAi: a /excluir-conta dizia "o resto some com a conta".
+check("excluir-conta: o numero de WhatsApp fica sem nome na lista de bloqueio do PilotPostAi",
+      "o seu número de WhatsApp fica sem nome numa lista de bloqueio, só para não receber mais mensagens nossas" in _exc_cx)
+
+# -- Politica: PilotPostAi (CRM), esclarecimento de 28/11/2026 ----------------
+# Desde 26/11/2026 o cadastro vai ao PilotPostAi (PR #64: trigger da migracao
+# 0021, fila crm_sync, /tarefas/crm). A Politica diz o que vai, o que nao vai e
+# o que acontece na exclusao, como esclarecimento de algo que ja acontece, e
+# nunca como mudanca futura com data.
+print("\n-- Politica: PilotPostAi (CRM) --")
+import inspect as _inspect_pp
+_i3_pp = _pol_cx.find("3. Por que tratamos cada dado")
+_i4_pp = _pol_cx.find("4. Com quem compartilhamos")
+_i5_pp = _pol_cx.find("5. Quem consegue ver um recibo")
+_i6_pp = _pol_cx.find("6. Por quanto tempo guardamos")
+_i7_pp = _pol_cx.find("7. Seus direitos")
+check("politica: o aviso do topo esclarece o PilotPostAi como algo que ja acontece desde 26/11/2026",
+      "<strong>Esclarecimento:</strong> desde 26 de novembro de 2026, o PilotPostAi" in _aviso_cx
+      and "CPF, placa, recibos e lançamentos do Caixa não vão para lá (seções 3, 4 e 6)" in _aviso_cx,
+      _aviso_cx[:700])
+_ini_escl_pp = _aviso_cx.find("<strong>Esclarecimento:</strong>")
+_escl_pp = _aviso_cx[_ini_escl_pp:_aviso_cx.find("</div>", _ini_escl_pp)] if _ini_escl_pp >= 0 else ""
+_ini_linha_pp = _pol_cx.find("Atender você pelo PilotPostAi", _i3_pp)
+_linha_pp = _pol_cx[_ini_linha_pp:_pol_cx.find("</tr>", _ini_linha_pp)]
+check("politica 3: a finalidade do PilotPostAi na tabela, com os dados, o que nao vai e a base legal",
+      _i3_pp < _ini_linha_pp < _i4_pp
+      and "Execução de contrato (art. 7º, V) e legítimo interesse (art. 7º, IX)" in _linha_pp
+      and "Nunca CPF, placa, recibos ou lançamentos do Caixa" in _linha_pp
+      and "o seu número também entra na lista de bloqueio do WhatsApp no PilotPostAi" in _linha_pp, _linha_pp[:400])
+_ini_item_pp = _pol_cx.find("<strong>PilotPostAi</strong>", _i4_pp)
+_item_pp = _pol_cx[_ini_item_pp:_pol_cx.find("</li>", _ini_item_pp)]
+check("politica 4: o PilotPostAi na lista, como sistema da propria empresa, na Vercel e no Supabase",
+      _i4_pp < _ini_item_pp < _i5_pp and "(www.pilotpostai.com)" in _item_pp
+      and "o sistema de atendimento da nossa própria empresa, não de outra" in _item_pp
+      and "na Vercel e no Supabase" in _item_pp and "Desde 26 de novembro de 2026" in _item_pp, _item_pp[:400])
+# O que o payload_crm manda, campo a campo, e a frase da Politica para cada um.
+# Campo novo no envio sem a frase (ou frase sem o campo) quebra aqui.
+_campos_pp = {
+    "external_id": "o código interno da conta", "name": "nome", "phone": "WhatsApp", "email": "e-mail",
+    "city": "cidade", "state": "UF", "plan": "plano", "plan_status": "situação da assinatura",
+    "signup_channel": "canal de divulgação", "signup_at": "data do cadastro",
+    "whatsapp_opt_out": "se você pediu para não receber ofertas",
+}
+# Sem dado da pessoa: o tipo, o id e a hora do evento, e o aceite de envio em
+# massa, que vai sempre como NAO: o cadastro nao pede consentimento de
+# marketing, e as ofertas da Politica sao por legitimo interesse, so no Gratis.
+# Como sim, o PilotPostAi marcava todo motorista, Pro inclusive, como "Opt-in de
+# disparo" (bulk_opt_in), um aceite que ninguem deu.
+_tecnicos_pp = {"event", "event_id", "occurred_at", "marketing_consent"}
+_em_pp = f"politica-pp-{os.urandom(3).hex()}@teste.invalid"
+novo_cliente(_em_pp)
+_did_pp = (A.get_store().get_user_by_email(_em_pp) or {}).get("_id")
+_p_pp, _p_exc_pp = {}, {}
+if _did_pp:
+    with A.get_store().pool.connection() as _conn:
+        _p_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica") or {}
+        _p_exc_pp = A.payload_crm(_conn, _did_pp, "driver.deleted", "crm-politica") or {}
+check("politica 4: o que vai ao PilotPostAi e exatamente o que a Politica lista (campo novo? descreva na Politica)",
+      bool(_did_pp) and set(_p_pp) == set(_campos_pp) | _tecnicos_pp and _p_pp.get("marketing_consent") is False
+      and all(f in _item_pp for f in _campos_pp.values()),
+      f"{sorted(set(_p_pp) ^ (set(_campos_pp) | _tecnicos_pp))} {[f for f in _campos_pp.values() if f not in _item_pp]}")
+_p_pro_pp = {}
+if _did_pp:
+    A.get_store().update_user(_did_pp, {"plan": "pro", "subscription_status": "active"})
+    with A.get_store().pool.connection() as _conn:
+        _p_pro_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica-pro") or {}
+    A.get_store().update_user(_did_pp, {"plan": "free", "subscription_status": None})
+check("crm: o aceite de envio em massa vai como nao tambem para o Pro (ninguem deu esse aceite no cadastro)",
+      _p_pro_pp.get("plan") == "pro" and "marketing_consent" in _p_pro_pp
+      and _p_pro_pp["marketing_consent"] is False and _p_pp.get("marketing_consent") is False,
+      f"{_p_pro_pp.get('plan')} {_p_pro_pp.get('marketing_consent')!r} {_p_pp.get('marketing_consent')!r}")
+_txt_pp = json.dumps(_p_pp, ensure_ascii=False)
+check("politica 4: CPF, placa, recibos e o Caixa nao vao ao PilotPostAi, e a Politica diz isso",
+      bool(_p_pp) and "11144477735" not in _txt_pp and "ABC1D23" not in _txt_pp.upper()
+      and not set(_p_pp) & {"cpf", "plate", "license_number", "vehicle_model", "taxi_prefix", "coop_name", "coop_cnpj"}
+      and "Não recebe CPF, placa, alvará, recibos, dados dos passageiros, dados de pagamento nem lançamentos do Caixa"
+      in _item_pp, _txt_pp[:300])
+# "Atualizado quando um desses dados muda": o trigger da 0021 vigia toda coluna
+# de drivers que o payload_crm le (o id e a data do cadastro nao mudam).
+_mig21_pp = io.open("supabase/migrations/0021_fila_crm.sql", encoding="utf-8").read()
+_vigia_pp = set(_re.findall(r"new\.(\w+)", _mig21_pp[_mig21_pp.find("elsif (new."):_mig21_pp.find("is distinct from")]))
+_sel_pp = _re.search(r"select (.*?)\s+from public\.drivers", _inspect_pp.getsource(A.payload_crm), _re.S)
+_lidos_pp = ({c.strip() for c in _sel_pp.group(1).split(",")} - {"id", "created_at"}) if _sel_pp else set()
+check("politica 4: o contato e atualizado quando um desses dados muda (o trigger vigia tudo o que vai)",
+      bool(_lidos_pp) and _lidos_pp <= _vigia_pp and "O contato é atualizado quando um desses dados muda" in _item_pp,
+      f"{sorted(_lidos_pp - _vigia_pp)}")
+_ini_ret_pp = _pol_cx.find("Contato no PilotPostAi:", _i6_pp)
+_ret_pp = _pol_cx[_ini_ret_pp:_pol_cx.find("</li>", _ini_ret_pp)]
+check("politica 6: na exclusao vai so o aviso com o codigo da conta, e o contato la e anonimizado, com o numero bloqueado",
+      set(_p_exc_pp) == {"event", "event_id", "occurred_at", "external_id"} and _p_exc_pp.get("external_id") == _did_pp
+      and _i6_pp < _ini_ret_pp < _i7_pp
+      and "só o aviso da exclusão com o código interno da conta" in _ret_pp
+      and "o contato é anonimizado" in _ret_pp and "numa lista de bloqueio" in _ret_pp, _ret_pp[:400])
+# A limpeza do PilotPostAi na exclusao (PR #1393 de la) nao alcanca tudo: as
+# pessoas da ficha do atendimento (criadas quando a equipe abre o contato, ou
+# que ja estavam no contato adotado), o numero antigo de quem trocou de
+# WhatsApp e o contato mesclado, que ignora a exclusao e o "parar ofertas", ficam
+# com o nome e o numero. Ate a correcao de la estar no ar, a Politica diz isso,
+# com o canal para apagar, e a tabela e a secao 4 apontam a ressalva.
+check("politica 6: a exclusao no PilotPostAi ressalva o que a limpeza automatica ainda nao alcanca",
+      "Por enquanto, essa limpeza automática não alcança tudo, e o seu nome e o seu número podem continuar no"
+      " PilotPostAi" in _ret_pp
+      and "na ficha do atendimento, se a nossa equipe abriu o seu contato lá ou se você já era contato do"
+      " nosso suporte" in _ret_pp
+      and "no número antigo, se você trocou de WhatsApp" in _ret_pp
+      and "no contato que a nossa equipe juntou com outro, que guarda também o e-mail, a cidade e a UF, e cujo"
+      " número pode não entrar na lista de bloqueio" in _ret_pp
+      and "Para apagarmos o que sobrou, escreva para" in _ret_pp and "privacidade@recibotaxi.com.br" in _ret_pp,
+      _ret_pp[-700:])
+check("politica 3 e 4: o bloqueio do 'parar ofertas' e a anonimizacao no PilotPostAi apontam a ressalva da secao 6",
+      "por enquanto, isso pode não acontecer se a nossa equipe tiver juntado o seu contato com outro lá (seção 6)"
+      in _linha_pp
+      and "Na exclusão da conta, o contato é anonimizado, com as ressalvas da seção 6." in _item_pp
+      and "anonimizado (seção 6)" not in _item_pp, f"{_linha_pp[-250:]} || {_item_pp[-150:]}")
+# "Apagados imediatamente e de forma definitiva", sem ressalva, contradizia os
+# itens da mesma lista que guardam algo depois da exclusao. A ressalva cita cada
+# um, e cada um tem de existir na secao 6, depois dela.
+_ini_apos_pp = _pol_cx.find("Após a exclusão da conta:", _i6_pp)
+_apos_pp = _pol_cx[_ini_apos_pp:_pol_cx.find("</li>", _ini_apos_pp)]
+_fica_pp = {"o contato no PilotPostAi": "Contato no PilotPostAi:", "os contadores antiabuso": "Contadores antiabuso:",
+            "os registros de acesso": "Registros de acesso:", "os dados fiscais de pagamento": "Dados fiscais de pagamento:"}
+check("politica 6: 'Apos a exclusao' ressalva o que os itens abaixo dizem que fica, e cada um existe na secao 6",
+      _i6_pp < _ini_apos_pp < _i7_pp
+      and "apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no"
+      " PilotPostAi, os contadores antiabuso, os registros de acesso e os dados fiscais de pagamento." in _apos_pp
+      and _pol_cx.count("imediatamente e de forma definitiva") == 1
+      and all(_ini_apos_pp < _pol_cx.find(r, _ini_apos_pp) < _i7_pp for r in _fica_pp.values()),
+      f"{_apos_pp[:300]} {[r for r in _fica_pp.values() if not _ini_apos_pp < _pol_cx.find(r, _ini_apos_pp) < _i7_pp]}")
+# /excluir-conta: o que fica vem antes do "Fora isso, o resto some com a conta",
+# que fecha o paragrafo, com a ressalva do PilotPostAi e os contadores (7 dias).
+_ini_guard_exc = _exc_cx.find("O que pode ser guardado depois")
+_guard_exc = _exc_cx[_ini_guard_exc:_exc_cx.find("</p>", _ini_guard_exc)]
+check("excluir-conta: o que fica (PilotPostAi com a ressalva, contadores) vem antes do 'Fora isso, o resto some'",
+      _ini_guard_exc > 0 and _guard_exc.rstrip().endswith("Fora isso, o resto some com a conta.")
+      and "O resto some com a conta." not in _exc_cx
+      and f"Os contadores diários que usamos só para limitar abuso são guardados por {A.COUNTER_RETENTION_DAYS}"
+      " dias e depois apagados." in _guard_exc
+      and "Por enquanto, o seu nome e o seu número ainda podem continuar no PilotPostAi em alguns casos: se a nossa"
+      " equipe já abriu a sua ficha lá, se você já era contato do nosso suporte, se você trocou de WhatsApp ou se"
+      " o seu contato foi juntado com outro. Para apagarmos o que sobrou, escreva para" in _guard_exc
+      and _guard_exc.find("No PilotPostAi") < _guard_exc.find("Fora isso"), _guard_exc[-500:])
+check("politica 6: as tres exclusoes (site, app e painel) avisam o PilotPostAi na hora",
+      all("sincronizar_crm_agora(" in _inspect_pp.getsource(_inspect_pp.unwrap(f))
+          for f in (A.excluir_conta, A.api_excluir_conta, A.admin_excluir_motorista)))
+# Os quatro trechos inteiros (aviso, tabela, secao 4 e secao 6), e nao so as
+# frases com a palavra: e algo que ja acontece, nunca uma mudanca com data.
+_textos_pp = [_escl_pp, _linha_pp, _item_pp, _ret_pp]
+check("politica: nenhum trecho do PilotPostAi fala dele como mudanca futura",
+      all(_textos_pp) and not [t for t in _textos_pp
+                               if any(p in t.lower() for p in ("a partir de", "passa a", "passará", "vai passar"))],
+      [t[:80] for t in _textos_pp if not t or "a partir de" in t.lower()])
 
 # -- Visao geral: faturamento mes a mes e cliques por dia (2026-11-21) ---------
 # O mensal entra todo mes; o anual, uma vez no mes da cobranca; o pago uma vez
@@ -4868,6 +5069,34 @@ _enviar_cx(_tu1_cx)
 _g = _linhas_cx()[_tu1_cx["id"]]
 check("caixa: a v1 atrasada nao traz a observacao de volta ao tumulo",
       _g["note"] == "" and _g["version"] == 2 and _g["deleted_at"] is not None, str(_g))
+# O tumulo nao guarda o conteudo do lancamento, nem o de um que o servidor nunca
+# teve: antes da data do portao toda passada leva 503, e um fetch que cai deixa
+# o lote em "talvez"; apagado depois, o app manda o tumulo. Ficam so o id, o
+# tipo, a moeda, a origem e a versao, que barra a versao velha que chegar
+# depois. Coluna nova na tabela cai aqui ate dizer o que o tumulo guarda nela.
+_neutro_cx = {"category": "apagado", "amount": _DecCx("0.01"), "entry_date": A.datetime(2000, 1, 1).date(),
+              "entry_time": "", "payment_method": "", "note": "", "distance_km": None, "liters": None, "rid": None}
+_mantidas_cx = {"driver_id", "id", "kind", "currency", "source", "version", "deleted_at", "created_at", "updated_at"}
+_tu3_cx = _lanc(categoria="combustivel", centavos=15000, data=(_dia_cx - A.timedelta(days=3)).isoformat(),
+                hora="08:10", litros="40", km="12,5", forma="Pix", obs="posto do Joao", versao=2, apagado=True)
+_rid_tu4_cx = os.urandom(7).hex().upper()
+_tu4_cx = _lanc(id=f"r-{_rid_tu4_cx}", tipo="receita", categoria="corrida", centavos=4500, origem="recibo",
+                rid=_rid_tu4_cx, litros=None, km="8", versao=2, apagado=True)
+_r = _enviar_cx(_tu3_cx, _tu4_cx)
+_g3_cx, _g4_cx = _linha_crua_cx(_tu3_cx["id"]), _linha_crua_cx(_tu4_cx["id"])
+check("caixa: o tumulo de um id que o servidor nao tinha chega sem o conteudo (valor, categoria, data, hora, km, litros)",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_tu3_cx["id"], _tu4_cx["id"]], "recusados": []}
+      and set(_g3_cx) == set(_neutro_cx) | _mantidas_cx
+      and all(_g3_cx[k] == v for k, v in _neutro_cx.items()) and _g3_cx["deleted_at"] is not None
+      and (_g3_cx["kind"], _g3_cx["source"], _g3_cx["currency"], _g3_cx["version"]) == ("expense", "manual", "BRL", 2),
+      f"{_r.status_code} {_r.get_json()} {_g3_cx}")
+check("caixa: o tumulo do lancamento de um recibo tambem chega sem o conteudo (o id r-<rid> fica)",
+      bool(_g4_cx) and all(_g4_cx[k] == v for k, v in _neutro_cx.items()) and _g4_cx["deleted_at"] is not None
+      and (_g4_cx["kind"], _g4_cx["source"]) == ("income", "receipt"), str(_g4_cx))
+_g1_cx = _linha_crua_cx(_tu1_cx["id"])
+check("caixa: o tumulo de um lancamento que ja tinha subido tira o conteudo dele, e a v1 atrasada nao o devolve",
+      bool(_g1_cx) and all(_g1_cx[k] == v for k, v in _neutro_cx.items())
+      and _g1_cx["deleted_at"] is not None and _g1_cx["version"] == 2, str(_g1_cx))
 
 # Um caso por campo da tabela do contrato, todos no mesmo lote com um item bom:
 # o errado vai para recusados com o codigo dele e o bom segue.
@@ -5087,6 +5316,25 @@ check("caixa: trajeto e passageiro a mais no item nao quebram o envio",
 check("caixa: a tabela nao tem coluna de trajeto nem de passageiro",
       _colunas_cx and not _colunas_cx & {"origin", "destination", "route", "rota", "origem", "destino", "passenger"},
       str(_colunas_cx))
+# Toda coluna de dados que o servidor grava esta em "O que e guardado" (2.4).
+# A "de onde veio" (source) faltava ate a revisao de 28/11: coluna nova na
+# tabela sem a frase na Politica quebra aqui.
+_ini_guard_cx = _pol_cx.find("O que é guardado:")
+_guardado_cx = _pol_cx[_ini_guard_cx:_pol_cx.find("</li>", _ini_guard_cx)]
+_na_politica_cx = {
+    "kind": "o tipo (receita ou despesa)", "category": "a categoria", "amount": "o valor", "currency": "a moeda",
+    "entry_date": "a data", "entry_time": "a hora", "payment_method": "a forma de pagamento",
+    "note": "a observação que você escrever", "distance_km": "os km da corrida",
+    "liters": "os litros de combustível", "source": "de onde veio o lançamento (recibo, corrida ou lançado à mão)",
+    "rid": "o código do recibo",
+}
+# Sem dado do motorista: a chave, a versao, o tumulo e as datas de gravacao.
+_tecnicas_cx = {"driver_id", "id", "version", "deleted_at", "created_at", "updated_at"}
+check("politica 2.4: cada coluna de dados do Caixa no servidor esta em 'O que e guardado' (coluna nova? descreva na Politica)",
+      _ini_guard_cx > 0 and _colunas_cx == set(_na_politica_cx) | _tecnicas_cx
+      and all(f in _guardado_cx for f in _na_politica_cx.values()),
+      f"{sorted(_colunas_cx ^ (set(_na_politica_cx) | _tecnicas_cx))} "
+      f"{[f for f in _na_politica_cx.values() if f not in _guardado_cx]}")
 check("caixa: nada do trajeto nem do passageiro aparece na linha gravada",
       _crua_cx is not None and not any(t in _crua_cx["t"] for t in ("Flores", "Aeroporto", "Maria")), str(_crua_cx))
 
@@ -5124,6 +5372,85 @@ check("caixa: o log do erro leva contagens e o codigo, nunca valor, observacao o
       "lote de 2" in _log_cx and "CheckViolation" in _log_cx and "tipo_invalido" in _log_cx
       and not any(t in _log_cx for t in ("obs-secreta", "4321", "aluguel")), _log_cx)
 check("caixa: lote so com recusados responde 200 sem gravar", _r2.status_code == 200 and _r2.get_json()["aceitos"] == [])
+
+# A conexao cai no COMMIT: o Postgres pode ter gravado sem a confirmacao chegar.
+# "indisponivel" o app le como "nada gravado", e um lancamento apagado antes da
+# proxima passada ficaria vivo no servidor ate a conta ser excluida. A resposta e
+# outra, que o app le como "talvez" (e manda o tumulo). O erro antes do COMMIT,
+# no INSERT, desfaz tudo e continua "indisponivel". O pool falso faz o COMMIT da
+# saida do with, como o de verdade: o caso vale onde quer que o COMMIT esteja.
+import contextlib as _ctx_inc_cx
+from types import SimpleNamespace as _Ns_inc_cx
+
+
+class _ConexaoIncertaCx:
+    """Passa tudo a conexao de verdade, menos o que o caso quebra."""
+
+    def __init__(self, real, quebra):
+        self._real, self._quebra = real, quebra
+
+    def __getattr__(self, nome):
+        return getattr(self._real, nome)
+
+    def execute(self, sql, *args, **kwargs):
+        if self._quebra == "insert" and "insert into public.ledger_entries" in str(sql):
+            raise A.psycopg.OperationalError("SSL SYSCALL error: EOF detected")
+        return self._real.execute(sql, *args, **kwargs)
+
+    def commit(self):
+        self._real.commit()                # o banco grava...
+        if self._quebra == "commit":       # ...e a confirmacao se perde no caminho
+            raise A.psycopg.OperationalError("server closed the connection unexpectedly")
+
+
+class _PoolIncertoCx:
+    def __init__(self, real, quebra):
+        self._real, self._quebra = real, quebra
+
+    @_ctx_inc_cx.contextmanager
+    def connection(self, *args, **kwargs):
+        with self._real.connection(*args, **kwargs) as _conn:
+            _prox = _ConexaoIncertaCx(_conn, self._quebra)
+            yield _prox
+            _prox.commit()                 # a saida normal do with do pool
+
+
+def _com_banco_incerto_cx(quebra, *itens):
+    def _upsert_incerto(self, driver_id, linhas):
+        return _upsert_real_cx(_Ns_inc_cx(pool=_PoolIncertoCx(self.pool, quebra)), driver_id, linhas)
+
+    A.PostgresStore.upsert_ledger_entries = _upsert_incerto
+    try:
+        return _enviar_cx(*itens)
+    finally:
+        A.PostgresStore.upsert_ledger_entries = _upsert_real_cx
+
+
+_coletor_inc_cx = _ColetorCx()
+A.app.logger.addHandler(_coletor_inc_cx)
+try:
+    _inc_cx = _lanc(obs="obs-secreta-789", centavos=765400)
+    _r_inc_cx = _com_banco_incerto_cx("commit", _inc_cx)
+    _ins_cx = _lanc()
+    _r_ins_cx = _com_banco_incerto_cx("insert", _ins_cx)
+    _ok_inc_cx = _lanc()
+    _r_ok_inc_cx = _com_banco_incerto_cx("nada", _ok_inc_cx)
+finally:
+    A.app.logger.removeHandler(_coletor_inc_cx)
+_g_inc_cx = _linhas_cx()
+_log_inc_cx = " | ".join(_coletor_inc_cx.msgs)
+check("caixa: a conexao que cai no COMMIT responde 503 gravacao_incerta (o app le como talvez), e nao indisponivel",
+      _r_inc_cx.status_code == 503 and _r_inc_cx.get_json() == {"erro": "gravacao_incerta"} and _inc_cx["id"] in _g_inc_cx,
+      f"{_r_inc_cx.status_code} {_r_inc_cx.get_json()} {_inc_cx['id'] in _g_inc_cx}")
+check("caixa: erro no INSERT, antes do COMMIT, continua 503 indisponivel e nada e gravado",
+      _r_ins_cx.status_code == 503 and _r_ins_cx.get_json() == {"erro": "indisponivel"} and _ins_cx["id"] not in _g_inc_cx,
+      f"{_r_ins_cx.status_code} {_r_ins_cx.get_json()}")
+check("caixa: sem queda, o mesmo caminho grava e responde 200",
+      _r_ok_inc_cx.status_code == 200 and _r_ok_inc_cx.get_json()["aceitos"] == [_ok_inc_cx["id"]]
+      and _ok_inc_cx["id"] in _g_inc_cx, f"{_r_ok_inc_cx.status_code} {_r_ok_inc_cx.get_json()}")
+check("caixa: o log do COMMIT perdido leva contagens e o codigo, nunca valor nem observacao",
+      "sem a confirmação do COMMIT" in _log_inc_cx and "OperationalError" in _log_inc_cx
+      and not any(t in _log_inc_cx for t in ("obs-secreta", "7654", "combustivel")), _log_inc_cx)
 
 # Exclusao de conta: os tres caminhos deixam zero lancamentos (cascade).
 _email_site_cx = f"caixa-site-{_suf_cx}@teste.invalid"

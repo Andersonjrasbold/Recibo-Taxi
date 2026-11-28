@@ -413,6 +413,10 @@ sozinhos como receita; o resto é lançado à mão.
   500 itens por motorista por dia, no fuso de Brasília, contado antes de conferir)
   e 503 `indisponivel` (banco fora do ar, ou antes de `CAIXA_A_PARTIR`, a data
   que a Política anuncia; o app guarda e tenta de novo).
+- 503 `gravacao_incerta`: a conexão caiu no COMMIT, e o lote pode ter sido
+  gravado. O app guarda e tenta de novo, como no `indisponivel`, mas trata o
+  lote como "talvez gravado": apagado antes da próxima passada, o lançamento
+  manda o túmulo.
 - O portão da data (`CAIXA_A_PARTIR_DATA`, tirada do mesmo texto da Política)
   deixa o app 1.8 ir às lojas antes da data: o Caixa funciona no aparelho, e a
   cópia só sobe a partir dela, sozinha. Ao acertar a data no dia do merge, o
@@ -432,8 +436,12 @@ sozinhos como receita; o resto é lançado à mão.
   de maior versão (empate: o último). `apagado: true` vira túmulo
   (`deleted_at`), que a limpeza tira de vez em até `LANCAMENTO_APAGADO_DIAS` =
   30 dias depois de chegar; versão maior com `apagado: false` desapaga. O
-  túmulo não guarda texto livre: `obs` e `forma` são gravadas vazias, sem
-  conferir o tamanho.
+  túmulo não guarda o conteúdo do lançamento (`LANCAMENTO_TUMULO`): categoria
+  `apagado`, valor 0,01 e data 2000-01-01 no lugar dos que o banco exige, e
+  hora, `forma`, `obs`, km, litros e `rid` vazios. Ficam o id, o tipo, a moeda,
+  a origem e a versão, que barra a versão velha que chegar depois. O resto do
+  item é conferido como num lançamento vivo, menos `obs` e `forma`, que não são
+  conferidas (texto longo não recusa a exclusão).
 - Nunca chegam ao servidor: origem e destino (o trajeto fica no aparelho), o
   passageiro, nada além dos campos acima. O log leva só contagens e códigos de
   erro, nunca valor, categoria ou observação.

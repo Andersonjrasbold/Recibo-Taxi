@@ -5008,6 +5008,34 @@ _enviar_cx(_tu1_cx)
 _g = _linhas_cx()[_tu1_cx["id"]]
 check("caixa: a v1 atrasada nao traz a observacao de volta ao tumulo",
       _g["note"] == "" and _g["version"] == 2 and _g["deleted_at"] is not None, str(_g))
+# O tumulo nao guarda o conteudo do lancamento, nem o de um que o servidor nunca
+# teve: antes da data do portao toda passada leva 503, e um fetch que cai deixa
+# o lote em "talvez"; apagado depois, o app manda o tumulo. Ficam so o id, o
+# tipo, a moeda, a origem e a versao, que barra a versao velha que chegar
+# depois. Coluna nova na tabela cai aqui ate dizer o que o tumulo guarda nela.
+_neutro_cx = {"category": "apagado", "amount": _DecCx("0.01"), "entry_date": A.datetime(2000, 1, 1).date(),
+              "entry_time": "", "payment_method": "", "note": "", "distance_km": None, "liters": None, "rid": None}
+_mantidas_cx = {"driver_id", "id", "kind", "currency", "source", "version", "deleted_at", "created_at", "updated_at"}
+_tu3_cx = _lanc(categoria="combustivel", centavos=15000, data=(_dia_cx - A.timedelta(days=3)).isoformat(),
+                hora="08:10", litros="40", km="12,5", forma="Pix", obs="posto do Joao", versao=2, apagado=True)
+_rid_tu4_cx = os.urandom(7).hex().upper()
+_tu4_cx = _lanc(id=f"r-{_rid_tu4_cx}", tipo="receita", categoria="corrida", centavos=4500, origem="recibo",
+                rid=_rid_tu4_cx, litros=None, km="8", versao=2, apagado=True)
+_r = _enviar_cx(_tu3_cx, _tu4_cx)
+_g3_cx, _g4_cx = _linha_crua_cx(_tu3_cx["id"]), _linha_crua_cx(_tu4_cx["id"])
+check("caixa: o tumulo de um id que o servidor nao tinha chega sem o conteudo (valor, categoria, data, hora, km, litros)",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_tu3_cx["id"], _tu4_cx["id"]], "recusados": []}
+      and set(_g3_cx) == set(_neutro_cx) | _mantidas_cx
+      and all(_g3_cx[k] == v for k, v in _neutro_cx.items()) and _g3_cx["deleted_at"] is not None
+      and (_g3_cx["kind"], _g3_cx["source"], _g3_cx["currency"], _g3_cx["version"]) == ("expense", "manual", "BRL", 2),
+      f"{_r.status_code} {_r.get_json()} {_g3_cx}")
+check("caixa: o tumulo do lancamento de um recibo tambem chega sem o conteudo (o id r-<rid> fica)",
+      bool(_g4_cx) and all(_g4_cx[k] == v for k, v in _neutro_cx.items()) and _g4_cx["deleted_at"] is not None
+      and (_g4_cx["kind"], _g4_cx["source"]) == ("income", "receipt"), str(_g4_cx))
+_g1_cx = _linha_crua_cx(_tu1_cx["id"])
+check("caixa: o tumulo de um lancamento que ja tinha subido tira o conteudo dele, e a v1 atrasada nao o devolve",
+      bool(_g1_cx) and all(_g1_cx[k] == v for k, v in _neutro_cx.items())
+      and _g1_cx["deleted_at"] is not None and _g1_cx["version"] == 2, str(_g1_cx))
 
 # Um caso por campo da tabela do contrato, todos no mesmo lote com um item bom:
 # o errado vai para recusados com o codigo dele e o bom segue.
@@ -5283,6 +5311,85 @@ check("caixa: o log do erro leva contagens e o codigo, nunca valor, observacao o
       "lote de 2" in _log_cx and "CheckViolation" in _log_cx and "tipo_invalido" in _log_cx
       and not any(t in _log_cx for t in ("obs-secreta", "4321", "aluguel")), _log_cx)
 check("caixa: lote so com recusados responde 200 sem gravar", _r2.status_code == 200 and _r2.get_json()["aceitos"] == [])
+
+# A conexao cai no COMMIT: o Postgres pode ter gravado sem a confirmacao chegar.
+# "indisponivel" o app le como "nada gravado", e um lancamento apagado antes da
+# proxima passada ficaria vivo no servidor ate a conta ser excluida. A resposta e
+# outra, que o app le como "talvez" (e manda o tumulo). O erro antes do COMMIT,
+# no INSERT, desfaz tudo e continua "indisponivel". O pool falso faz o COMMIT da
+# saida do with, como o de verdade: o caso vale onde quer que o COMMIT esteja.
+import contextlib as _ctx_inc_cx
+from types import SimpleNamespace as _Ns_inc_cx
+
+
+class _ConexaoIncertaCx:
+    """Passa tudo a conexao de verdade, menos o que o caso quebra."""
+
+    def __init__(self, real, quebra):
+        self._real, self._quebra = real, quebra
+
+    def __getattr__(self, nome):
+        return getattr(self._real, nome)
+
+    def execute(self, sql, *args, **kwargs):
+        if self._quebra == "insert" and "insert into public.ledger_entries" in str(sql):
+            raise A.psycopg.OperationalError("SSL SYSCALL error: EOF detected")
+        return self._real.execute(sql, *args, **kwargs)
+
+    def commit(self):
+        self._real.commit()                # o banco grava...
+        if self._quebra == "commit":       # ...e a confirmacao se perde no caminho
+            raise A.psycopg.OperationalError("server closed the connection unexpectedly")
+
+
+class _PoolIncertoCx:
+    def __init__(self, real, quebra):
+        self._real, self._quebra = real, quebra
+
+    @_ctx_inc_cx.contextmanager
+    def connection(self, *args, **kwargs):
+        with self._real.connection(*args, **kwargs) as _conn:
+            _prox = _ConexaoIncertaCx(_conn, self._quebra)
+            yield _prox
+            _prox.commit()                 # a saida normal do with do pool
+
+
+def _com_banco_incerto_cx(quebra, *itens):
+    def _upsert_incerto(self, driver_id, linhas):
+        return _upsert_real_cx(_Ns_inc_cx(pool=_PoolIncertoCx(self.pool, quebra)), driver_id, linhas)
+
+    A.PostgresStore.upsert_ledger_entries = _upsert_incerto
+    try:
+        return _enviar_cx(*itens)
+    finally:
+        A.PostgresStore.upsert_ledger_entries = _upsert_real_cx
+
+
+_coletor_inc_cx = _ColetorCx()
+A.app.logger.addHandler(_coletor_inc_cx)
+try:
+    _inc_cx = _lanc(obs="obs-secreta-789", centavos=765400)
+    _r_inc_cx = _com_banco_incerto_cx("commit", _inc_cx)
+    _ins_cx = _lanc()
+    _r_ins_cx = _com_banco_incerto_cx("insert", _ins_cx)
+    _ok_inc_cx = _lanc()
+    _r_ok_inc_cx = _com_banco_incerto_cx("nada", _ok_inc_cx)
+finally:
+    A.app.logger.removeHandler(_coletor_inc_cx)
+_g_inc_cx = _linhas_cx()
+_log_inc_cx = " | ".join(_coletor_inc_cx.msgs)
+check("caixa: a conexao que cai no COMMIT responde 503 gravacao_incerta (o app le como talvez), e nao indisponivel",
+      _r_inc_cx.status_code == 503 and _r_inc_cx.get_json() == {"erro": "gravacao_incerta"} and _inc_cx["id"] in _g_inc_cx,
+      f"{_r_inc_cx.status_code} {_r_inc_cx.get_json()} {_inc_cx['id'] in _g_inc_cx}")
+check("caixa: erro no INSERT, antes do COMMIT, continua 503 indisponivel e nada e gravado",
+      _r_ins_cx.status_code == 503 and _r_ins_cx.get_json() == {"erro": "indisponivel"} and _ins_cx["id"] not in _g_inc_cx,
+      f"{_r_ins_cx.status_code} {_r_ins_cx.get_json()}")
+check("caixa: sem queda, o mesmo caminho grava e responde 200",
+      _r_ok_inc_cx.status_code == 200 and _r_ok_inc_cx.get_json()["aceitos"] == [_ok_inc_cx["id"]]
+      and _ok_inc_cx["id"] in _g_inc_cx, f"{_r_ok_inc_cx.status_code} {_r_ok_inc_cx.get_json()}")
+check("caixa: o log do COMMIT perdido leva contagens e o codigo, nunca valor nem observacao",
+      "sem a confirmação do COMMIT" in _log_inc_cx and "OperationalError" in _log_inc_cx
+      and not any(t in _log_inc_cx for t in ("obs-secreta", "7654", "combustivel")), _log_inc_cx)
 
 # Exclusao de conta: os tres caminhos deixam zero lancamentos (cascade).
 _email_site_cx = f"caixa-site-{_suf_cx}@teste.invalid"

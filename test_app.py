@@ -1660,16 +1660,20 @@ check("home mostra o Caixa do dia e o Fazer corrida",
 check("home nao promete a estimativa da corrida (servico sem chave em producao)",
       "estimativa" not in _h_home.lower() and "estima o valor" not in _h_home.lower()
       and "estimativa" not in A.app.test_client().get("/planos").get_data(as_text=True).lower())
+# O Caixa fica no aparelho (o app 1.8 nao traz a copia do servidor de volta) e
+# a meta tambem: a landing nao pode dizer que o app "sincroniza tudo".
+check("home: a faixa do app nao promete sincronizar o Caixa",
+      "sincroniza tudo" not in _h_home and "sobe para a sua conta quando o sinal volta" in _h_home)
 check("home: o fim da corrida leva ao recibo ou so ao caixa",
       "Gerar recibo" in _h_home and "Só lançar no caixa" in _h_home and "não gasta recibo do plano Grátis" in _h_home)
 check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())
 check("home: o Caixa do Gratis e o mes atual, e os anteriores sao do Pro",
       "Mês atual no Grátis; meses anteriores no Pro" in _h_home
       and "Caixa do mês atual, no app" in _h_home
-      and "Caixa com todos os meses, no app" in _card(_h_home, "mensal")
-      and "Caixa com todos os meses, no app" in _card(_h_home, "anual"))
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "mensal")
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "anual"))
 check("home: o passo 1 nao promete cadastro so com e-mail e senha",
-      "Só e-mail e senha" not in _h_home and "Nome, e-mail, WhatsApp e cidade" in _h_home)
+      "Só e-mail e senha" not in _h_home and "Seus dados e a placa do carro" in _h_home)
 check("home: o recibo de exemplo do topo leva a data de hoje",
       A.datetime.now(A.BR_TZ).strftime("%d/%m/%Y") + " · 09:30" in _h_home)
 _nonce_home = _re.search(r"'nonce-([^']+)'", _r_home.headers.get("Content-Security-Policy", ""))
@@ -1677,7 +1681,7 @@ check("home: o script do olho da maquete leva o nonce da CSP",
       bool(_nonce_home) and f'<script nonce="{_nonce_home.group(1)}">' in _h_home and "data-caixa-exemplo" in _h_home)
 _h_planos = A.app.test_client().get("/planos").get_data(as_text=True)
 check("planos: o Caixa e a corrida aparecem nos planos",
-      "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses, no app" in _h_planos
+      "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses lançados no celular" in _h_planos
       and "Fazer corrida com recibo preenchido, no app" in _h_planos)
 r = A.app.test_client().get("/robots.txt"); _robots = r.get_data(as_text=True)
 check("robots.txt aponta o sitemap e fecha o painel",

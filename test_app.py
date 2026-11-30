@@ -4443,6 +4443,21 @@ check("politica 2.1: o cadastro guarda a UF e o canal de divulgacao",
 check("excluir-conta: o numero de WhatsApp fica sem nome na lista de bloqueio do PilotPostAi",
       "o seu número de WhatsApp fica sem nome numa lista de bloqueio, só para não receber mais mensagens nossas" in _exc_cx)
 
+# Secao 11 da Politica e dos Termos (pedido do Anderson, 30/11/2026): as mudancas
+# relevantes sao avisadas antes de valer, sem o prazo fixo de 15 dias; as ja
+# anunciadas ficam nas datas avisadas. O prazo de resposta aos pedidos de
+# direitos (15 dias, LGPD) nao tem nada a ver com isso e continua.
+check("politica 11: mudanca relevante avisada antes de valer, sem o prazo fixo de 15 dias",
+      "serão avisadas por e-mail ou por aviso destacado no aplicativo antes de valerem" in _pol_cx
+      and "As mudanças que já anunciamos continuam nas datas avisadas" in _pol_cx
+      and "pelo menos 15 dias de antecedência" not in _pol_cx)
+check("termos 11: mudanca relevante comunicada antes de valer, sem o prazo fixo de 15 dias",
+      "comunicadas por e-mail ou aviso no aplicativo antes de valerem" in _ter_cx
+      and "As mudanças que já anunciamos continuam nas datas avisadas" in _ter_cx
+      and "pelo menos 15 dias de antecedência" not in _ter_cx)
+check("politica: o aviso do topo conta a troca do aviso de mudancas, e os pedidos de direitos seguem em 15 dias",
+      "sem o prazo fixo de 15 dias (seção 11)" in _aviso_cx and "respondidos em até 15 dias" in _pol_cx)
+
 # -- Politica: PilotPostAi (CRM), esclarecimento de 28/11/2026 ----------------
 # Desde 26/11/2026 o cadastro vai ao PilotPostAi (PR #64: trigger da migracao
 # 0021, fila crm_sync, /tarefas/crm). A Politica diz o que vai, o que nao vai e

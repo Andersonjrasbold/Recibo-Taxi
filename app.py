@@ -452,12 +452,16 @@ PLANOS_DO_LINK = {
 # própria Política promete 15 dias de aviso para mudança relevante: as ligações e
 # o representante de vendas só começam nesta data, e o aviso vai por e-mail.
 # Versão de 2026-11-28: o Caixa do app 1.8 (lançamentos com cópia no servidor).
-POLITICA_ATUALIZADA_EM = "28 de novembro de 2026"
+# 2026-11-30: a cópia passou de 13/12 para 15/12 (ver CAIXA_A_PARTIR).
+POLITICA_ATUALIZADA_EM = "30 de novembro de 2026"
 CONTATO_DE_VENDAS_A_PARTIR = "06/12/2026"
 # Caixa do app 1.8: a data de publicação da Política + os 15 dias de aviso que
-# ela promete (seção 11). Publicação em 28/11/2026: se o merge atrasar, as duas
-# datas andam juntas (e a do e-mail de aviso também).
-CAIXA_A_PARTIR = "13/12/2026"
+# ela promete (seção 11). Era 13/12 (publicação em 28/11), mas o e-mail de aviso
+# só chegou a 200 dos 238 motoristas em 28/11: os outros 38 recebem em 30/11, e
+# a Política promete o aviso por e-mail com 15 dias. Começar depois do que os
+# 200 leram não tira nada de ninguém. O app 1.8 (build 28) ainda conta com 13/12:
+# de 13 a 15/12 o POST dele recebe 503 "indisponivel" e ele guarda e reenvia.
+CAIXA_A_PARTIR = "15/12/2026"
 # A mesma data para o código: antes dela o POST /api/lancamentos não grava nada.
 # O envio do app é automático (na primeira abertura do 1.8 os recibos do
 # aparelho viram lançamentos e sobem sozinhos): sem o portão, o 1.8 liberado

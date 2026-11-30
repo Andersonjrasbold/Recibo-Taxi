@@ -1588,6 +1588,18 @@ _pbx = io.open("mobile/ios/App/App.xcodeproj/project.pbxproj", encoding="utf-8")
 _gradle = io.open("mobile/android/app/build.gradle", encoding="utf-8").read()
 _ver_ios = set(_re.findall(r"MARKETING_VERSION = ([0-9.]+);", _pbx))
 _ver_and = _re.search(r'versionName "([0-9.]+)"', _gradle)
+# O km da rota estimada e dado do Google Maps: os termos dele nao deixam esse
+# dado ir para o recibo nem ficar guardado, e ele nao e o km rodado (2026-11-30).
+_caixajs = io.open("mobile/www/caixa.js", encoding="utf-8").read()
+check("app: o km da estimativa nao preenche o recibo nem o lancamento da corrida",
+      "c.estimativa.km)) ||" not in _appjs and "kmDe(c.estimativa.km)" not in _caixajs
+      and "desenharDicaDoKm(kmDaRota)" in _appjs)
+check("app: a rota estimada e a dica do km levam o credito do Google, sem traducao",
+      'class="credito-google" translate="no">Google Maps<' in _html_app and "marca.setAttribute('translate', 'no')" in _appjs)
+_termos_gm = A.app.test_client().get("/termos").get_data(as_text=True)
+check("termos 4.1: a estimativa usa conteudo do Google Maps, com os termos e a politica dele",
+      "maps.google.com/help/terms_maps" in _termos_gm and "policies.google.com/privacy" in _termos_gm
+      and "ela não vai para o recibo" in _termos_gm)
 check("iPhone e Android com o mesmo numero de versao",
       len(_ver_ios) == 1 and _ver_and and _ver_ios == {_ver_and.group(1)},
       f"ios={_ver_ios} android={_ver_and.group(1) if _ver_and else None}")

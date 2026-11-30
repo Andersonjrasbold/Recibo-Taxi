@@ -18,6 +18,7 @@
   /* O gradiente é da marca, mas o guia restringe seu uso ao fundo do ícone.
      Fica aqui para o selo e o logo, não para superfícies grandes. */
   --coral:         #E0392C;
+  --coral-texto:   #FF6B5E;   /* o coral para texto pequeno sobre o fundo escuro (o mesmo do app) */
   --ember:         #EC6637;
   --orange:        #F7A83E;
   --apricot:       #F7A83E;
@@ -409,13 +410,22 @@ a { color: inherit; text-decoration: none; }
   z-index: 1;
 }
 
+/* Sem overflow: clip (Safari até 15; o app ainda atende o iOS 15): contém o
+   brilho e o recuo da g-5 para a home não rolar para o lado. */
+@supports not (overflow-x: clip) {
+  .hero-glow { right: 0; }
+  @media (max-width: 575.98px) {
+    .hero-section > .container > .row.g-5 { --bs-gutter-x: 1.5rem; }
+  }
+}
+
 /* ── Steps ──────────────────────────────────────────────────────────────── */
 .steps-section { padding: 4rem 0; }
 
 .section-label {
   display: block;
   margin-bottom: .6rem;
-  color: var(--coral);
+  color: var(--coral-texto);
   font-size: .72rem;
   font-weight: 900;
   letter-spacing: .18em;
@@ -487,6 +497,9 @@ a { color: inherit; text-decoration: none; }
 }
 .bento-caixa {
   display: grid;
+  /* minmax(0, …): sem isto a coluna cresce até a largura mínima da maquete e
+     o card passa da borda em tela estreita ou com letra grande. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.75rem;
   align-content: start;
   border-color: rgba(255,197,49,.24);
@@ -523,11 +536,9 @@ a { color: inherit; text-decoration: none; }
 .bento-lista li { display: flex; align-items: flex-start; gap: .6rem; font-size: .9rem; color: rgba(255,244,236,.84); }
 .bento-lista .bi { color: var(--ambar); margin-top: 2px; flex-shrink: 0; }
 
-/* No celular, menos recuo: a maquete ganha largura e "Caixa de hoje" cabe
-   numa linha ao lado do olho e do "+ Lançamento". */
+/* No celular, menos recuo no card: a maquete ganha largura. */
 @media (max-width: 575.98px) {
   .bento-card { padding: 1.5rem 1.15rem; }
-  .tela-app { padding: .7rem; border-radius: 24px; }
 }
 
 /* O QR do recibo, em papel: o passageiro abre o recibo online por ele. */
@@ -567,11 +578,14 @@ a { color: inherit; text-decoration: none; }
   background: rgba(247,245,242,.06);
   border: 1px solid rgba(247,245,242,.14);
 }
-.caixa-ex-topo { display: flex; align-items: center; gap: .15rem; min-height: 44px; }
-.caixa-ex-rotulo { font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: rgba(247,245,242,.62); }
+/* O "+ Lançamento" só desce de linha quando nem "CAIXA" + olho + botão cabem
+   (abaixo de ~340 px ou com letra grande): base 0 no rótulo, que depois cresce
+   até a própria largura. */
+.caixa-ex-topo { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; min-height: 44px; }
+.caixa-ex-rotulo { flex: 1 1 0; max-width: max-content; font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: rgba(247,245,242,.62); }
 .caixa-ex-olho {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 44px; height: 44px; margin: 0 0 0 -.3rem; padding: 0;
+  width: 44px; height: 44px; flex-shrink: 0; margin: 0 0 0 -.3rem; padding: 0;
   border: 0; border-radius: 12px; background: transparent;
   color: var(--paper); font-size: 1.15rem; cursor: pointer;
 }

@@ -406,7 +406,7 @@
   var olho = tela.querySelector('[data-olho]');
   var icone = olho.querySelector('i');
   var valores = tela.querySelectorAll('[data-valor]');
-  var demo = null;
+  var demo = null, vigia = null, mexeu = false;
   function pintar(visiveis) {
     tela.classList.toggle('coberto', !visiveis);
     for (var i = 0; i < valores.length; i++) {
@@ -415,17 +415,25 @@
     icone.className = visiveis ? 'bi bi-eye-slash' : 'bi bi-eye';
     olho.setAttribute('aria-label', visiveis ? 'Esconder valores' : 'Mostrar valores');
   }
-  olho.addEventListener('click', function () {
+  // Quem tocou ou chegou ao botão pelo teclado manda: a demonstração para de
+  // vez e não desfaz a escolha da pessoa.
+  function pararDemo() {
+    mexeu = true;
     if (demo) { clearTimeout(demo); demo = null; }
+    if (vigia) { vigia.disconnect(); vigia = null; }
+  }
+  olho.addEventListener('focus', pararDemo);
+  olho.addEventListener('click', function () {
+    pararDemo();
     pintar(tela.classList.contains('coberto'));
   });
   var parado = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (parado || !('IntersectionObserver' in window)) return;
   pintar(false);
-  var vigia = new IntersectionObserver(function (vistas) {
-    if (!vistas[0].isIntersecting) return;
-    vigia.disconnect();
-    demo = setTimeout(function () { demo = null; pintar(true); }, 900);
+  vigia = new IntersectionObserver(function (vistas) {
+    if (mexeu || !vistas[0].isIntersecting) return;
+    vigia.disconnect(); vigia = null;
+    demo = setTimeout(function () { demo = null; if (!mexeu) pintar(true); }, 900);
   }, { threshold: 0.6 });
   vigia.observe(tela);
 })();

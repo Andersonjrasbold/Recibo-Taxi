@@ -152,12 +152,14 @@
   </div>
 </section>
 
-<!-- ── No app: Caixa do dia, Fazer corrida e recibo completo ──────────────────
-     Os textos seguem o app 1.8 (mobile/www): o Caixa (receitas, despesas,
-     meta do dia, valores cobertos com o olho; o mês atual no Grátis e os
-     anteriores no Pro), o Fazer corrida (Waze ou Google Maps, estimativa pela
-     rota com a tarifa do motorista, que nunca preenche o valor) e os campos do
-     recibo. Mudou o app, muda aqui. -->
+<!-- ── No app: Caixa do dia, Fazer corrida e recibo completo ────────────────── -->
+{#- Os textos seguem o app 1.8 (mobile/www): o Caixa (receitas, despesas, meta
+    do dia, valores cobertos com o olho; o mês atual no Grátis e os anteriores
+    no Pro), o Fazer corrida (Waze ou Google Maps; no fim, recibo preenchido ou
+    só o lançamento no caixa) e os campos do recibo. Mudou o app, muda aqui.
+    A estimativa do valor fica de fora: ela depende da GOOGLE_MAPS_API_KEY,
+    que não estava configurada na Vercel (conferido em 10/11 e 19/11/2026), e
+    sem ela o app responde que a estimativa ainda não está disponível. -#}
 <section class="vantagens-section" id="no-app">
   <div class="container">
     <div class="section-label">No app</div>
@@ -210,32 +212,35 @@
 
       <article class="bento-card bento-corrida">
         <h3 class="bento-titulo">Fazer corrida</h3>
-        <p class="bento-texto">Abra o destino no Waze ou no Google Maps. Com a sua tarifa, o app estima o valor pela rota antes de sair. Ao encerrar, o recibo abre preenchido com a origem, o destino e os horários.</p>
+        <p class="bento-texto">Abra o destino no Waze ou no Google Maps direto do app. Ao encerrar, você escolhe: gerar o recibo já preenchido com a origem, o destino e os horários, ou só lançar a corrida no caixa.</p>
+        {# O fim da corrida do app 1.8 (tela-corrida, #corrida-fim): o mesmo
+           dia do recibo de exemplo do topo (Centro, 09:30 às 10:02, R$ 78,50, Pix). #}
         <div class="corrida-ex" aria-hidden="true">
-          <div class="corrida-ex-bandeiras"><span class="ativa">Bandeira 1</span><span>Bandeira 2</span></div>
-          <div class="corrida-ex-estimativa">
-            <small>Estimativa</small>
-            <strong>R$ 52 a R$ 61</strong>
-            <small>14,2 km · cerca de 23 min com trânsito</small>
+          <strong class="corrida-ex-titulo">Corrida encerrada</strong>
+          <span class="corrida-ex-resumo">Centro · das 09:30 às 10:02 (32 min)</span>
+          <div class="corrida-ex-campos">
+            <span><small>Quanto cobrou?</small><strong>R$&nbsp;78,50</strong></span>
+            <span><small>Pagamento</small><strong>Pix</strong></span>
           </div>
-          <div class="corrida-ex-botoes"><span class="principal">Abrir no Waze</span><span>Abrir no Google Maps</span></div>
+          <span class="corrida-ex-botao principal">Gerar recibo</span>
+          <span class="corrida-ex-botao">Só lançar no caixa</span>
+          <span class="corrida-ex-texto">Não lançar</span>
         </div>
-        <p class="bento-nota">A estimativa é só uma referência: o valor do recibo é você quem digita.</p>
+        <p class="bento-nota">A corrida que vai só para o caixa não gasta recibo do plano Grátis.</p>
       </article>
 
       <article class="bento-card bento-recibo">
         <h3 class="bento-titulo">Recibo completo</h3>
         <p class="bento-texto">Com o que a empresa do passageiro costuma pedir. Sai pelo WhatsApp, por e-mail ou em PDF.</p>
-        <ul class="bento-chips">
-          <li>Km rodado</li>
-          <li>Saída e chegada</li>
-          <li>Cooperativa e CNPJ</li>
-          <li>CPF ou CNPJ do passageiro</li>
-          <li>No app, até sem sinal</li>
+        <ul class="bento-lista">
+          <li><i class="bi bi-speedometer2" aria-hidden="true"></i>Km rodado e horário de saída e de chegada</li>
+          <li><i class="bi bi-building" aria-hidden="true"></i>Cooperativa ou associação, com CNPJ</li>
+          <li><i class="bi bi-person-vcard" aria-hidden="true"></i>CPF ou CNPJ do passageiro, quando ele pedir</li>
+          <li><i class="bi bi-wifi-off" aria-hidden="true"></i>No app, sai até sem sinal</li>
         </ul>
         <div class="recibo-qr-ex">
           <i class="bi bi-qr-code" aria-hidden="true"></i>
-          <span>O passageiro aponta a câmera para o QR Code e abre o recibo online.</span>
+          <span><strong>QR Code no recibo</strong>O passageiro aponta a câmera e abre o recibo online.</span>
         </div>
       </article>
     </div>
@@ -287,7 +292,7 @@
             <li class="on"><i class="bi bi-check-lg"></i>Site e app para iPhone e Android</li>
             <li class="on"><i class="bi bi-check-lg"></i>Até {{ free_monthly_limit }} recibos/mês na conta</li>
             <li class="on"><i class="bi bi-check-lg"></i>WhatsApp, e-mail e QR Code</li>
-            <li class="on"><i class="bi bi-check-lg"></i>Fazer corrida com estimativa, no app</li>
+            <li class="on"><i class="bi bi-check-lg"></i>Fazer corrida com recibo preenchido, no app</li>
             <li class="on"><i class="bi bi-check-lg"></i>Caixa do mês atual, no app</li>
             <li class="on"><i class="bi bi-check-lg"></i>Recibos do mês no painel</li>
             <li class="off"><i class="bi bi-x-lg"></i>Histórico de todos os meses</li>

@@ -523,17 +523,6 @@ a { color: inherit; text-decoration: none; }
 .bento-lista li { display: flex; align-items: flex-start; gap: .6rem; font-size: .9rem; color: rgba(255,244,236,.84); }
 .bento-lista .bi { color: var(--ambar); margin-top: 2px; flex-shrink: 0; }
 
-.bento-chips { list-style: none; padding: 0; margin: 1.1rem 0 0; display: flex; flex-wrap: wrap; gap: .5rem; }
-.bento-chips li {
-  padding: .35rem .8rem;
-  border-radius: 999px;
-  font-size: .82rem;
-  font-weight: 700;
-  color: var(--paper);
-  background: rgba(255,244,236,.07);
-  border: 1px solid rgba(255,244,236,.12);
-}
-
 /* No celular, menos recuo: a maquete ganha largura e "Caixa de hoje" cabe
    numa linha ao lado do olho e do "+ Lançamento". */
 @media (max-width: 575.98px) {
@@ -545,15 +534,16 @@ a { color: inherit; text-decoration: none; }
 .recibo-qr-ex {
   display: flex; align-items: center; gap: .9rem;
   margin-top: auto;
-  padding: .9rem 1.1rem;
+  padding: 1.1rem 1.25rem;
   border-radius: 18px;
   color: var(--ink);
   background: var(--paper);
-  font-size: .88rem; font-weight: 700; line-height: 1.4;
+  font-size: .88rem; font-weight: 600; line-height: 1.45;
 }
 /* O auto empurra o QR para o pé do card; a margem dos chips garante o respiro. */
-.bento-recibo .bento-chips { margin-bottom: 1.25rem; }
-.recibo-qr-ex .bi { font-size: 2.3rem; line-height: 1; flex-shrink: 0; }
+.bento-recibo .bento-lista { margin-bottom: 1.25rem; }
+.recibo-qr-ex .bi { font-size: 3rem; line-height: 1; flex-shrink: 0; }
+.recibo-qr-ex strong { display: block; font-family: "Sora", sans-serif; font-size: 1rem; font-weight: 700; margin-bottom: .15rem; }
 
 /* Maquete do início do app: a tela, o cartão "Caixa de hoje" e os dois caminhos. */
 .tela-app {
@@ -618,33 +608,37 @@ a { color: inherit; text-decoration: none; }
 .caminho-ex strong { display: block; font-size: .92rem; color: var(--paper); }
 .caminho-ex small  { display: block; font-size: .74rem; line-height: 1.35; color: rgba(247,245,242,.6); }
 
-/* Maquete da corrida: bandeira, estimativa e os dois caminhos de navegação. */
+/* Maquete do fim da corrida (app 1.8): resumo, valor e as três saídas. */
 .corrida-ex {
   display: grid;
-  gap: .75rem;
+  gap: .55rem;
   margin-top: 1.2rem;
   padding: 1rem;
   border-radius: 20px;
   background: #0E1013;
   border: 1px solid rgba(255,244,236,.12);
 }
-.corrida-ex-bandeiras { display: flex; gap: .4rem; padding: .25rem; border-radius: 12px; background: rgba(247,245,242,.06); }
-.corrida-ex-bandeiras span {
-  flex: 1; text-align: center; padding: .4rem .5rem; border-radius: 9px;
-  font-size: .8rem; font-weight: 800; color: rgba(247,245,242,.7);
+.corrida-ex-titulo { font-family: "Sora", sans-serif; font-size: 1rem; color: var(--paper); }
+.corrida-ex-resumo {
+  padding: .55rem .75rem; border-radius: 12px;
+  font-size: .8rem; color: rgba(247,245,242,.8); background: rgba(247,245,242,.06);
+  font-variant-numeric: tabular-nums;
 }
-.corrida-ex-bandeiras span.ativa { color: #17191D; background: var(--ambar); }
-.corrida-ex-estimativa { display: grid; gap: .1rem; }
-.corrida-ex-estimativa small { font-size: .74rem; color: rgba(247,245,242,.6); }
-.corrida-ex-estimativa strong { font-size: 1.35rem; font-weight: 800; color: var(--paper); font-variant-numeric: tabular-nums; }
-.corrida-ex-botoes { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
-.corrida-ex-botoes span {
-  display: flex; align-items: center; justify-content: center; text-align: center;
-  min-height: 42px; padding: .35rem .5rem; border-radius: 12px;
-  font-size: .78rem; font-weight: 800; line-height: 1.2;
+.corrida-ex-campos { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: .5rem; }
+.corrida-ex-campos span {
+  display: grid; gap: .1rem; padding: .5rem .75rem; border-radius: 12px;
+  background: #171A1F; border: 1px solid rgba(247,245,242,.12);
+}
+.corrida-ex-campos small { font-size: .72rem; color: rgba(247,245,242,.6); }
+.corrida-ex-campos strong { font-size: 1.05rem; font-weight: 800; color: var(--paper); font-variant-numeric: tabular-nums; }
+.corrida-ex-botao {
+  display: flex; align-items: center; justify-content: center;
+  min-height: 42px; padding: .35rem .75rem; border-radius: 12px;
+  font-size: .85rem; font-weight: 800;
   color: var(--paper); border: 1px solid rgba(247,245,242,.14);
 }
-.corrida-ex-botoes span.principal { color: #17191D; background: var(--ambar); border-color: var(--ambar); }
+.corrida-ex-botao.principal { color: #17191D; background: var(--ambar); border-color: var(--ambar); }
+.corrida-ex-texto { text-align: center; font-size: .82rem; font-weight: 700; color: rgba(247,245,242,.7); padding: .15rem 0; }
 
 /* ── App banner (App Store e Google Play) ────────────────────────────────── */
 .app-cta-section { padding: 2rem 0; }

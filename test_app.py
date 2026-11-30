@@ -1654,8 +1654,14 @@ _r_home = A.app.test_client().get("/")
 _h_home = _r_home.get_data(as_text=True)
 check("home mostra o Caixa do dia e o Fazer corrida",
       'id="no-app"' in _h_home and "Caixa do dia" in _h_home and "Fazer corrida" in _h_home)
-check("home: a estimativa da corrida e so referencia, e o valor e o motorista quem digita",
-      "o valor do recibo é você quem digita" in _h_home)
+# A estimativa do Fazer corrida depende da GOOGLE_MAPS_API_KEY, ausente em
+# producao (10/11 e 19/11/2026): sem ela o app responde "indisponivel". Se a
+# chave entrar, a landing pode voltar a citar a estimativa, e este teste muda.
+check("home nao promete a estimativa da corrida (servico sem chave em producao)",
+      "estimativa" not in _h_home.lower() and "estima o valor" not in _h_home.lower()
+      and "estimativa" not in A.app.test_client().get("/planos").get_data(as_text=True).lower())
+check("home: o fim da corrida leva ao recibo ou so ao caixa",
+      "Gerar recibo" in _h_home and "Só lançar no caixa" in _h_home and "não gasta recibo do plano Grátis" in _h_home)
 check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())
 check("home: o Caixa do Gratis e o mes atual, e os anteriores sao do Pro",
       "Mês atual no Grátis; meses anteriores no Pro" in _h_home
@@ -1672,7 +1678,7 @@ check("home: o script do olho da maquete leva o nonce da CSP",
 _h_planos = A.app.test_client().get("/planos").get_data(as_text=True)
 check("planos: o Caixa e a corrida aparecem nos planos",
       "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses, no app" in _h_planos
-      and "Fazer corrida com estimativa, no app" in _h_planos)
+      and "Fazer corrida com recibo preenchido, no app" in _h_planos)
 r = A.app.test_client().get("/robots.txt"); _robots = r.get_data(as_text=True)
 check("robots.txt aponta o sitemap e fecha o painel",
       r.status_code == 200 and f"Sitemap: {A.SITE_URL}/sitemap.xml" in _robots and "Disallow: /admin" in _robots, r.status_code)

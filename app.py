@@ -2656,13 +2656,20 @@ def public_static(filename: str):
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
 
+# O selo "Novo" do Caixa na home sai sozinho nesta data (o app 1.8 chega às
+# lojas em dezembro de 2026; "novo" sem prazo vira propaganda velha).
+CAIXA_NOVO_ATE = datetime(2027, 3, 1, tzinfo=BR_TZ)
+
+
 @app.get("/")
 def index():
     if g.user:
         return redirect(url_for("dashboard"))
     # O recibo de exemplo do topo leva a data de hoje: com uma data fixa, a
     # página envelhecia (mostrou "17/04/2025" até o fim de 2026).
-    return render_template("index.html", hoje_exemplo=datetime.now(BR_TZ).strftime("%d/%m/%Y"))
+    agora = datetime.now(BR_TZ)
+    return render_template("index.html", hoje_exemplo=agora.strftime("%d/%m/%Y"),
+                           caixa_novo=agora < CAIXA_NOVO_ATE)
 
 
 # Robôs que abrem o link sem ser gente: o AdsBot do Google (que confere o

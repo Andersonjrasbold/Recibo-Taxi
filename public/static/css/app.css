@@ -541,7 +541,8 @@ a { color: inherit; text-decoration: none; }
   font-size: .88rem; font-weight: 600; line-height: 1.45;
 }
 /* O auto empurra o QR para o pé do card; a margem dos chips garante o respiro. */
-.bento-recibo .bento-lista { margin-bottom: 1.25rem; }
+.bento-recibo .bento-lista { margin-bottom: .2rem; }
+.bento-nota-recibo { margin: .75rem 0 1.25rem; }
 .recibo-qr-ex .bi { font-size: 3rem; line-height: 1; flex-shrink: 0; }
 .recibo-qr-ex strong { display: block; font-family: "Sora", sans-serif; font-size: 1rem; font-weight: 700; margin-bottom: .15rem; }
 

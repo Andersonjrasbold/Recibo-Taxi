@@ -129,7 +129,7 @@
           <div class="step-number">01</div>
           <div class="step-icon"><i class="bi bi-pencil-square"></i></div>
           <h3 class="step-title">Crie sua conta grátis</h3>
-          <p class="step-text">Seus dados e a placa do carro, que saem no recibo. Sem cartão de crédito, sem burocracia.</p>
+          <p class="step-text">Seus dados e a placa do carro. Sem cartão de crédito, sem burocracia.</p>
         </div>
       </div>
       <div class="col-md-4">
@@ -169,7 +169,7 @@
     <div class="bento">
       <article class="bento-card bento-caixa">
         <div class="bento-caixa-texto">
-          <span class="bento-selo">Novo</span>
+          {% if caixa_novo %}<span class="bento-selo">Novo</span>{% endif %}
           <h3 class="bento-titulo">Caixa do dia</h3>
           <p class="bento-texto">Saiba quanto sobrou hoje sem fazer conta no caderno. Os recibos que você emite no app entram sozinhos como receita. Combustível, aluguel do veículo e as outras despesas você lança em segundos.</p>
           <ul class="bento-lista">
@@ -238,6 +238,7 @@
           <li><i class="bi bi-person-vcard" aria-hidden="true"></i>CPF ou CNPJ do passageiro, quando ele pedir</li>
           <li><i class="bi bi-wifi-off" aria-hidden="true"></i>No app, sai até sem sinal</li>
         </ul>
+        <p class="bento-nota bento-nota-recibo">É recibo de corrida: não substitui nota fiscal.</p>
         <div class="recibo-qr-ex">
           <i class="bi bi-qr-code" aria-hidden="true"></i>
           <span><strong>QR Code no recibo</strong>O passageiro aponta a câmera e abre o recibo online.</span>

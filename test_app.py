@@ -1664,6 +1664,12 @@ check("home nao promete a estimativa da corrida (servico sem chave em producao)"
 # a meta tambem: a landing nao pode dizer que o app "sincroniza tudo".
 check("home: a faixa do app nao promete sincronizar o Caixa",
       "sincroniza tudo" not in _h_home and "sobe para a sua conta quando o sinal volta" in _h_home)
+check("home: o selo Novo do Caixa vale ate a data marcada",
+      ('class="bento-selo">Novo<' in _h_home) == (A.datetime.now(A.BR_TZ) < A.CAIXA_NOVO_ATE))
+check("home: o recibo completo avisa que nao substitui nota fiscal", "não substitui nota fiscal" in _h_home)
+_h_cad = A.app.test_client().get("/cadastro").get_data(as_text=True)
+check("cadastro nao diz que o CPF do motorista sai no recibo (ele nao sai)",
+      "CPF e placa, que saem no recibo" not in _h_cad and "antes do primeiro recibo" in _h_cad)
 check("home: o fim da corrida leva ao recibo ou so ao caixa",
       "Gerar recibo" in _h_home and "Só lançar no caixa" in _h_home and "não gasta recibo do plano Grátis" in _h_home)
 check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())

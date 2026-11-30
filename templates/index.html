@@ -15,7 +15,7 @@
   "inLanguage": "pt-BR",
   "url": "{{ site_url }}/",
   "image": "{{ og_image_url }}",
-  "description": "Recibo de táxi e de corrida particular em segundos, no WhatsApp ou em PDF, para taxista e motorista de aplicativo. Funciona sem internet.",
+  "description": "Recibo de táxi e de corrida particular em segundos, no WhatsApp ou em PDF, para taxista e motorista de aplicativo. Funciona sem internet. No app, a corrida abre no Waze e o caixa do dia mostra receitas, despesas e a meta.",
   "installUrl": ["{{ play_store_url }}", "{{ app_store_url }}"],
   "offers": {"@type": "Offer", "price": "0", "priceCurrency": "BRL"},
   "author": {"@type": "Organization", "name": "AJR Serviços de Apoio Administrativo Ltda", "url": "{{ site_url }}/"}
@@ -86,7 +86,11 @@
               </div>
               <div class="mock-row">
                 <span class="mock-label">Data</span>
-                <span class="mock-value">17/04/2025 · 09:30</span>
+                <span class="mock-value">{{ hoje_exemplo }} · 09:30 → 10:02</span>
+              </div>
+              <div class="mock-row">
+                <span class="mock-label">Km rodado</span>
+                <span class="mock-value">18,4 km</span>
               </div>
               <div class="mock-divider"></div>
               <div class="mock-amount">
@@ -125,7 +129,7 @@
           <div class="step-number">01</div>
           <div class="step-icon"><i class="bi bi-pencil-square"></i></div>
           <h3 class="step-title">Crie sua conta grátis</h3>
-          <p class="step-text">Só e-mail e senha. Sem cartão de crédito, sem burocracia.</p>
+          <p class="step-text">Nome, e-mail, WhatsApp e cidade. Sem cartão de crédito, sem burocracia.</p>
         </div>
       </div>
       <div class="col-md-4">
@@ -148,6 +152,96 @@
   </div>
 </section>
 
+<!-- ── No app: Caixa do dia, Fazer corrida e recibo completo ──────────────────
+     Os textos seguem o app 1.8 (mobile/www): o Caixa (receitas, despesas,
+     meta do dia, valores cobertos com o olho; o mês atual no Grátis e os
+     anteriores no Pro), o Fazer corrida (Waze ou Google Maps, estimativa pela
+     rota com a tarifa do motorista, que nunca preenche o valor) e os campos do
+     recibo. Mudou o app, muda aqui. -->
+<section class="vantagens-section" id="no-app">
+  <div class="container">
+    <div class="section-label">No app</div>
+    <h2 class="section-title">Da corrida ao caixa do dia</h2>
+    <p class="section-subtitle">Além do recibo, o app abre a corrida no Waze e mostra quanto sobrou no fim do dia.</p>
+
+    <div class="bento">
+      <article class="bento-card bento-caixa">
+        <div class="bento-caixa-texto">
+          <span class="bento-selo">Novo</span>
+          <h3 class="bento-titulo">Caixa do dia</h3>
+          <p class="bento-texto">Saiba quanto sobrou hoje sem fazer conta no caderno. Os recibos que você emite no app entram sozinhos como receita. Combustível, aluguel do veículo e as outras despesas você lança em segundos.</p>
+          <ul class="bento-lista">
+            <li><i class="bi bi-bullseye" aria-hidden="true"></i>Meta do dia com barra: você vê quanto falta</li>
+            <li><i class="bi bi-eye-slash" aria-hidden="true"></i>Valores cobertos na tela; toque no olho para ver</li>
+            <li><i class="bi bi-calendar3" aria-hidden="true"></i>Mês atual no Grátis; meses anteriores no Pro</li>
+          </ul>
+        </div>
+        {# Maquete do início do app 1.8, com os números de um dia de exemplo
+           (312,00 - 125,60 = 186,40; meta de 300,00: faltam 113,60, 62%).
+           Só o olho é botão: os outros "botões" são desenho. #}
+        <figure class="tela-app" data-caixa-exemplo aria-label="Exemplo do início do app com o Caixa de hoje">
+          <div class="caixa-ex">
+            <div class="caixa-ex-topo">
+              <span class="caixa-ex-rotulo">Caixa de hoje</span>
+              <button type="button" class="caixa-ex-olho" data-olho aria-label="Esconder valores">
+                <i class="bi bi-eye-slash" aria-hidden="true"></i>
+              </button>
+              <span class="caixa-ex-lancar" aria-hidden="true">+ Lançamento</span>
+            </div>
+            <strong class="caixa-ex-valor"><span data-valor="R$&nbsp;186,40">R$&nbsp;186,40</span></strong>
+            {# Espaço fixo dentro de cada parte, como o linhaSemQuebra do app: a
+               linha só quebra entre "Receitas", "Despesas" e "corridas". #}
+            <small class="caixa-ex-linha">Receitas&nbsp;<span data-valor="R$&nbsp;312,00">R$&nbsp;312,00</span> · Despesas&nbsp;<span data-valor="R$&nbsp;125,60">R$&nbsp;125,60</span> · 6&nbsp;corridas</small>
+            <div class="caixa-ex-meta">
+              <span class="caixa-ex-barra" role="img" aria-label="62% da meta do dia"><span></span></span>
+              <span class="caixa-ex-meta-texto">Faltam <span data-valor="R$&nbsp;113,60">R$&nbsp;113,60</span></span>
+            </div>
+          </div>
+          <div class="caminho-ex" aria-hidden="true">
+            <i class="bi bi-receipt"></i>
+            <span><strong>Emitir recibo</strong><small>Preencha e envie na hora, mesmo sem sinal</small></span>
+          </div>
+          <div class="caminho-ex" aria-hidden="true">
+            <i class="bi bi-geo-alt"></i>
+            <span><strong>Fazer corrida</strong><small>Abra o destino no Waze e termine com o recibo preenchido</small></span>
+          </div>
+        </figure>
+      </article>
+
+      <article class="bento-card bento-corrida">
+        <h3 class="bento-titulo">Fazer corrida</h3>
+        <p class="bento-texto">Abra o destino no Waze ou no Google Maps. Com a sua tarifa, o app estima o valor pela rota antes de sair. Ao encerrar, o recibo abre preenchido com a origem, o destino e os horários.</p>
+        <div class="corrida-ex" aria-hidden="true">
+          <div class="corrida-ex-bandeiras"><span class="ativa">Bandeira 1</span><span>Bandeira 2</span></div>
+          <div class="corrida-ex-estimativa">
+            <small>Estimativa</small>
+            <strong>R$ 52 a R$ 61</strong>
+            <small>14,2 km · cerca de 23 min com trânsito</small>
+          </div>
+          <div class="corrida-ex-botoes"><span class="principal">Abrir no Waze</span><span>Abrir no Google Maps</span></div>
+        </div>
+        <p class="bento-nota">A estimativa é só uma referência: o valor do recibo é você quem digita.</p>
+      </article>
+
+      <article class="bento-card bento-recibo">
+        <h3 class="bento-titulo">Recibo completo</h3>
+        <p class="bento-texto">Com o que a empresa do passageiro costuma pedir. Sai pelo WhatsApp, por e-mail ou em PDF.</p>
+        <ul class="bento-chips">
+          <li>Km rodado</li>
+          <li>Saída e chegada</li>
+          <li>Cooperativa e CNPJ</li>
+          <li>CPF ou CNPJ do passageiro</li>
+          <li>No app, até sem sinal</li>
+        </ul>
+        <div class="recibo-qr-ex">
+          <i class="bi bi-qr-code" aria-hidden="true"></i>
+          <span>O passageiro aponta a câmera para o QR Code e abre o recibo online.</span>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
 <!-- ── App banner ────────────────────────────────────────────────────────── -->
 <section class="app-cta-section" id="app">
   <div class="container">
@@ -155,7 +249,7 @@
       <div class="app-cta-icon"><i class="bi bi-phone-fill"></i></div>
       <div class="app-cta-content">
         <h3 class="app-cta-title">Leve o Recibo Táxi no bolso</h3>
-        <p class="app-cta-text">No app para iPhone e Android você emite recibos até sem internet e sincroniza tudo com a sua conta.</p>
+        <p class="app-cta-text">O Caixa do dia e o Fazer corrida estão no app para iPhone e Android, que também emite recibos sem internet e sincroniza tudo com a sua conta.</p>
       </div>
       <div class="app-cta-actions">
         <a href="{{ app_store_url_site }}" class="btn-store" target="_blank" rel="noopener">
@@ -192,8 +286,9 @@
           <ul class="pricing-features">
             <li class="on"><i class="bi bi-check-lg"></i>Site e app para iPhone e Android</li>
             <li class="on"><i class="bi bi-check-lg"></i>Até {{ free_monthly_limit }} recibos/mês na conta</li>
-            <li class="on"><i class="bi bi-check-lg"></i>WhatsApp e e-mail</li>
-            <li class="on"><i class="bi bi-check-lg"></i>QR Code automático</li>
+            <li class="on"><i class="bi bi-check-lg"></i>WhatsApp, e-mail e QR Code</li>
+            <li class="on"><i class="bi bi-check-lg"></i>Fazer corrida com estimativa, no app</li>
+            <li class="on"><i class="bi bi-check-lg"></i>Caixa do mês atual, no app</li>
             <li class="on"><i class="bi bi-check-lg"></i>Recibos do mês no painel</li>
             <li class="off"><i class="bi bi-x-lg"></i>Histórico de todos os meses</li>
             <li class="off"><i class="bi bi-x-lg"></i>Suporte dedicado</li>
@@ -221,6 +316,7 @@
             <li class="on"><i class="bi bi-check-lg"></i>Tudo do Pro mensal</li>
             <li class="on"><i class="bi bi-check-lg"></i>Recibos ilimitados</li>
             <li class="on"><i class="bi bi-check-lg"></i>Histórico de todos os meses no painel</li>
+            <li class="on"><i class="bi bi-check-lg"></i>Caixa com todos os meses, no app</li>
             <li class="on"><i class="bi bi-check-lg"></i>Uma cobrança por ano, sem mensalidade</li>
             <li class="on"><i class="bi bi-check-lg"></i>Renova sozinho, cancele quando quiser</li>
           </ul>
@@ -253,8 +349,8 @@
           <ul class="pricing-features">
             <li class="on"><i class="bi bi-check-lg"></i>Recibos ilimitados</li>
             <li class="on"><i class="bi bi-check-lg"></i>Histórico de todos os meses no painel</li>
-            <li class="on"><i class="bi bi-check-lg"></i>WhatsApp e e-mail</li>
-            <li class="on"><i class="bi bi-check-lg"></i>QR Code automático</li>
+            <li class="on"><i class="bi bi-check-lg"></i>Caixa com todos os meses, no app</li>
+            <li class="on"><i class="bi bi-check-lg"></i>WhatsApp, e-mail e QR Code</li>
             <li class="on"><i class="bi bi-check-lg"></i>Recibo com seus dados profissionais</li>
             <li class="on"><i class="bi bi-check-lg"></i>Suporte por e-mail</li>
           </ul>
@@ -294,4 +390,38 @@
     </div>
   </div>
 </section>
+{% endblock %}
+
+{% block scripts %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  var tela = document.querySelector('[data-caixa-exemplo]');
+  if (!tela) return;
+  var olho = tela.querySelector('[data-olho]');
+  var icone = olho.querySelector('i');
+  var valores = tela.querySelectorAll('[data-valor]');
+  var demo = null;
+  function pintar(visiveis) {
+    tela.classList.toggle('coberto', !visiveis);
+    for (var i = 0; i < valores.length; i++) {
+      valores[i].textContent = visiveis ? valores[i].getAttribute('data-valor') : 'R$\u00a0••••';
+    }
+    icone.className = visiveis ? 'bi bi-eye-slash' : 'bi bi-eye';
+    olho.setAttribute('aria-label', visiveis ? 'Esconder valores' : 'Mostrar valores');
+  }
+  olho.addEventListener('click', function () {
+    if (demo) { clearTimeout(demo); demo = null; }
+    pintar(tela.classList.contains('coberto'));
+  });
+  var parado = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (parado || !('IntersectionObserver' in window)) return;
+  pintar(false);
+  var vigia = new IntersectionObserver(function (vistas) {
+    if (!vistas[0].isIntersecting) return;
+    vigia.disconnect();
+    demo = setTimeout(function () { demo = null; pintar(true); }, 900);
+  }, { threshold: 0.6 });
+  vigia.observe(tela);
+})();
+</script>
 {% endblock %}

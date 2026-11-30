@@ -2660,7 +2660,9 @@ def public_static(filename: str):
 def index():
     if g.user:
         return redirect(url_for("dashboard"))
-    return render_template("index.html")
+    # O recibo de exemplo do topo leva a data de hoje: com uma data fixa, a
+    # página envelhecia (mostrou "17/04/2025" até o fim de 2026).
+    return render_template("index.html", hoje_exemplo=datetime.now(BR_TZ).strftime("%d/%m/%Y"))
 
 
 # Robôs que abrem o link sem ser gente: o AdsBot do Google (que confere o

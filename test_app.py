@@ -1648,6 +1648,31 @@ check("pagina do passageiro nao tem banner do app", "apple-itunes-app" not in _h
 check("pagina do passageiro tem previa neutra", 'content="Recibo de corrida"' in _html_rec)
 check("planos tem descricao propria",
       'content="Planos do Recibo Táxi' in A.app.test_client().get("/planos").get_data(as_text=True))
+
+# -- Landing com o que o app faz alem do recibo (Caixa 1.8, Fazer corrida) --
+_r_home = A.app.test_client().get("/")
+_h_home = _r_home.get_data(as_text=True)
+check("home mostra o Caixa do dia e o Fazer corrida",
+      'id="no-app"' in _h_home and "Caixa do dia" in _h_home and "Fazer corrida" in _h_home)
+check("home: a estimativa da corrida e so referencia, e o valor e o motorista quem digita",
+      "o valor do recibo é você quem digita" in _h_home)
+check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())
+check("home: o Caixa do Gratis e o mes atual, e os anteriores sao do Pro",
+      "Mês atual no Grátis; meses anteriores no Pro" in _h_home
+      and "Caixa do mês atual, no app" in _h_home
+      and "Caixa com todos os meses, no app" in _card(_h_home, "mensal")
+      and "Caixa com todos os meses, no app" in _card(_h_home, "anual"))
+check("home: o passo 1 nao promete cadastro so com e-mail e senha",
+      "Só e-mail e senha" not in _h_home and "Nome, e-mail, WhatsApp e cidade" in _h_home)
+check("home: o recibo de exemplo do topo leva a data de hoje",
+      A.datetime.now(A.BR_TZ).strftime("%d/%m/%Y") + " · 09:30" in _h_home)
+_nonce_home = _re.search(r"'nonce-([^']+)'", _r_home.headers.get("Content-Security-Policy", ""))
+check("home: o script do olho da maquete leva o nonce da CSP",
+      bool(_nonce_home) and f'<script nonce="{_nonce_home.group(1)}">' in _h_home and "data-caixa-exemplo" in _h_home)
+_h_planos = A.app.test_client().get("/planos").get_data(as_text=True)
+check("planos: o Caixa e a corrida aparecem nos planos",
+      "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses, no app" in _h_planos
+      and "Fazer corrida com estimativa, no app" in _h_planos)
 r = A.app.test_client().get("/robots.txt"); _robots = r.get_data(as_text=True)
 check("robots.txt aponta o sitemap e fecha o painel",
       r.status_code == 200 and f"Sitemap: {A.SITE_URL}/sitemap.xml" in _robots and "Disallow: /admin" in _robots, r.status_code)

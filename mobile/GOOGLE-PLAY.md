@@ -100,10 +100,10 @@ mas com atrito — não serve para entregar a taxista.
 | Descrição completa | 4000 | ver abaixo |
 | Ícone | 512×512 PNG | de `assets/marca/` |
 | Gráfico de destaque | 1024×500, sem transparência | `assets/loja/play-grafico-destaque-1024x500.png` |
-| Capturas | mín. 2, proporção entre 16:9 e 9:16 | `assets/loja/play-captura-{1..4}-*.png`, 1080×1920, geradas das capturas do iOS sem a barra de status (15/09/2026). A 4 (assinatura) foi refeita em 01/12/2026 com os preços de 2026-11, por `node mobile/testes/fotos-loja.mjs` |
+| Capturas | mín. 2, proporção entre 16:9 e 9:16 | `assets/loja/play-captura-{1..5}-*.png`, 1080×1920: início com o caixa, fazer corrida, recibo com QR, caixa do dia e assinatura. Refeitas em 01/12/2026 com as telas e os preços atuais, por `node mobile/testes/fotos-loja.mjs` |
 
-As capturas do iOS cruas **não servem**: 1320×2868 é mais alto que 9:16. As de `assets/loja` já vêm
-recortadas (sem a barra de status do iPhone) e centralizadas num fundo 1080×1920.
+As capturas do iOS **não servem** no Play: 1320×2868 é mais alto que 9:16. O roteiro gera as duas
+medidas de uma vez (`ios-*.png` para a App Store e `play-*.png`, sem a barra de status, para o Play).
 
 **Pacote atual:** `android/app/build/outputs/bundle/release/app-release.aab`, versionCode **19**, versão 1.2
 (05/10/2026: as 15 correções da auditoria do Fazer corrida, PR #27; cópia em

@@ -1,16 +1,21 @@
-// Capturas da tela de assinatura para a ficha das lojas, a partir do app de
-// verdade (www/ + a sonda dos testes), no Chrome sem janela.
+// Capturas para a ficha das lojas, a partir do app de verdade (www/ + a sonda
+// dos testes), no Chrome sem janela.
 //
 //   node mobile/testes/fotos-loja.mjs <pasta de saída>
 //
-// Sai uma imagem no tamanho de cada loja, com os precos que a sonda poe na
-// mao (os de 2026-11: R$ 9,90/mes e R$ 59,90/ano). Preco novo? Trocar na sonda
-// (cenario c=pro) e rodar de novo: imagem de loja com preco velho ja ficou no
-// ar por semanas (19,90 ate 01/12/2026).
+// Saem cinco telas (inicio com o caixa, fazer corrida com a estimativa, recibo
+// com QR, caixa do dia e assinatura), cada uma no tamanho de cada loja:
+//   ios-*.png   1320 x 2868 (iPhone 6,9"), com o espaco da barra de status
+//   play-*.png  1080 x 1920
+//
+// Os precos sao os que a sonda poe na mao (cenario c=pro). Preco novo? Trocar
+// la e rodar de novo: imagem de loja com preco velho ja ficou no ar por semanas
+// (19,90 ate 01/12/2026). As trocas de texto abaixo so tiram da tela os dados
+// de teste da sonda ("Olá, Teste", recibo ainda na fila, hora da rodada).
 //
 // A do iPhone sai SEM a barra de status (hora, sinal, bateria): o Chrome nao
-// tem. As outras capturas da App Store tem, entao a faixa de cima (186 px) e
-// colada de uma captura antiga do simulador antes de enviar.
+// tem. Antes de enviar a App Store, a faixa de cima (186 px) e colada de uma
+// captura do simulador, para as cinco ficarem iguais.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -50,7 +55,7 @@ async function encerrar(codigo) {
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* temporário */ }
   process.exit(codigo);
 }
-setTimeout(() => { console.log('passou de 3 minutos'); encerrar(2); }, 180000).unref();
+setTimeout(() => { console.log('passou de 8 minutos'); encerrar(2); }, 480000).unref();
 let alvo;
 for (let i = 0; i < 80 && !alvo; i++) {
   await espera(250);
@@ -70,23 +75,32 @@ await cdp('Page.enable'); await cdp('Runtime.enable');
 fs.mkdirSync(SAIDA, { recursive: true });
 // iPhone 6,9" = 440 x 956 pt @3 (1320 x 2868), com a área segura do aparelho (62 pt em cima, 34 embaixo).
 // Play = 432 x 768 @2,5 (1080 x 1920), sem barra de status, como as capturas atuais.
+// [cenário da sonda, nome, trocas de texto para a tela não sair com dados de teste]
+const NOME = [['Olá, Teste', 'Olá, André'], ['Teste Navegador', 'André Ribeiro'], ['WEB1A23', 'ABC1D23']];
 const CASOS = [
-  ['c=pro', 'ios-assinatura', 440, 956, 3, 62, 34],
-  // 495 x 880 pt cabem a tela inteira em 9:16 (a 432 x 768 o aviso de renovação saía cortado).
-  ['c=pro', 'play-assinatura', 495, 880, 1080 / 495, 0, 0],
+  ['c=caixa&passo=12', '1-inicio', NOME],
+  ['passo=3', '2-fazer-corrida', NOME],
+  ['passo=8', '3-recibo', [...NOME,
+    ['Ainda não enviado. O passageiro já pode ler o QR: o recibo aparece para ele quando este celular tiver sinal, com o app aberto.', 'O recibo abre no navegador, sem instalar aplicativo.'],
+    ['⏳ Aguardando sinal para sincronizar', '✓ Sincronizado']]],
+  ['c=caixa&passo=1', '4-caixa', NOME],
+  ['c=pro', '5-assinatura', NOME],
 ];
-for (const [hash, nome, largura, altura, escala, topo, base] of CASOS) {
+const TAMANHOS = [['ios', 440, 956, 3, 62, 34], ['play', 495, 880, 1080 / 495, 0, 0]];
+for (const [loja, largura, altura, escala, topo, base] of TAMANHOS) {
   await cdp('Emulation.setDeviceMetricsOverride', { width: largura, height: altura, deviceScaleFactor: escala, mobile: true });
-  await cdp('Page.navigate', { url: 'about:blank' }); await espera(300);
-  await cdp('Page.navigate', { url: `${BASE}#${hash}` });
-  await espera(4500);
-  if (topo) await avaliar(`(() => { const s = document.createElement('style'); s.textContent = '.barra{padding-top:calc(${topo}px + .9rem)!important} body{padding-bottom:${base}px!important}'; document.head.append(s); })()`);
-  // As iniciais do motorista no topo, como no aparelho com a conta aberta (a sonda não carrega o perfil).
-  await avaliar("(() => { const b = document.getElementById('btn-perfil'); b.hidden = false; document.getElementById('perfil-iniciais').textContent = 'AR'; })()");
-  await avaliar('window.scrollTo(0, 0)'); await espera(400);
-  const medidas = await avaliar('JSON.stringify({ w: innerWidth, h: innerHeight, pagina: document.documentElement.scrollHeight, iniciais: document.querySelector(".perfil")?.textContent })');
-  const foto = await cdp('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: largura, height: altura, scale: 1 } });
-  fs.writeFileSync(path.join(SAIDA, `${nome}.png`), Buffer.from(foto.result.data, 'base64'));
-  console.log('foto', nome, medidas);
+  for (const [hash, nome, trocas] of CASOS) {
+    await cdp('Page.navigate', { url: 'about:blank' }); await espera(300);
+    await cdp('Page.navigate', { url: `${BASE}#${hash}` });
+    await espera(5000);
+    if (topo) await avaliar(`(() => { const s = document.createElement('style'); s.textContent = '.barra{padding-top:calc(${topo}px + .9rem)!important} body{padding-bottom:${base}px!important}'; document.head.append(s); })()`);
+    await avaliar("(() => { const b = document.getElementById('btn-perfil'); if (b) { b.hidden = false; document.getElementById('perfil-iniciais').textContent = 'AR'; } })()");
+    await avaliar(`(() => { const trocas = ${JSON.stringify(trocas)}; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) { for (const [de, para] of trocas) if (n.nodeValue.includes(de)) n.nodeValue = n.nodeValue.replace(de, para); n.nodeValue = n.nodeValue.replace(/\\b\\d{2}:\\d{2} às \\d{2}:\\d{2}\\b/, '14:12 às 14:43'); } })()`);
+    await avaliar('window.scrollTo(0, 0)'); await espera(400);
+    const medidas = await avaliar('JSON.stringify({ pagina: document.documentElement.scrollHeight, iniciais: document.getElementById("perfil-iniciais")?.textContent, caixa: typeof CAIXA_A_PARTIR === "undefined" ? null : String(window.CAIXA_A_PARTIR) })');
+    const foto = await cdp('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: largura, height: altura, scale: 1 } });
+    fs.writeFileSync(path.join(SAIDA, `${loja}-${nome}.png`), Buffer.from(foto.result.data, 'base64'));
+    console.log('foto', loja, nome, medidas);
+  }
 }
 await encerrar(0);

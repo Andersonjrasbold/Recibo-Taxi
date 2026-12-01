@@ -12,6 +12,9 @@
 //                          baixas): o "Excluir minha conta" tem de aparecer e receber
 //                          o toque. &sem_rolar=1: sem rolar o menu; &email=longo
 //   #passo=N               para no passo N (fotos)
+//   #c=trajeto             PROTÓTIPO do trajeto pelo GPS: a flag ligada e um plugin de
+//                          segundo plano falso (so neste modo; nos outros, o app e a 1.8)
+//   #c=trajeto&foto=1      para no cartao "Trajeto gravado (protótipo)" (foto)
 //   #c=negado&passo=1      localizacao negada
 localStorage.clear();
 localStorage.setItem('motorista', JSON.stringify({ full_name: 'Teste Navegador', email: 'web@teste.invalid', plate: 'WEB1A23' }));
@@ -40,6 +43,10 @@ if (MENU) {
       email: 'jose.carlos.da.silva.taxista.centro@provedor-de-email-grande.com.br' }));
   }
 }
+// Modo trajeto (PROTÓTIPO): liga a flag antes do config.js. Nos outros modos
+// nao ha flag nem plugin de segundo plano, e o app tem de ser o da 1.8.
+const TRAJETO = H.get('c') === 'trajeto';
+if (TRAJETO) window.TRAJETO_PROTOTIPO = true;
 window.__regra = () => ({});
 window.__sessao = null;                 // corpo do GET /api/sessao; null = 503
 window.__refresh = null;                // {status, corpo} do POST /api/refresh; null = sem rede
@@ -79,7 +86,56 @@ window.Capacitor = {
     InAppReview: { requestReview: async () => { window.__avaliacoes++; } },
   },
 };
+if (TRAJETO) {
+  // Imita o @capgo/background-geolocation 8.6.5 como a ponte nativa do
+  // Capacitor o entrega: start() "de callback" (devolve o id na hora, e nao
+  // quando o servico sobe), log nativo com ids crescentes, e os outros metodos
+  // por promessa. __bg.atraso e quanto o codigo nativo demora a responder.
+  const bg = window.__bg = {
+    chamadas: [], log: [], proximoId: 1, ligado: false, opcoes: null, callback: null,
+    atraso: 150, erro: null, webview: true, notificacao: 'granted',
+  };
+  window.__plataforma = 'ios';
+  window.Capacitor.getPlatform = () => window.__plataforma;
+  // A permissao de localizacao com memoria, como no aparelho: "perguntar" ate
+  // o motorista aceitar, e concedida dali em diante. (Nos outros modos o
+  // conferir responde sempre "perguntar".)
+  let concedida = false;
+  const sim = { location: 'granted', coarseLocation: 'granted' };
+  window.Capacitor.Plugins.Geolocation.checkPermissions = async () => (concedida ? sim : { location: 'prompt', coarseLocation: 'prompt' });
+  window.Capacitor.Plugins.Geolocation.requestPermissions = async () => { concedida = true; return sim; };
+  window.Capacitor.Plugins.BackgroundGeolocation = {
+    stop: async () => { bg.chamadas.push('stop'); bg.ligado = false; bg.callback = null; },
+    clearLocationLog: async () => { bg.chamadas.push('clearLocationLog'); bg.log = []; },
+    start: (opcoes, callback) => {
+      bg.chamadas.push('start');
+      if (bg.erro) { const e = bg.erro; setTimeout(() => callback(null, e), 1); return 'cb'; }
+      bg.ligado = true; bg.opcoes = opcoes; bg.callback = callback;
+      return 'cb';
+    },
+    checkPermissions: async () => {
+      bg.chamadas.push('checkPermissions');
+      await new Promise((ok) => setTimeout(ok, bg.atraso));
+      return { location: 'granted', backgroundLocation: 'when_in_use', notification: bg.notificacao };
+    },
+    requestPermissions: async (o) => { bg.chamadas.push('requestPermissions:' + ((o && o.permissions) || ['tudo']).join('+')); return {}; },
+    getLocationLog: async ({ afterId = 0, limit = 1000 } = {}) => {
+      bg.chamadas.push('getLocationLog');
+      return { entries: bg.log.filter((e) => e.id > afterId).slice(0, limit) };
+    },
+  };
+  // O GPS entregou um ponto: vai para o log (codigo nativo) e, com o WebView
+  // acordado, para a tela.
+  bg.emitir = (lat, lng, t, acc = 5) => {
+    if (!bg.ligado) return;
+    const loc = { latitude: lat, longitude: lng, time: t, accuracy: acc };
+    if (bg.opcoes.locationLog) bg.log.push({ ...loc, id: bg.proximoId++ });
+    if (bg.webview && bg.callback) bg.callback(loc);
+  };
+}
+window.__buscas = [];                   // todo endereco que o app pediu a rede
 window.fetch = async (url, op) => {
+  window.__buscas.push(String(url));
   if (String(url).includes('/api/estimativa')) {
     window.__pedidos.push(JSON.parse(op.body));
     await new Promise((ok) => setTimeout(ok, 300));
@@ -3211,6 +3267,268 @@ window.addEventListener('load', async () => {
       }
     } catch (e) {
       r.push(`FALHA caixa: excecao: ${e && e.stack || e}`);
+    }
+    terminar(r);
+    return;
+  }
+
+  if (TRAJETO) {
+    // ── Trajeto pelo GPS (PROTÓTIPO) ────────────────────────────────────────
+    // Com a flag ligada e o plugin falso: a gravacao sobe ANTES de o mapa
+    // abrir, para ao encerrar, sobrevive a pagina morrer, some com a corrida, e
+    // nada vai a rede nem ao recibo. No fim, a flag desligada com o plugin
+    // presente: o app nao toca nele.
+    const r = [];
+    const ok = (nome, cond, extra = '') => r.push(`${cond ? 'OK   ' : 'FALHA'} trajeto: ${nome}${cond ? '' : ' :: ' + extra}`);
+    const corrida = () => JSON.parse(localStorage.getItem('corrida') || 'null');
+    const guardado = (k) => JSON.parse(localStorage.getItem(k) || 'null');
+    const bg = window.__bg;
+    const saidas = [];
+    // O app sairia da pagina para o Waze. A sonda so anota, com o que o plugin
+    // ja tinha recebido ate ali.
+    sairParaOMapa = (url) => { saidas.push({ url, chamadas: bg.chamadas.slice(), ligado: bg.ligado, em: performance.now() }); };
+    const LAT = -23.5617, LNG = -46.656, G = 111194.93;
+    // Corrida que comecou ha 20 minutos: os pontos precisam caber entre o
+    // inicio e o fim, e o fim e "agora".
+    const corridaAntiga = (extra = {}) => {
+      const inicio = new Date(Date.now() - 20 * 60000).toISOString();
+      localStorage.setItem('corrida', JSON.stringify({
+        motorista: 'web-motorista', destino: 'Aeroporto de Congonhas', origem: 'Avenida Paulista, 1578',
+        origemDoGps: false, posicao: null, cidade: 'São Paulo', inicio, fim: null, bandeira: 1,
+        estimativa: { km: 3.1, minutos: 12, minutos_sem_transito: 10, destino: 'Aeroporto de Congonhas' }, ...extra,
+      }));
+      return inicio;
+    };
+    // n pontos a cada 15 m e 1 s, com uma curva suave, a partir do minuto `min` da corrida.
+    const andar = (inicio, n, min, de = 0) => {
+      const t0 = new Date(inicio).getTime() + min * 60000;
+      for (let i = 0; i < n; i++) bg.emitir(LAT + ((de + i) * 15) / G, LNG + (Math.sin((de + i) / 20) * 60) / G, t0 + i * 1000);
+    };
+    const valorDe = (rotulo) => {
+      const dt = [...q('trajeto-numeros').querySelectorAll('dt')].find((x) => x.textContent === rotulo);
+      return dt ? dt.nextElementSibling.textContent : null;
+    };
+    try {
+      vitrineCheiaNestaAbertura = true;   // os planos em tela cheia nao entram no meio
+      await espera(300);
+      // O banco e o mesmo das outras partes: sem os recibos e lancamentos delas.
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      if (H.get('foto')) {
+        const inicio = corridaAntiga();
+        await abrirCorrida(); await espera(100);
+        clicar('btn-waze'); await espera(500);
+        andar(inicio, 250, 1);
+        clicar('btn-encerrar'); await espera(900);
+        q('trajeto-cartao').scrollIntoView();
+        return;
+      }
+
+      // ── Corrida nova, pelo Waze ──
+      ok('com a flag e o plugin, o prototipo esta ligado', trajetoLigado());
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      ok('antes de comecar, nem estado nem cartao', q('trajeto-estado').hidden && q('trajeto-cartao').hidden);
+      ok('abrir a tela da corrida nao liga o GPS em segundo plano', !bg.chamadas.includes('start'), bg.chamadas.join(','));
+      digitar('corrida-destino', 'Aeroporto de Congonhas');
+      const toque = new MouseEvent('click', { cancelable: true, bubbles: true });
+      q('btn-waze').dispatchEvent(toque);
+      clicar('btn-waze');                 // toque duplo
+      ok('a corrida ja esta guardada antes de o GPS responder', !!corrida() && !corrida().fim);
+      ok('o toque no Waze nao sai na hora: o app segura o link', toque.defaultPrevented && saidas.length === 0);
+      await espera(70);
+      ok('enquanto o plugin nao responde, o mapa nao abre', saidas.length === 0 && bg.chamadas.includes('start'), bg.chamadas.join(','));
+      await espera(500);
+      ok('depois da resposta, abre o Waze, uma vez so (mesmo com toque duplo)', saidas.length === 1
+         && saidas[0].url === 'https://waze.com/ul?q=Aeroporto%20de%20Congonhas&navigate=yes', JSON.stringify(saidas.map((s) => s.url)));
+      ok('ARMADILHA do Android 14: o start() e a barreira vem ANTES de sair do app', saidas[0].ligado
+         && saidas[0].chamadas.join(',') === 'stop,clearLocationLog,start,checkPermissions', saidas[0].chamadas.join(','));
+      ok('ARMADILHA do iPhone: o plugin nao pede permissao (nada de "Sempre")', bg.opcoes.requestPermissions === false
+         && !bg.chamadas.some((c) => c.startsWith('requestPermissions')), bg.chamadas.join(','));
+      ok('grava em segundo plano, no log nativo, com aviso em portugues', bg.opcoes.locationLog === true
+         && bg.opcoes.backgroundTitle === 'Recibo Táxi' && bg.opcoes.backgroundMessage.startsWith('Gravando o trajeto da corrida'), JSON.stringify(bg.opcoes));
+      ok('nada de endereco de servidor no plugin', !('url' in bg.opcoes));
+      ok('a tela diz que esta gravando', !q('trajeto-estado').hidden && q('trajeto-estado').textContent.startsWith('Gravando o trajeto'), q('trajeto-estado').textContent);
+      clicar('btn-maps'); await espera(60);
+      ok('reabrir o mapa no meio da corrida sai direto, sem religar o GPS', saidas.length === 2 && saidas[1].url.startsWith('https://www.google.com/maps/dir/')
+         && bg.chamadas.filter((c) => c === 'start').length === 1, bg.chamadas.join(','));
+
+      // "Não lançar": a corrida some, e o traco com ela.
+      clicar('btn-encerrar'); await espera(500);
+      ok('encerrar para o GPS', !bg.ligado && bg.chamadas.filter((c) => c === 'stop').length >= 2, bg.chamadas.join(','));
+      ok('o cartao do prototipo aparece no fim da corrida', !q('trajeto-cartao').hidden && q('trajeto-titulo').textContent === 'Trajeto gravado (protótipo)');
+      ok('sem ponto nenhum, o cartao diz que nao gravou, e nao desenha', q('trajeto-aviso').textContent.startsWith('O caminho não foi gravado') && q('trajeto-quadro').hidden, q('trajeto-aviso').textContent);
+      ok('o estado "gravando" some depois de encerrar', q('trajeto-estado').hidden);
+      clicar('btn-sem-recibo'); await espera(300);
+      ok('"Não lançar" apaga o traco: nem guardado, nem resultado, nem log', !guardado('trajeto') && !guardado('trajeto_final') && bg.log.length === 0 && bg.chamadas.at(-1) === 'clearLocationLog', bg.chamadas.join(','));
+
+      // ── Corrida com pontos: o cartao ──
+      const buscasAntes = __buscas.length;
+      let inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      bg.chamadas.length = 0;
+      clicar('btn-waze'); await espera(500);
+      ok('corrida ja em andamento e sem gravacao: o toque no Waze liga o GPS e depois sai', saidas.length === 3 && saidas[2].ligado && saidas[2].chamadas.includes('start'), saidas[2] && saidas[2].chamadas.join(','));
+      andar(inicio, 100, 1);
+      bg.webview = false;                 // o Waze na frente: o WebView pausa, o log nativo segue
+      andar(inicio, 150, 3, 100);
+      bg.webview = true;
+      ok('os pontos chegam ao log nativo mesmo com a tela pausada', bg.log.length === 250 && guardado('trajeto').pontos.length <= 100, `${bg.log.length} / ${guardado('trajeto').pontos.length}`);
+      clicar('btn-encerrar'); await espera(700);
+      ok('o cartao desenha o caminho', !q('trajeto-quadro').hidden && /^M[\d.]+ [\d.]+( L[\d.]+ [\d.]+){3,}$/.test(q('trajeto-linha').getAttribute('d')), q('trajeto-linha').getAttribute('d'));
+      const kmGps = parseFloat((valorDe('Km pelo GPS') || '').replace(',', '.'));
+      ok('km pelo GPS, marcado como aproximado', kmGps > 3.7 && kmGps < 4.1 && valorDe('Km pelo GPS').endsWith('(aproximado)'), valorDe('Km pelo GPS'));
+      ok('ao lado, a rota estimada, com o credito "Google Maps" sem traducao', (valorDe('Rota estimada') || '').startsWith('3,1 km (GPS +')
+         && (() => { const s = q('trajeto-numeros').querySelector('span[translate="no"]'); return !!s && s.textContent === 'Google Maps'; })(), valorDe('Rota estimada'));
+      ok('pontos: o log tinha os 250, a tela so os 100 de antes da pausa', (valorDe('Recebidos') || '') === '250 no log do aparelho · 100 pela tela', valorDe('Recebidos'));
+      ok('duracao, precisao e nenhum buraco', valorDe('Duração') === '20 min' && valorDe('Precisão média') === '5 m · localização precisa' && valorDe('Buracos') === 'nenhum',
+         [valorDe('Duração'), valorDe('Precisão média'), valorDe('Buracos')].join(' | '));
+      ok('sem aviso quando gravou bem', q('trajeto-aviso').hidden, q('trajeto-aviso').textContent);
+      const final1 = guardado('trajeto_final');
+      const dCortado = q('trajeto-linha').getAttribute('d');
+      ok('o desenho mostrado e o sem as pontas (o que sairia no recibo)', final1.exibido !== final1.traco && final1.exibido.length > 0
+         && [final1.cortes.inicioM, final1.cortes.fimM].every((c) => c >= 200 && c <= 400), JSON.stringify(final1.cortes));
+      clicar('btn-trajeto-inteiro'); await espera(50);
+      ok('"Ver o traço inteiro" troca o desenho e o botao', q('trajeto-linha').getAttribute('d') !== dCortado
+         && q('btn-trajeto-inteiro').textContent === 'Ver como sairia no recibo' && q('btn-trajeto-inteiro').getAttribute('aria-pressed') === 'true');
+      clicar('btn-trajeto-inteiro'); await espera(50);
+      ok('e volta', q('trajeto-linha').getAttribute('d') === dCortado && q('btn-trajeto-inteiro').getAttribute('aria-pressed') === 'false');
+      const caixaDoCartao = q('trajeto-cartao').getBoundingClientRect();
+      ok('o cartao cabe na largura da tela', caixaDoCartao.left >= 0 && caixaDoCartao.right <= innerWidth && q('trajeto-desenho').getBoundingClientRect().width > 250,
+         JSON.stringify([caixaDoCartao.left, caixaDoCartao.right, innerWidth, q('trajeto-desenho').getBoundingClientRect().width, q('trajeto-desenho').getBoundingClientRect().height]));
+      ok('o cartao fica abaixo dos botoes da corrida', caixaDoCartao.top > q('btn-retomar').getBoundingClientRect().bottom - 1);
+      const diag = textoDoDiagnosticoDoTrajeto();
+      ok('o diagnostico para enviar tem os numeros e nenhuma coordenada', diag.includes('Km pelo GPS') && diag.includes('ios') && !/-23[.,]5|-46[.,]6/.test(diag), diag);
+      ok('o historico guarda so numeros', !/-23\.5|-46\.6/.test(localStorage.getItem('trajeto_historico')) && guardado('trajeto_historico').length === 2);
+      ok('a corrida guardada nao leva o traco', !/trajeto|exibido|traco/.test(localStorage.getItem('corrida')));
+
+      // ── "Voltar para a corrida": continua de onde parou ──
+      bg.chamadas.length = 0;
+      clicar('btn-retomar'); await espera(500);
+      ok('voltar para a corrida religa o GPS sem limpar o log', bg.ligado && bg.chamadas.includes('start') && !bg.chamadas.includes('clearLocationLog') && bg.log.length === 250, bg.chamadas.join(','));
+      ok('e a tela volta a dizer que grava; o cartao some', !q('trajeto-estado').hidden && q('trajeto-cartao').hidden);
+
+      // ── O sistema fechou o app com a corrida andando ──
+      bg.ligado = false; bg.callback = null;          // a gravacao morre com o app
+      gravador.unico = null; memoriaDoTrajeto.m = null;   // pagina nova: nada na memoria
+      bg.chamadas.length = 0;
+      await aoVoltarComTrajeto(); await espera(300);
+      ok('ao reabrir, retoma a gravacao sozinho, sem perguntar nada e sem limpar o log', bg.ligado && bg.chamadas.includes('start')
+         && !bg.chamadas.includes('clearLocationLog') && !bg.chamadas.some((c) => c.startsWith('requestPermissions')), bg.chamadas.join(','));
+      ok('reabrir nao abre o mapa', saidas.length === 3);
+      // Mais 80 pontos, 8 min depois do ultimo: o intervalo vira buraco.
+      const t1 = new Date(inicio).getTime() + 14 * 60000;
+      for (let i = 0; i < 80; i++) bg.emitir(LAT + ((400 + i) * 15) / G, LNG, t1 + i * 1000);
+      await abrirCorrida(); await espera(100);
+      clicar('btn-encerrar'); await espera(700);
+      const final2 = guardado('trajeto_final');
+      ok('o trecho sem gravar aparece como buraco, e o aviso diz "parcial"', final2.resumo.buracos === 1 && valorDe('Buracos').startsWith('1 · maior de')
+         && q('trajeto-aviso').textContent === 'Trajeto parcial: 1 trecho sem gravação.', `${valorDe('Buracos')} | ${q('trajeto-aviso').textContent}`);
+      ok('as retomadas ficam contadas', final2.resumo.retomadas === 2 && valorDe('Retomadas') === '2', String(final2.resumo.retomadas));
+      ok('os cortes das pontas sao os mesmos do primeiro encerramento', JSON.stringify(final2.cortes) === JSON.stringify(final1.cortes));
+      ok('o km cresceu com o trecho novo', final2.resumo.km > final1.resumo.km + 1, `${final1.resumo.km} -> ${final2.resumo.km}`);
+
+      // ── Gerar o recibo: o traco nao entra, e some com a corrida ──
+      clicar('btn-gerar-recibo'); await espera(400);
+      q('valor').value = '61,40'; q('form-recibo').requestSubmit(); await espera(1200);
+      const recibos = await listarRecibos();
+      const textoDoRecibo = JSON.stringify(recibos[0] || {});
+      ok('o recibo gerado nao leva o trajeto', recibos.length === 1 && !/trajeto|traco|polyline/.test(textoDoRecibo)
+         && !textoDoRecibo.includes(final2.exibido) && !textoDoRecibo.includes(final2.traco), `${recibos.length} ${textoDoRecibo.slice(0, 300)}`);
+      ok('emitido o recibo, a corrida some e o traco some junto', !corrida() && !guardado('trajeto') && !guardado('trajeto_final') && bg.log.length === 0);
+      ok('nada do trajeto foi a rede', __buscas.slice(buscasAntes).every((u) => !/trajeto|locat/i.test(u)), __buscas.slice(buscasAntes).join(' '));
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // ── "Começar sem abrir o mapa" ──
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      clicar('btn-comecar'); await espera(400);
+      ok('"Começar sem abrir o mapa" tambem grava, e nao abre mapa nenhum', bg.ligado && bg.chamadas.join(',') === 'stop,clearLocationLog,start,checkPermissions' && saidas.length === 3, bg.chamadas.join(','));
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+
+      // ── Sem permissao: o mapa abre do mesmo jeito ──
+      const geo = window.Capacitor.Plugins.Geolocation;
+      const checar = geo.checkPermissions;
+      geo.checkPermissions = async () => ({ location: 'denied', coarseLocation: 'denied' });
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      clicar('btn-waze'); await espera(300);
+      ok('sem permissao de localizacao: o Waze abre do mesmo jeito, e o plugin nem e chamado', saidas.length === 4 && !bg.chamadas.includes('start'), bg.chamadas.join(','));
+      ok('e a tela explica', q('trajeto-estado').textContent === 'Trajeto sem gravar: sem permissão de localização.', q('trajeto-estado').textContent);
+      clicar('btn-encerrar'); await espera(500);
+      ok('no fim, o cartao diz o motivo', q('trajeto-aviso').textContent === 'O caminho não foi gravado: sem permissão de localização.', q('trajeto-aviso').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+      // So a aproximada: serve para a origem, nao para o caminho.
+      geo.checkPermissions = async () => ({ location: 'denied', coarseLocation: 'granted' });
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-waze'); await espera(300);
+      ok('localizacao aproximada: nao grava, explica, e o mapa abre', saidas.length === 5 && !bg.chamadas.includes('start')
+         && q('trajeto-estado').textContent.includes('aproximada'), q('trajeto-estado').textContent);
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+      geo.checkPermissions = checar;
+
+      // ── O plugin recusa ao ligar ──
+      bg.erro = { code: 'NOT_AUTHORIZED', message: 'Location services disabled.' };
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-waze'); await espera(500);
+      ok('GPS desligado no aparelho (NOT_AUTHORIZED): o mapa abre e a tela explica', saidas.length === 6 && !bg.ligado
+         && q('trajeto-estado').textContent.includes('o aparelho negou a localização'), q('trajeto-estado').textContent);
+      bg.erro = null;
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+
+      // ── Android: o aviso (notificacao) e pedido uma vez, e o mapa espera o servico ──
+      window.__plataforma = 'android';
+      bg.notificacao = 'prompt';
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      const antesDoToque = performance.now();
+      clicar('btn-waze'); await espera(1100);
+      ok('Android: pede a permissao de notificacao (so ela) antes de ligar', bg.chamadas.join(',') === 'checkPermissions,requestPermissions:notification,stop,clearLocationLog,start,checkPermissions', bg.chamadas.join(','));
+      ok('Android: o mapa abre depois de mais um instante para o servico subir', saidas.length === 7 && saidas[6].em - antesDoToque >= 150 + 150 + 300 - 20, String(saidas[6] && saidas[6].em - antesDoToque));
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      clicar('btn-waze'); await espera(800);
+      ok('Android: na corrida seguinte nao pergunta de novo', saidas.length === 8 && !bg.chamadas.some((c) => c.startsWith('requestPermissions')), bg.chamadas.join(','));
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+      window.__plataforma = 'ios';
+
+      // ── Aparelho dividido: a corrida de outro motorista some, e o traco dela tambem ──
+      inicio = corridaAntiga({ motorista: 'outro-motorista' });
+      localStorage.setItem('trajeto', JSON.stringify({ corrida: inicio, pontos: [[LAT, LNG, Date.now(), 5]], erros: [], retomadas: 0 }));
+      ok('a corrida de outro dono nao aparece', corridaAtual() === null && !localStorage.getItem('corrida'));
+      await espera(300);
+      ok('e o traco dela e apagado', !guardado('trajeto'));
+
+      // ── Sobra de traco sem corrida (app fechado no meio do descarte) ──
+      localStorage.setItem('trajeto_final', JSON.stringify({ corrida: 'x', resumo: {} }));
+      await aoVoltarComTrajeto(); await espera(200);
+      ok('ao abrir sem corrida, traco guardado e apagado', !guardado('trajeto_final'));
+
+      // ── Flag desligada, com o plugin presente: o app e a 1.8 ──
+      window.TRAJETO_PROTOTIPO = false;
+      bg.chamadas.length = 0;
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-waze'); await espera(400);
+      ok('flag desligada: o link do Waze segue sozinho (o app nao segura nem abre por conta propria)', saidas.length === 8 && !!corrida() && !corrida().fim);
+      ok('flag desligada: o plugin de segundo plano nao recebe pedido nenhum', bg.chamadas.length === 0, bg.chamadas.join(','));
+      ok('flag desligada: sem estado de gravacao', q('trajeto-estado').hidden);
+      clicar('btn-encerrar'); await espera(400);
+      ok('flag desligada: sem cartao no fim da corrida', q('trajeto-cartao').hidden && !q('corrida-fim').hidden);
+      clicar('btn-retomar'); await espera(300);
+      clicar('btn-encerrar'); await espera(300);
+      clicar('btn-sem-recibo'); await espera(300);
+      ok('flag desligada: encerrar, voltar e nao lancar sem tocar no plugin nem guardar nada', bg.chamadas.length === 0 && !guardado('trajeto') && !guardado('trajeto_final') && !corrida(), bg.chamadas.join(','));
+      await aoVoltarComTrajeto();
+      ok('flag desligada: voltar para o app nao toca no plugin', bg.chamadas.length === 0);
+    } catch (e) {
+      r.push(`FALHA trajeto: excecao: ${e && e.stack || e}`);
     }
     terminar(r);
     return;

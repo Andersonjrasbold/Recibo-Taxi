@@ -44,9 +44,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>O Recibo Táxi não acompanha sua localização em segundo plano. Ela só é usada com o app aberto, para preencher a origem da corrida e estimar o valor.</string>
+	<string>O Recibo Táxi só usa sua localização durante o uso: para preencher a origem, estimar o valor e gravar o caminho de uma corrida que você começou, até você encerrar.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>O Recibo Táxi usa sua localização enquanto o app está aberto para preencher a origem da corrida e estimar o valor até o destino.</string>
+	<string>O Recibo Táxi usa sua localização para preencher a origem da corrida, estimar o valor e, numa corrida que você começou, gravar o caminho até você encerrar.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

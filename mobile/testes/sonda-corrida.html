@@ -50,7 +50,7 @@ window.__ordem = [];                    // 'recibo' e 'perfil', na ordem em que 
 window.__sessaoAtraso = 0;              // ms ate o GET /api/sessao responder
 window.__pedidos = [];
 window.__regraCaixa = () => ({});       // como responder a cada POST /api/lancamentos (caixa, 1.8)
-// A copia do caixa no servidor so comeca em 13/12/2026 (window.CAIXA_A_PARTIR,
+// A copia do caixa no servidor so comeca em 15/12/2026 (window.CAIXA_A_PARTIR,
 // no config.js): antes da data, o app nem manda o POST. A sonda roda antes do
 // config.js e poe a data no passado, para conferir o envio em qualquer dia; as
 // partes que conferem a data a poem no futuro e depois a devolvem.
@@ -1648,7 +1648,7 @@ window.addEventListener('load', async () => {
       }
       await enviarCaixa();
       tentativasAdiadas = 0;
-      // Antes da data da copia (13/12/2026, 0h de Brasilia: window.CAIXA_A_PARTIR,
+      // Antes da data da copia (15/12/2026, 0h de Brasilia: window.CAIXA_A_PARTIR,
       // no config.js), nenhum POST sai. O servidor recusa tudo ate la com o 503
       // "indisponivel", sem gravar, mas uma tentativa sem resposta certa (aqui, a
       // rede que cai) deixava o lote em "pode estar no servidor", e o apagado
@@ -1670,7 +1670,7 @@ window.addEventListener('load', async () => {
         const naFila = (await listarLancamentos()).filter((x) => x.pendente).length;
         const marcas = [];
         for (const l of [antesDaData, apagadoAntes]) marcas.push(((await buscarLancamento(l.id)) || {}).no_servidor);
-        ok('caixa: antes da data da copia (13/12), nenhum POST sai, nem com a rede caindo nem pelo sincronizar: tudo fica na fila, sem copia no servidor, e nada e reagendado',
+        ok('caixa: antes da data da copia (15/12), nenhum POST sai, nem com a rede caindo nem pelo sincronizar: tudo fica na fila, sem copia no servidor, e nada e reagendado',
            __lotes.length === 0 && marcas.join() === 'nao,nao' && !caixaReagendado && !passadaAntes.adiada && passadaAntes.restantes === naFila && naFila >= 2,
            `${__lotes.length} lote(s), ${marcas.join()}, ${JSON.stringify(passadaAntes)}`);
         await apagarLancamento(apagadoAntes.id);
@@ -2874,9 +2874,10 @@ window.addEventListener('load', async () => {
       clicar('btn-lancar-corrida'); clicar('btn-lancar-corrida'); await espera(600);
       const daCorrida = (await listarLancamentos()).filter((x) => x.origem === 'corrida');
       const lancada = daCorrida[0] || {};
-      ok('"Só lançar no caixa" cria uma receita so, da corrida, com a data e a hora da saida, o km e a rota',
+      // Sem km: o da estimativa e dado do Google Maps e nao fica guardado.
+      ok('"Só lançar no caixa" cria uma receita so, da corrida, com a data e a hora da saida e a rota, sem o km da estimativa',
          daCorrida.length === 1 && lancada.centavos === 5800 && lancada.tipo === 'receita' && lancada.categoria === 'corrida' && lancada.forma === 'Dinheiro'
-         && lancada.data === saida.data && lancada.hora === saida.hora && lancada.km === '14.2'
+         && lancada.data === saida.data && lancada.hora === saida.hora && lancada.km == null
          && lancada.rota === 'Avenida Paulista, 1578 → Aeroporto de Congonhas', JSON.stringify(daCorrida));
       ok('e apaga a corrida e volta ao inicio com "Corrida lançada: R$ 58,00"', !corridaAtual() && !q('tela-inicio').hidden
          && visivel('caixa-inicio-confirmacao') && textoDe('caixa-inicio-confirmacao') === 'Corrida lançada: R$ 58,00');
@@ -3046,7 +3047,7 @@ window.addEventListener('load', async () => {
       ok('o lancamento da tela sobe ~2 s depois, sem a rota nem o dono', !!subiu && !('rota' in subiu) && !('dono' in subiu)
          && ((await listarLancamentos()).find((x) => x.obs === 'envio pela tela') || {}).pendente === false, JSON.stringify(subiu));
       // Apagado pela tela antes de chegar ao servidor: com o portao do servidor
-      // fechado (503 "indisponivel" ate 13/12; o app so tenta antes da data com
+      // fechado (503 "indisponivel" ate 15/12; o app so tenta antes da data com
       // o relogio do aparelho adiantado), nada foi gravado, e o tumulo fica so
       // no aparelho. Quando o portao abre, nada dele sobe.
       window.__regraCaixa = () => ({ status: 503, corpo: { erro: 'indisponivel' } });
@@ -3072,7 +3073,7 @@ window.addEventListener('load', async () => {
       __lotes.length = 0;
       await enviarCaixa();
       ok('e com o portao aberto, nada dele sobe', !__lotes.some((c) => c.lancamentos.some((x) => x.id === antesDoPortao.id)), JSON.stringify(__lotes));
-      // Antes da data da copia (13/12/2026, window.CAIXA_A_PARTIR), pela tela e
+      // Antes da data da copia (15/12/2026, window.CAIXA_A_PARTIR), pela tela e
       // com o envio armado para cair (rede caida): o lancamento guardado nem
       // tenta subir (a passada de ~2 s depois nao manda nada), e, apagado antes
       // da data, nada dele sobe depois dela.
@@ -3086,7 +3087,7 @@ window.addEventListener('load', async () => {
         q('l-valor').value = '14,00'; q('l-obs').value = 'apagado antes da data';
         q('form-lancamento').requestSubmit(); await espera(2900);
         const antesDaData = (await listarLancamentos()).find((x) => x.obs === 'apagado antes da data') || {};
-        ok('antes da data da copia (13/12), o lancamento da tela nem tenta subir: fica na fila, sem copia no servidor e sem nova tentativa marcada',
+        ok('antes da data da copia (15/12), o lancamento da tela nem tenta subir: fica na fila, sem copia no servidor e sem nova tentativa marcada',
            !!antesDaData.id && __lotes.length === 0 && antesDaData.pendente === true && antesDaData.no_servidor === 'nao' && !caixaReagendado
            && !!itemDa(antesDaData.id), `${__lotes.length} lote(s) ${JSON.stringify(antesDaData)}`);
         if (itemDa(antesDaData.id)) itemDa(antesDaData.id).click();
@@ -3308,6 +3309,8 @@ window.addEventListener('load', async () => {
     ok('o pedido leva GPS, destino e cidade', JSON.stringify(__pedidos[0]) === JSON.stringify({ lat: -23.5617, lng: -46.656, destino: 'Aeroporto de Congonhas', cidade: 'São Paulo' }), JSON.stringify(__pedidos[0]));
     ok('faixa na bandeira 1', q('estimativa-faixa').textContent === 'R$ 55 a R$ 68', q('estimativa-faixa').textContent);
     ok('rota descrita em km', q('estimativa-rota').textContent.startsWith('14,2 km'), q('estimativa-rota').textContent);
+    ok('a rota estimada leva o credito "Google Maps", sem traducao',
+       (() => { const c = q('resultado-estimativa').querySelector('.credito-google'); return !!c && c.textContent === 'Google Maps' && c.getAttribute('translate') === 'no' && c.offsetParent !== null; })());
     clicar('bandeira-2');
     ok('faixa na bandeira 2', q('estimativa-faixa').textContent === 'R$ 70 a R$ 85', q('estimativa-faixa').textContent);
     ok('trocar a bandeira nao consulta de novo', __pedidos.length === 1);
@@ -3364,12 +3367,18 @@ window.addEventListener('load', async () => {
     ok('o valor fica vazio', q('valor').value === '');
     ok('o exemplo do valor vira 0,00 no recibo da corrida', q('valor').placeholder === '0,00', q('valor').placeholder);
     ok('a estimativa aparece embaixo', !q('dica-estimativa').hidden && q('dica-estimativa').textContent.includes('R$ 55 a R$ 68'), q('dica-estimativa').textContent);
+    // A distancia da rota e dado do Google Maps: nao entra no recibo, so vira dica.
+    ok('o km fica em branco: a distancia da rota do Google nao vai para o recibo', q('km').value === '', q('km').value);
+    ok('a distancia da rota aparece so como dica, com o credito "Google Maps" sem traducao',
+       !q('dica-km').hidden && q('dica-km').textContent === 'Pela rota do Google Maps: 14,2 km. Digite o km rodado.'
+       && !!q('dica-km').querySelector('span[translate="no"]') && q('dica-km').querySelector('span[translate="no"]').textContent === 'Google Maps',
+       q('dica-km').outerHTML);
 
     irParaInicio();
     ok('o inicio avisa a corrida encerrada', q('corrida-aberta-rotulo').textContent.startsWith('Corrida encerrada'), q('corrida-aberta-rotulo').textContent);
     clicar('btn-ir-emitir'); await espera(200);
     ok('o exemplo 45,00 volta no recibo avulso', q('valor').placeholder === '45,00', q('valor').placeholder);
-    ok('recibo avulso nao herda a corrida', q('origem').value === '' && q('destino').value === '' && q('dica-estimativa').hidden && q('titulo-emitir').textContent === 'Novo recibo');
+    ok('recibo avulso nao herda a corrida', q('origem').value === '' && q('destino').value === '' && q('dica-estimativa').hidden && q('dica-km').hidden && q('dica-km').textContent === '' && q('titulo-emitir').textContent === 'Novo recibo');
 
     irParaInicio(); clicar('btn-continuar-corrida'); await espera(100);
     clicar('btn-gerar-recibo'); await espera(200);

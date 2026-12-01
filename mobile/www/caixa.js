@@ -321,7 +321,7 @@
   // motorista apagou e pior do que mandar um tumulo a toa.
   const podeEstarNoServidor = (l) => !!l && l.no_servidor !== 'nao';
 
-  // A copia so comeca na data que a Politica anuncia (13/12/2026, 0h de
+  // A copia so comeca na data que a Politica anuncia (15/12/2026, 0h de
   // Brasilia: a CAIXA_A_PARTIR do servidor, repetida no config.js). Antes dela
   // o app nem manda o POST (ver o passarCaixa): sem envio nao ha resposta em
   // duvida, tudo continua 'nao', e o apagado antes da data fica so no aparelho.
@@ -390,14 +390,15 @@
   }
 
   // "Só lançar no caixa", no fim da corrida: a receita leva a data e a hora da
-  // SAIDA (como o recibo da corrida), o km da estimativa e a rota (so local).
+  // SAIDA (como o recibo da corrida) e a rota (so local). Sem km: o da
+  // estimativa e dado do Google Maps, que nao pode ficar guardado, e nao e o
+  // km rodado. O motorista pode digitar o km ao editar o lancamento.
   function camposDaCorrida(c, { centavos, forma = '' } = {}) {
     const saida = c && c.inicio ? new Date(c.inicio) : null;
     if (!saida || isNaN(saida)) return null;
-    const km = c.estimativa && typeof c.estimativa.km === 'number' ? kmDe(c.estimativa.km) || null : null;
     return {
       tipo: 'receita', categoria: 'corrida', centavos, origem: 'corrida', forma,
-      data: diaLocal(saida), hora: horaLocal(saida), km, rota: rotaDe(c.origem, c.destino),
+      data: diaLocal(saida), hora: horaLocal(saida), km: null, rota: rotaDe(c.origem, c.destino),
     };
   }
 

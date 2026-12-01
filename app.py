@@ -459,8 +459,9 @@ CONTATO_DE_VENDAS_A_PARTIR = "06/12/2026"
 # ela promete (seção 11). Era 13/12 (publicação em 28/11), mas o e-mail de aviso
 # só chegou a 200 dos 238 motoristas em 28/11: os outros 38 recebem em 30/11, e
 # a Política promete o aviso por e-mail com 15 dias. Começar depois do que os
-# 200 leram não tira nada de ninguém. O app 1.8 (build 28) ainda conta com 13/12:
-# de 13 a 15/12 o POST dele recebe 503 "indisponivel" e ele guarda e reenvia.
+# 200 leram não tira nada de ninguém. O build 28 do app contava com 13/12 (de 13
+# a 15/12 o POST dele receberia 503 "indisponivel" e ele guardaria e reenviaria);
+# o build 29, o que vai às lojas, já traz 15/12 no config.js.
 CAIXA_A_PARTIR = "15/12/2026"
 # A mesma data para o código: antes dela o POST /api/lancamentos não grava nada.
 # O envio do app é automático (na primeira abertura do 1.8 os recibos do

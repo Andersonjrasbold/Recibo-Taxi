@@ -377,6 +377,8 @@ button:disabled { opacity:.5; }
 }
 .resultado-estimativa strong { font-size:1.7rem; line-height:1.2; color:var(--ambar); }
 .resultado-estimativa small { color:var(--muted); font-size:.84rem; }
+/* Credito do Google ao lado da rota estimada: texto de 12 a 16 px. */
+.resultado-estimativa small.credito-google { display:block; margin-top:.15rem; font-size:.8rem; font-weight:700; }
 .estimativa-nota { margin:.7rem 0 0; }
 .estimativa-nota .texto { padding:.2rem .3rem; }
 

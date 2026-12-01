@@ -3586,7 +3586,44 @@ check("site: chegada e km ficam no recibo",
       _rk.get("trip_time") == "08:10" and _rk.get("trip_end_time") == "08:45" and _rk.get("distance_km") == "12.4"
       and _rk.get("km_display") == "12,4 km", str((_rk.get("trip_time"), _rk.get("trip_end_time"), _rk.get("distance_km"))))
 _pg_km = _ck.get(f"/recibo/{_rid_km}").get_data(as_text=True)
-check("pagina do recibo mostra horario e distancia", "08:10 às 08:45" in _pg_km and "12,4 km" in _pg_km)
+# Recibo novo (01/12/2026): saida e chegada em linha do tempo, cada uma com a
+# sua hora, no lugar do campo "Horário: 08:10 às 08:45"; a duracao sai das duas.
+check("pagina do recibo mostra a saida e a chegada com a hora de cada uma",
+      _re.search(r'rt-time">08:10</span>\s*<span class="rt-label">Saída', _pg_km) is not None
+      and _re.search(r'rt-time">08:45</span>\s*<span class="rt-label">Chegada', _pg_km) is not None)
+check("pagina do recibo mostra a distancia e a duracao", "12,4 km" in _pg_km and "35 min" in _pg_km)
+check("pagina do recibo diz em texto que e um recibo de corrida", "Recibo de corrida</span>" in _pg_km)
+check("pagina do recibo avisa que nao e documento fiscal", "Este recibo não é documento fiscal." in _pg_km)
+check("pagina do recibo mostra a data da corrida e a de emissao no formato daqui",
+      'receipt-trip-date">20/10/2026<' in _pg_km
+      and _re.search(r"Documento gerado em \d{2}/\d{2}/\d{4} via Recibo Táxi", _pg_km) is not None)
+# Sem horas e sem km: a linha do tempo continua (saida e chegada), sem hora e
+# sem a faixa de distancia e duracao.
+r = _ck.post("/recibo", data={"passageiro": "", "data": "2026-10-20", "origem": "Rodoviária", "destino": "Centro", "valor": "20,00"})
+_pg_seco = _ck.get(r.headers.get("Location", "").split("?")[0]).get_data(as_text=True)
+check("recibo sem horas nem km: linha do tempo sem hora e sem a faixa de distancia",
+      "Rodoviária" in _pg_seco and '<span class="rt-label">Saída</span>' in _pg_seco
+      and 'class="rt-time"' not in _pg_seco and 'class="receipt-stats"' not in _pg_seco)
+check("nunca duas linhas divisorias seguidas no recibo (sem WhatsApp, a chamada some com a linha dela)",
+      _re.search(r'receipt-doc-divider"></div>\s*<div class="receipt-doc-divider"', _pg_seco) is None)
+check("recibo sem passageiro nem observacao: a secao inteira some",
+      ">Passageiro<" not in _pg_seco and ">Observações<" not in _pg_seco)
+# So com observacao: a secao leva o titulo da observacao, nao o do passageiro.
+r = _ck.post("/recibo", data={"passageiro": "", "data": "2026-10-20", "origem": "A", "destino": "B", "valor": "20,00",
+                              "observacoes": "Bagagem no porta-malas"})
+_pg_obs = _ck.get(r.headers.get("Location", "").split("?")[0]).get_data(as_text=True)
+check("recibo so com observacao: titulo Observações, sem Passageiro",
+      "Bagagem no porta-malas" in _pg_obs and ">Observações<" in _pg_obs and ">Passageiro<" not in _pg_obs)
+for _saida, _chegada, _esp in [("08:10", "08:45", "35 min"), ("23:50", "00:10", "20 min"), ("08:00", "09:00", "1 h"),
+                               ("08:00", "09:05", "1 h 05 min"), ("08:00", "08:00", ""), ("08:00", "", ""), ("", "09:00", ""),
+                               ("8h", "09:00", ""), (None, None, "")]:
+    _dur = A.duracao_da_corrida({"trip_time": _saida, "trip_end_time": _chegada})
+    check(f"duracao da corrida {_saida!r} -> {_chegada!r} = {_esp!r}", _dur == _esp, _dur)
+# created_at e UTC: 01:30 de 02/12 em UTC ainda e 01/12 em Brasilia.
+for _criado, _esp in [("2026-12-02T01:30:00Z", "01/12/2026"), ("2026-12-01T15:00:00Z", "01/12/2026"),
+                      ("2026-12-01", "01/12/2026"), ("", ""), ("lixo qualquer", ""), ("lixo", "")]:
+    _ger = A.data_de_emissao({"created_at": _criado})
+    check(f"data de emissao de {_criado!r} = {_esp!r}", _ger == _esp, _ger)
 _msg_km = A.compose_receipt_message(dict(_rk), "https://x")
 check("mensagem do WhatsApp leva horario e distancia", "🕐 Horário: 08:10 às 08:45" in _msg_km and "📏 Distância: 12,4 km" in _msg_km)
 for _km_bom, _esp in [("12.4", "12.4"), ("12", "12.0"), ("12,45", "12.5"), ("", None), ("  ", None), ("12 km", "12.0")]:

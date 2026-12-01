@@ -100,7 +100,7 @@ mas com atrito — não serve para entregar a taxista.
 | Descrição completa | 4000 | ver abaixo |
 | Ícone | 512×512 PNG | de `assets/marca/` |
 | Gráfico de destaque | 1024×500, sem transparência | `assets/loja/play-grafico-destaque-1024x500.png` |
-| Capturas | mín. 2, proporção entre 16:9 e 9:16 | `assets/loja/play-captura-{1..4}-*.png`, 1080×1920, geradas das capturas do iOS sem a barra de status (15/09/2026) |
+| Capturas | mín. 2, proporção entre 16:9 e 9:16 | `assets/loja/play-captura-{1..4}-*.png`, 1080×1920, geradas das capturas do iOS sem a barra de status (15/09/2026). A 4 (assinatura) foi refeita em 01/12/2026 com os preços de 2026-11, por `node mobile/testes/fotos-loja.mjs` |
 
 As capturas do iOS cruas **não servem**: 1320×2868 é mais alto que 9:16. As de `assets/loja` já vêm
 recortadas (sem a barra de status do iPhone) e centralizadas num fundo 1080×1920.

@@ -1660,6 +1660,48 @@ check("pagina do passageiro nao tem banner do app", "apple-itunes-app" not in _h
 check("pagina do passageiro tem previa neutra", 'content="Recibo de corrida"' in _html_rec)
 check("planos tem descricao propria",
       'content="Planos do Recibo Táxi' in A.app.test_client().get("/planos").get_data(as_text=True))
+
+# -- Landing com o que o app faz alem do recibo (Caixa 1.8, Fazer corrida) --
+_r_home = A.app.test_client().get("/")
+_h_home = _r_home.get_data(as_text=True)
+check("home mostra o Caixa do dia e o Fazer corrida",
+      'id="no-app"' in _h_home and "Caixa do dia" in _h_home and "Fazer corrida" in _h_home)
+# A estimativa do Fazer corrida depende da GOOGLE_MAPS_API_KEY. Ela entrou em
+# producao em 30/11/2026 e o /api/estimativa foi testado de ponta a ponta em
+# 01/12: a landing volta a cita-la, como referencia e nao como preco (o valor do
+# recibo e o que o motorista digita). Se a chave sair, a frase sai junto.
+check("home apresenta a estimativa da corrida como referencia, nao como preco",
+      "estima uma faixa de valor" in _h_home and "É só uma referência" in _h_home
+      and "valor a pagar" not in _h_home.lower())
+# O Caixa fica no aparelho (o app 1.8 nao traz a copia do servidor de volta) e
+# a meta tambem: a landing nao pode dizer que o app "sincroniza tudo".
+check("home: a faixa do app nao promete sincronizar o Caixa",
+      "sincroniza tudo" not in _h_home and "sobe para a sua conta quando o sinal volta" in _h_home)
+check("home: o selo Novo do Caixa vale ate a data marcada",
+      ('class="bento-selo">Novo<' in _h_home) == (A.datetime.now(A.BR_TZ) < A.CAIXA_NOVO_ATE))
+check("home: o recibo completo avisa que nao substitui nota fiscal", "não substitui nota fiscal" in _h_home)
+_h_cad = A.app.test_client().get("/cadastro").get_data(as_text=True)
+check("cadastro nao diz que o CPF do motorista sai no recibo (ele nao sai)",
+      "CPF e placa, que saem no recibo" not in _h_cad and "antes do primeiro recibo" in _h_cad)
+check("home: o fim da corrida leva ao recibo ou so ao caixa",
+      "Gerar recibo" in _h_home and "Só lançar no caixa" in _h_home and "não gasta recibo do plano Grátis" in _h_home)
+check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())
+check("home: o Caixa do Gratis e o mes atual, e os anteriores sao do Pro",
+      "Mês atual no Grátis; meses anteriores no Pro" in _h_home
+      and "Caixa do mês atual, no app" in _h_home
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "mensal")
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "anual"))
+check("home: o passo 1 nao promete cadastro so com e-mail e senha",
+      "Só e-mail e senha" not in _h_home and "Seus dados e a placa do carro" in _h_home)
+check("home: o recibo de exemplo do topo leva a data de hoje",
+      A.datetime.now(A.BR_TZ).strftime("%d/%m/%Y") + " · 09:30" in _h_home)
+_nonce_home = _re.search(r"'nonce-([^']+)'", _r_home.headers.get("Content-Security-Policy", ""))
+check("home: o script do olho da maquete leva o nonce da CSP",
+      bool(_nonce_home) and f'<script nonce="{_nonce_home.group(1)}">' in _h_home and "data-caixa-exemplo" in _h_home)
+_h_planos = A.app.test_client().get("/planos").get_data(as_text=True)
+check("planos: o Caixa e a corrida aparecem nos planos",
+      "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses lançados no celular" in _h_planos
+      and "Fazer corrida com recibo preenchido, no app" in _h_planos)
 r = A.app.test_client().get("/robots.txt"); _robots = r.get_data(as_text=True)
 check("robots.txt aponta o sitemap e fecha o painel",
       r.status_code == 200 and f"Sitemap: {A.SITE_URL}/sitemap.xml" in _robots and "Disallow: /admin" in _robots, r.status_code)
@@ -2156,6 +2198,260 @@ try:
     check("cliques do utm_source contados no canal dele", _cl == {("pagina", 2), ("play", 1)}, str(_cl))
 except A.psycopg.errors.UndefinedTable:
     check("cliques do utm_source (migracao 0014 nao aplicada; nada a conferir)", True)
+
+print("\n-- Ofertas pelo WhatsApp oficial (migracao 0020) --")
+for _k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN",
+           "WHATSAPP_OFERTAS_A_PARTIR"):
+    os.environ.pop(_k, None)
+os.environ["CRON_SECRET"] = "segredo-de-teste"
+_cw = A.app.test_client()
+check("sem credenciais: tarefa responde desligada, webhook fechado (503)",
+      _cw.get("/tarefas/whatsapp", headers={"Authorization": "Bearer segredo-de-teste"}).get_json().get("motivo") == "sem_credenciais"
+      and _cw.get("/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1").status_code == 503
+      and _cw.post("/webhook/whatsapp", data="{}", content_type="application/json").status_code == 503)
+check("tarefa sem o segredo do cron e recusada", _cw.get("/tarefas/whatsapp").status_code == 401)
+os.environ.update({"WHATSAPP_TOKEN": "token-de-teste", "WHATSAPP_PHONE_NUMBER_ID": "123",
+                   "WHATSAPP_APP_SECRET": "segredo-wa", "WHATSAPP_VERIFY_TOKEN": "verifica-wa"})
+_hoje_wa = A.datetime.now(A.BR_TZ).date()
+check("sem a data da Politica a tarefa fica desligada", A.rodar_ofertas_whatsapp()["motivo"] == "sem_data")
+os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = (_hoje_wa + A.timedelta(days=1)).isoformat()
+check("antes da data a tarefa fica desligada", A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data"
+      and A.estado_das_ofertas_whatsapp().startswith("Começa em "))
+os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = "25/11/2026"
+check("data fora do formato desliga em vez de quebrar", A.rodar_ofertas_whatsapp()["motivo"] == "data_invalida")
+os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = _hoje_wa.isoformat()
+_dia_wa = A.datetime.now(A.BR_TZ)
+while _dia_wa.weekday() >= 5:
+    _dia_wa += A.timedelta(days=1)
+_util_wa = _dia_wa.replace(hour=10, minute=30, second=0, microsecond=0)   # proximo dia util, 10h30
+_sab_wa = _util_wa + A.timedelta(days=5 - _util_wa.weekday())              # sabado
+_noite_wa = _util_wa.replace(hour=21)
+check("so dia util em horario comercial",
+      A.horario_de_ofertas(_util_wa) and not A.horario_de_ofertas(_sab_wa) and not A.horario_de_ofertas(_noite_wa))
+check("fora do horario a rodada nao manda", A.rodar_ofertas_whatsapp(agora=_noite_wa)["motivo"] == "fora_do_horario")
+_get_planos_wa = A.planos_do_link_disponiveis
+A.planos_do_link_disponiveis = lambda: {}
+check("sem plano a venda (Stripe sem Price) a rodada nao manda",
+      A.rodar_ofertas_whatsapp(agora=_util_wa)["motivo"] == "plano_indisponivel")
+A.planos_do_link_disponiveis = lambda: {"pro_anual": "Anual", "pro": "Mensal"}
+
+
+def _wa_motorista(nome, usados=99, optout=False, fone="11999998888"):
+    email = f"wa-{nome}-{_suf_em}@teste.invalid"
+    novo_cliente(email)
+    did = _st_em.get_user_by_email(email)["_id"]
+    with _st_em.pool.connection() as conn:
+        conn.execute("update public.drivers set whatsapp = %s, marketing_optout_at = %s where id = %s",
+                     (fone, _agora_em if optout else None, did))
+        if usados:
+            conn.execute("""insert into public.receipt_quotas (driver_id, period, used) values (%s, public.br_period(), %s)
+                            on conflict (driver_id, period) do update set used = excluded.used""", (did, usados))
+    return did
+
+
+def _wa_linhas(did, direction):
+    with _st_em.pool.connection() as conn:
+        return [dict(r) for r in conn.execute(
+            """select wa_message_id, status, kind, link_nonce, to_phone, template, error from public.whatsapp_messages
+                where driver_id = %s and direction = %s and created_at > now() - interval '1 hour' order by id""",
+            (did, direction)).fetchall()]
+
+
+_wa_a = _wa_motorista("teto", fone="11988887777")       # bateu o teto: recebe
+_wa_b = _wa_motorista("parou", optout=True)             # pediu para parar: nao
+_wa_c = _wa_motorista("abaixo", usados=1)               # abaixo do teto: nao
+_wa_d = _wa_motorista("semfone", fone="123")            # WhatsApp fora do padrao: pulado
+_wa_e = _wa_motorista("recente")                        # recebeu ha 3 dias: nao
+_wa_f = _wa_motorista("falhou", fone="11977776666")     # falhou ha 10 dias: pode de novo
+with _st_em.pool.connection() as _conn:
+    _conn.execute("""insert into public.whatsapp_messages
+                         (driver_id, direction, kind, template, wa_message_id, to_phone, status, created_at)
+                     values (%s, 'saida', 'oferta_teto', 'oferta_pro_anual_limite', %s, '5511999998888', 'enviado', now() - interval '3 days'),
+                            (%s, 'saida', 'oferta_teto', 'oferta_pro_anual_limite', %s, '5511977776666', 'falhou', now() - interval '10 days')""",
+                  (_wa_e, f"wamid.e-{_suf_em}", _wa_f, f"wamid.f-{_suf_em}"))
+_envios_wa = []
+
+
+def _fake_envio_wa(cfg, fone, template, corpo, sufixo_url=""):
+    _envios_wa.append({"fone": fone, "template": template, "corpo": corpo, "token": sufixo_url, "phone_id": cfg["phone_id"]})
+    return f"wamid.t{len(_envios_wa)}-{_suf_em}", ""
+
+
+_envio_real_wa = A.enviar_template_whatsapp
+A.enviar_template_whatsapp = _fake_envio_wa
+_r_wa = A.rodar_ofertas_whatsapp(agora=_util_wa)
+check("rodada manda a quem bateu o teto e a quem teve falha ha 10 dias; pula parou, abaixo, recente e sem fone",
+      _r_wa["ok"] and _r_wa["enviados"] == len(_envios_wa) >= 2 and _r_wa["pulados"] >= 1 and _r_wa["plano"] == "pro_anual"
+      and len(_wa_linhas(_wa_a, "saida")) == 1 and len(_wa_linhas(_wa_f, "saida")) == 1
+      and not _wa_linhas(_wa_b, "saida") and not _wa_linhas(_wa_c, "saida") and not _wa_linhas(_wa_d, "saida")
+      and not _wa_linhas(_wa_e, "saida"), str(_r_wa))
+_env_a = next((e for e in _envios_wa if (A.ler_link_de_pagamento(e["token"])[0] or {}).get("uid") == _wa_a), None)
+_link_a = A.ler_link_de_pagamento(_env_a["token"])[0] if _env_a else {}
+check("mensagem leva o modelo, o primeiro nome, o teto e o token do /pagar do proprio motorista (anual, origem whatsapp)",
+      _env_a is not None and _env_a["template"] == "oferta_pro_anual_limite" and _env_a["fone"] == "5511988887777"
+      and _env_a["corpo"] == ["Ana", str(A.FREE_MONTHLY_LIMIT)] and _env_a["phone_id"] == "123"
+      and _link_a.get("plano") == "pro_anual" and _link_a.get("origem") == "whatsapp"
+      and _wa_linhas(_wa_a, "saida")[0]["link_nonce"] == _link_a.get("nonce")
+      and _wa_linhas(_wa_a, "saida")[0]["status"] == "enviado", str(_env_a)[:200])
+_r_wa2 = A.rodar_ofertas_whatsapp(agora=_util_wa)
+check("segunda rodada no mesmo mes nao repete a oferta",
+      len(_wa_linhas(_wa_a, "saida")) == 1 and len(_wa_linhas(_wa_f, "saida")) == 1, str(_r_wa2))
+_wa_g = _wa_motorista("erro", usados=98, fone="11966665555")
+A.enviar_template_whatsapp = lambda cfg, fone, template, corpo, sufixo_url="": ("", "HTTP 400: (#131026) Message undeliverable")
+_r_wa3 = A.rodar_ofertas_whatsapp(agora=_util_wa)
+check("falha da Meta fica registrada como 'falhou' com o erro, sem derrubar a rodada",
+      _r_wa3["ok"] and _r_wa3["falhas"] >= 1 and _wa_linhas(_wa_g, "saida")
+      and _wa_linhas(_wa_g, "saida")[0]["status"] == "falhou" and "131026" in _wa_linhas(_wa_g, "saida")[0]["error"]
+      and _wa_linhas(_wa_g, "saida")[0]["wa_message_id"] is None, str(_r_wa3))
+A.enviar_template_whatsapp = _envio_real_wa
+A.planos_do_link_disponiveis = _get_planos_wa
+
+
+def _assinar_wa(corpo: bytes) -> str:
+    return "sha256=" + A.hmac.new(b"segredo-wa", corpo, A.hashlib.sha256).hexdigest()
+
+
+def _post_wa(payload, assinar=True):
+    corpo = A.json.dumps(payload).encode("utf-8")
+    headers = {"X-Hub-Signature-256": _assinar_wa(corpo)} if assinar else {}
+    return _cw.post("/webhook/whatsapp", data=corpo, content_type="application/json", headers=headers)
+
+
+def _evento_wa(valor):
+    return {"object": "whatsapp_business_account", "entry": [{"id": "1", "changes": [{"field": "messages", "value": valor}]}]}
+
+
+def _optout_wa(did):
+    with _st_em.pool.connection() as conn:
+        return conn.execute("select marketing_optout_at from public.drivers where id = %s", (did,)).fetchone()["marketing_optout_at"]
+
+
+check("verificacao do webhook: token certo devolve o challenge, errado da 403",
+      _cw.get("/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=verifica-wa&hub.challenge=abc123").get_data(as_text=True) == "abc123"
+      and _cw.get("/webhook/whatsapp?hub.mode=subscribe&hub.verify_token=errado&hub.challenge=abc123").status_code == 403)
+check("webhook sem assinatura ou com assinatura errada e recusado (403)",
+      _post_wa(_evento_wa({}), assinar=False).status_code == 403
+      and _cw.post("/webhook/whatsapp", data=b"{}", content_type="application/json",
+                   headers={"X-Hub-Signature-256": "sha256=00"}).status_code == 403)
+check("webhook com assinatura certa e corpo torto da 400",
+      _cw.post("/webhook/whatsapp", data=b"[1]", content_type="application/json",
+               headers={"X-Hub-Signature-256": _assinar_wa(b"[1]")}).status_code == 400)
+_wamid_a = _wa_linhas(_wa_a, "saida")[0]["wa_message_id"]
+_wamid_f = _wa_linhas(_wa_f, "saida")[0]["wa_message_id"]
+_r_st = _post_wa(_evento_wa({"statuses": [{"id": _wamid_a, "status": "delivered"}, {"id": _wamid_a, "status": "read"}]}))
+_r_st2 = _post_wa(_evento_wa({"statuses": [{"id": _wamid_a, "status": "delivered"}]}))
+check("status entregue e lido atualizam a oferta, e 'entregue' depois de 'lido' nao volta atras",
+      _r_st.status_code == 200 and _r_st.get_json()["status"] == 2 and _r_st2.get_json()["status"] == 0
+      and _wa_linhas(_wa_a, "saida")[0]["status"] == "lido", str(_wa_linhas(_wa_a, "saida")))
+_post_wa(_evento_wa({"statuses": [{"id": _wamid_f, "status": "failed",
+                                   "errors": [{"code": 131026, "title": "Message undeliverable"}]}]}))
+check("status 'failed' vira falhou com o erro da Meta",
+      _wa_linhas(_wa_f, "saida")[0]["status"] == "falhou" and "131026" in _wa_linhas(_wa_f, "saida")[0]["error"])
+_parar_wa = _evento_wa({"messages": [{"from": "5511988887777", "id": f"wamid.in1-{_suf_em}", "type": "button",
+                                      "button": {"payload": "Parar ofertas", "text": "Parar ofertas"}}]})
+_r_in = _post_wa(_parar_wa)
+check("'Parar ofertas' marca o motorista como sem ofertas e registra a resposta",
+      _r_in.status_code == 200 and _r_in.get_json()["pararam"] == 1 and _optout_wa(_wa_a) is not None
+      and [r["kind"] for r in _wa_linhas(_wa_a, "entrada")] == ["parar"], str(_r_in.get_json()))
+_r_dup = _post_wa(_parar_wa)
+check("a Meta reentregando a mesma mensagem nao duplica",
+      _r_dup.get_json()["respostas"] == 0 and len(_wa_linhas(_wa_a, "entrada")) == 1)
+_r_x = _post_wa(_evento_wa({"messages": [{"from": "5599000000000", "id": f"wamid.x-{_suf_em}", "type": "text",
+                                          "text": {"body": "oi"}}]}))
+check("mensagem de quem nunca recebeu oferta e ignorada", _r_x.status_code == 200 and _r_x.get_json()["respostas"] == 0)
+_r_t = _post_wa(_evento_wa({"messages": [{"from": "551188887777", "id": f"wamid.t-{_suf_em}", "type": "text",
+                                          "text": {"body": "Quero sim, como pago?"}}]}))
+check("resposta livre (numero sem o nono digito) fica registrada como texto e casa com o motorista",
+      _r_t.get_json()["respostas"] == 1 and [r["kind"] for r in _wa_linhas(_wa_a, "entrada")] == ["parar", "texto"],
+      str(_r_t.get_json()))
+_crm_chamadas_wa = []
+_sinc_real_wa = A.sincronizar_crm_agora
+A.sincronizar_crm_agora = lambda did: _crm_chamadas_wa.append(str(did))
+check("'SAIR' em texto tambem para as ofertas",
+      _optout_wa(_wa_f) is None
+      and _post_wa(_evento_wa({"messages": [{"from": "5511977776666", "id": f"wamid.s-{_suf_em}", "type": "text",
+                                             "text": {"body": "Sair."}}]})).get_json()["pararam"] == 1
+      and _optout_wa(_wa_f) is not None)
+A.sincronizar_crm_agora = _sinc_real_wa
+try:
+    with _st_em.pool.connection() as _conn:
+        _ev_wa_crm = [r["event"] for r in _conn.execute(
+            "select event from public.crm_sync where driver_id = %s order by id", (_wa_f,)).fetchall()]
+except A.psycopg.errors.UndefinedTable:
+    _ev_wa_crm = ["opted_out"]  # migracao 0021 nao aplicada: nada a conferir na fila
+check("'Parar ofertas' pelo WhatsApp entra na fila do CRM e avisa o PilotPostAi na hora",
+      _crm_chamadas_wa == [str(_wa_f)] and "opted_out" in _ev_wa_crm, f"{_crm_chamadas_wa} {_ev_wa_crm}")
+check("numeros equivalentes: com e sem o nono digito",
+      A._numeros_equivalentes_br("5511988887777") == ["551188887777", "5511988887777"]
+      and A._numeros_equivalentes_br("551188887777") == ["551188887777", "5511988887777"]
+      and A._numeros_equivalentes_br("5491155551234") == ["5491155551234"])
+_email_adm_wa = f"admin-wa-{_suf_em}@teste.invalid"
+_st_em.upsert_admin(_email_adm_wa, _gph("senha-da-suite-123"))
+_cadm_wa = A.app.test_client()
+_cadm_wa.post("/admin/login", data={"email": _email_adm_wa, "senha": "senha-da-suite-123"},
+              environ_base={"REMOTE_ADDR": "203.0.113.250"})
+_h_ficha_wa = _cadm_wa.get(f"/admin/motoristas/{_wa_a}").get_data(as_text=True)
+check("ficha mostra a oferta pelo WhatsApp (lida) e o pedido para parar",
+      "Ofertas pelo WhatsApp" in _h_ficha_wa and "oferta lida" in _h_ficha_wa and "pediu para parar" in _h_ficha_wa)
+_h_dash_wa = _cadm_wa.get("/admin?atualizar=1").get_data(as_text=True)
+check("painel mostra a secao das ofertas pelo WhatsApp, ligada, com os KPIs e as ultimas mensagens",
+      "Ofertas pelo WhatsApp oficial (30 dias)" in _h_dash_wa and "Ligada." in _h_dash_wa
+      and "Pediram para parar" in _h_dash_wa and "Pagaram pelo link" in _h_dash_wa and "oferta lida" in _h_dash_wa)
+# Envio de teste pelo painel (02/12/2026): so para conta interna, fora da tarefa,
+# para ver a mensagem chegar ou ler na ficha o motivo de a Meta nao entregar.
+with _cadm_wa.session_transaction() as _s_wa:
+    _csrf_wa = _s_wa.get("admin_csrf", "")
+_wa_t = _wa_motorista("teste", usados=0, fone="45998238620")
+_url_teste_wa = f"/admin/motoristas/{_wa_t}/whatsapp-teste"
+# O id falso da Meta sai do tamanho da lista: zerar a lista repetiria um id ja gravado.
+_n_wa = len(_envios_wa)
+A.enviar_template_whatsapp = _fake_envio_wa
+A.planos_do_link_disponiveis = lambda: {"pro_anual": "Anual", "pro": "Mensal"}
+try:
+    check("teste pelo painel: sem CSRF e recusado",
+          _cadm_wa.post(_url_teste_wa).status_code == 400 and len(_envios_wa) == _n_wa)
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    check("teste pelo painel: conta que nao e interna nao recebe, e a ficha nao mostra o botao",
+          len(_envios_wa) == _n_wa and not _wa_linhas(_wa_t, "saida") and "só vai para conta interna" in r.get_data(as_text=True)
+          and 'id="formWhatsappTeste"' not in r.get_data(as_text=True))
+    A.auth_marcar_conta_interna(_wa_t, True)
+    check("teste pelo painel: a ficha da conta interna mostra o botao",
+          'id="formWhatsappTeste"' in _cadm_wa.get(f"/admin/motoristas/{_wa_t}").get_data(as_text=True))
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    _linhas_t = _wa_linhas(_wa_t, "saida")
+    _novos_wa = _envios_wa[_n_wa:]
+    _link_t = A.ler_link_de_pagamento(_novos_wa[0]["token"])[0] if _novos_wa else {}
+    check("teste pelo painel: conta interna recebe a oferta, com o link de pagamento dela, registrada como teste",
+          len(_novos_wa) == 1 and _novos_wa[0]["fone"] == "5545998238620" and _link_t.get("uid") == _wa_t
+          and len(_linhas_t) == 1 and _linhas_t[0]["kind"] == "teste" and _linhas_t[0]["status"] == "enviado"
+          and "aceita pela Meta" in r.get_data(as_text=True), str(_linhas_t)[:200])
+    # A Meta aceita e depois nao entrega: o motivo chega pelo webhook e aparece na ficha.
+    _post_wa(_evento_wa({"statuses": [{"id": _linhas_t[0]["wa_message_id"], "status": "failed",
+                                       "errors": [{"code": 131049, "title": "This message was not delivered to maintain healthy ecosystem engagement."}]}]}))
+    _h_t = _cadm_wa.get(f"/admin/motoristas/{_wa_t}").get_data(as_text=True)
+    check("teste pelo painel: a falha de entrega aparece na ficha com o motivo da Meta",
+          _wa_linhas(_wa_t, "saida")[0]["status"] == "falhou" and "teste: oferta falhou" in _h_t and "131049" in _h_t)
+    A.enviar_template_whatsapp = lambda cfg, fone, template, corpo, sufixo_url="": ("", "HTTP 400: (#131030) Recipient phone number not in allowed list")
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    check("teste pelo painel: recusa imediata da Meta aparece na tela e fica registrada",
+          "A Meta recusou o envio" in r.get_data(as_text=True) and "131030" in r.get_data(as_text=True)
+          and len(_wa_linhas(_wa_t, "saida")) == 2)
+    os.environ.pop("WHATSAPP_TOKEN", None)
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    check("teste pelo painel: sem as credenciais, nada sai", "Faltam as credenciais do WhatsApp" in r.get_data(as_text=True)
+          and len(_wa_linhas(_wa_t, "saida")) == 2)
+finally:
+    A.enviar_template_whatsapp = _envio_real_wa
+    A.planos_do_link_disponiveis = _get_planos_wa
+    try:
+        A.auth_marcar_conta_interna(_wa_t, False)
+    except Exception:
+        pass
+for _k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN",
+           "WHATSAPP_OFERTAS_A_PARTIR"):
+    os.environ.pop(_k, None)
+check("cadastro do site diz que a conta aceita mensagens pelo WhatsApp (opt-in que a Meta exige)",
+      "aceita receber mensagens do Recibo Táxi pelo WhatsApp" in _cw.get("/cadastro").get_data(as_text=True))
 
 print("\n-- Fila do CRM (PilotPostAi, migracao 0021) --")
 os.environ.pop("CRM_URL", None)

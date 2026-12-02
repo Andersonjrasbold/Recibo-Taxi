@@ -204,6 +204,89 @@ Só no Pro, e só depois de a equipe aprovar a imagem (o servidor decide; ver
 Os testes ficam em `mobile/testes/sonda-corrida.html`, modo `#c=logo`, e rodam
 com o resto (`node mobile/testes/rodar.mjs`).
 
+## Protótipo: trajeto da corrida pelo GPS
+
+Branch `proto/gps-trajeto`. **Não é para mergear nem para ir às lojas**: é um
+build interno para testar em corrida real se o aparelho consegue gravar o
+caminho com o Waze ou o Maps na frente.
+
+O que faz, com a flag ligada:
+
+- ao tocar em "Abrir no Waze", "Abrir no Google Maps" ou "Começar sem abrir o
+  mapa", liga o plugin `@capgo/background-geolocation` (8.6.5, versão fixa) e
+  só depois abre o mapa;
+- grava até o "Encerrar corrida". No Android, aparece a notificação "Gravando o
+  trajeto da corrida"; no iPhone, a pílula azul da localização;
+- no fim da corrida, mostra o cartão "Trajeto gravado (protótipo)": o desenho,
+  o km pelo GPS ao lado do km da rota estimada, pontos, precisão e buracos.
+
+**Nada vai ao servidor e nada entra no recibo.** Os pontos ficam no aparelho e
+somem quando a corrida some (recibo gerado, "Só lançar no caixa" ou "Não
+lançar"). Sobra só um histórico de números, sem coordenadas, para o botão
+"Enviar diagnóstico".
+
+A flag é `window.TRAJETO_PROTOTIPO`, no `www/config.js`, e fica **desligada**
+no repositório: desligada, o app é a 1.8 e o plugin nem é chamado (a sonda
+confere isso). Para o build de teste, ela é ligada só na cópia que entra no
+pacote, que o git ignora:
+
+```bash
+# Android (APK de depuração, para instalar pelo cabo ou mandar o arquivo)
+cd mobile && npx cap sync android && ./testes/ligar-trajeto.sh android
+cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew --no-daemon assembleDebug
+python3 ../testes/conferir-manifesto.py app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml
+
+# iPhone (TestFlight interno). O número do build precisa ser maior que o último enviado.
+TRAJETO=1 ./mobile/subir_build.sh
+```
+
+Testes, sem aparelho:
+
+```bash
+node mobile/testes/trajeto.mjs               # as contas e o gravador, com plugin falso, no Node
+SO=trajeto node mobile/testes/rodar.mjs      # o fluxo na tela (c=trajeto), no Chrome sem janela
+```
+
+Onde está cada coisa: `www/trajeto.js` (contas e gravador), a seção "Trajeto
+pelo GPS (PROTÓTIPO)" do `www/app.js` (ligação com a corrida e o cartão),
+`android/app/src/main/AndroidManifest.xml` e `ios/App/App/Info.plist`.
+
+Armadilhas, todas tratadas no código e com teste onde dá:
+
+- **iPhone pede "Sempre".** Com `backgroundMessage`, o plugin chama
+  `requestAlwaysAuthorization`. O `start()` vai com `requestPermissions:false`,
+  e a permissão continua a ser pedida pelo `@capacitor/geolocation`, em
+  "Durante o uso".
+- **O `start()` não espera o serviço.** No Capacitor ele é um método "de
+  callback": o que devolve resolve quando o pedido sai do JavaScript. O
+  gravador faz em seguida um `checkPermissions()` ao mesmo plugin, que só
+  responde depois de o código nativo do `start()` ter rodado (no Android os
+  métodos de plugin rodam em fila numa thread só). No Android, o app ainda
+  espera 300 ms antes de abrir o mapa.
+- **Android 14+**: serviço em primeiro plano de localização só nasce com o app
+  na tela. Por isso o `<a>` do Waze não segue sozinho com a flag ligada: o app
+  segura o toque, liga o GPS e navega (`sairParaOMapa`).
+- **GPS obrigatório no manifesto.** O plugin declara
+  `android.hardware.location.gps` sem `required`; o nosso manifesto usa
+  `tools:node="replace"`. Sempre conferir o manifesto mesclado
+  (`conferir-manifesto.py`).
+- **Receivers de geofence e de boot** do plugin saem (`tools:node="remove"`),
+  junto com a permissão `RECEIVE_BOOT_COMPLETED`.
+- **Ícone da notificação.** O plugin acha o ícone pelo nome, em tempo de
+  execução; o `shrinkResources` do build de release o tiraria do pacote, e sem
+  ícone o serviço cai. O `res/raw/keep.xml` o mantém.
+- **Localização aproximada.** No Android o plugin usa o GPS, que exige a
+  precisa, e falha calado: o app confere antes e não grava. No iPhone não dá
+  para saber antes; o cartão marca "aproximada" quando a precisão dos pontos é
+  de quilômetros.
+- **`hidden` num `<svg>`** não funciona pela propriedade do JavaScript (o
+  atributo fica). O desenho mora numa `div`, e é ela que some.
+
+O que só o aparelho responde (ver o roteiro no PR): se o iOS mantém a gravação
+com o Waze na frente e a tela apagada; se Samsung e Xiaomi matam o serviço;
+"Permitir uma vez" no iPhone; gasto de bateria; e a diferença entre o km do GPS
+e o do taxímetro.
+
 ## Campo de data e hora do iOS
 
 `input[type="date"]` e `input[type="time"]` não encolhem abaixo da largura do

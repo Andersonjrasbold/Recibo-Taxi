@@ -2,6 +2,7 @@
 //
 //   node mobile/testes/rodar.mjs                  confere o fluxo; sai com 1 se algo falhar
 //   node mobile/testes/rodar.mjs fotos <pasta>    grava uma foto de cada passo
+//   SO=trajeto node mobile/testes/rodar.mjs       so as partes (ou fotos) cujo endereco tem "trajeto"
 //
 // Por que nao o simulador do iPhone: nesta maquina, de 8 GB, ele cai no meio
 // ("server died") quando a memoria aperta. E por que nao o --virtual-time-budget
@@ -25,6 +26,8 @@ const WWW = path.join(AQUI, '..', 'www');
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const [modo = 'asserts', pastaFotos = path.join(process.cwd(), 'fotos-corrida')] = process.argv.slice(2);
 const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// Para repetir uma parte so enquanto se mexe nela. Vazio = tudo.
+const SO = process.env.SO || '';
 
 // 1. Copia do www/ com a sonda antes do config.js. O www/ de verdade nao e tocado.
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'recibo-teste-'));
@@ -160,8 +163,10 @@ if (modo === 'fotos') {
     ['c=logo&passo=4', '34-logo-em-analise'], ['c=logo&passo=5', '35-logo-aprovado'],
     ['c=logo&passo=6', '36-logo-recusado'], ['c=logo&passo=7', '37-recibo-com-logo'],
     ['c=logo&passo=8', '38-recibo-sem-logo'],
+    // PROTÓTIPO do trajeto pelo GPS: o cartao do fim da corrida, com a flag ligada.
+    ['c=trajeto&foto=1', '39-trajeto-prototipo'],
   ];
-  for (const [hash, nome] of casos) {
+  for (const [hash, nome] of casos.filter(([h]) => h.includes(SO))) {
     await abrir(hash);
     await espera(4500);
     const altura = await avaliar('Math.max(document.documentElement.scrollHeight, 844)');
@@ -175,14 +180,17 @@ if (modo === 'fotos') {
   await encerrar(0);
 }
 
-// Tres modos, nesta ordem: o fluxo (sem sessao, nada sobe), o envio com o
-// servidor simulado e as telas do caixa (1.8). O IndexedDB e o mesmo nos tres;
+// Cinco modos, nesta ordem: o fluxo (sem sessao, nada sobe), o envio com o
+// servidor simulado, as telas do caixa (1.8), o logo no recibo (1.9) e o
+// prototipo do trajeto pelo GPS (unico modo com a flag ligada e o plugin de
+// segundo plano simulado). O IndexedDB e o mesmo em todos;
 // o modo rede limpa os recibos antes de comecar, e o do caixa, o banco inteiro.
 // Depois, o menu do perfil em telas baixas, cada uma no seu tamanho: o iPhone
 // SE/8 (375 x 647 uteis) e um Android pequeno, com o e-mail em duas linhas.
 const partes = [];
 for (const [hash, nome, [largura, altura] = [390, 844]] of [['c=asserts', 'fluxo'], ['c=rede', 'rede simulada'], ['c=caixa', 'caixa'], ['c=logo', 'logo no recibo'],
-  ['c=menu&sem_rolar=1', 'menu no iPhone SE', [375, 647]], ['c=menu&email=longo', 'menu em tela pequena', [360, 568]]]) {
+  ['c=trajeto', 'trajeto (protótipo)'],
+  ['c=menu&sem_rolar=1', 'menu no iPhone SE', [375, 647]], ['c=menu&email=longo', 'menu em tela pequena', [360, 568]]].filter(([h]) => h.includes(SO))) {
   await cdp('Emulation.setDeviceMetricsOverride', { width: largura, height: altura, deviceScaleFactor: 2, mobile: true });
   await abrir(hash);
   let parte;

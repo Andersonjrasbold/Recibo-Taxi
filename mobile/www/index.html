@@ -297,6 +297,9 @@
     <!-- No alto: o motorista volta do Waze no fim da corrida, e e isto que
          ele procura. Embaixo, num celular pequeno, ficaria fora da tela. -->
     <button type="button" id="btn-encerrar" class="primario botao-encerrar" hidden>Encerrar corrida</button>
+    <!-- PROTÓTIPO do trajeto (flag TRAJETO_PROTOTIPO): se o GPS esta gravando
+         o caminho ou por que nao esta. Com a flag desligada, nunca aparece. -->
+    <p id="trajeto-estado" class="dica dica-neutra" role="status" hidden></p>
 
     <label for="corrida-origem">Origem</label>
     <div class="campo-com-botao">
@@ -372,6 +375,29 @@
     <button type="button" id="btn-lancar-corrida" class="secundario fim-lancar">Só lançar no caixa</button>
     <button type="button" id="btn-sem-recibo" class="texto texto-alvo fim-texto">Não lançar</button>
     <button type="button" id="btn-retomar" class="texto texto-alvo fim-texto">Voltar para a corrida</button>
+
+    <!-- PROTÓTIPO do trajeto (flag TRAJETO_PROTOTIPO): o que o GPS gravou
+         nesta corrida, para conferir em corrida real. Fica so no aparelho: nao
+         vai ao servidor nem entra no recibo. Embaixo dos botoes de proposito:
+         o motorista decide a corrida primeiro. Com a flag desligada, nunca
+         aparece. -->
+    <section id="trajeto-cartao" class="trajeto-cartao" aria-labelledby="trajeto-titulo" hidden>
+      <h2 id="trajeto-titulo">Trajeto gravado (protótipo)</h2>
+      <p id="trajeto-aviso" class="trajeto-aviso" hidden></p>
+      <!-- O "hidden" fica na div: num <svg> a propriedade hidden do JavaScript
+           nao mexe no atributo, e o desenho nunca apareceria. -->
+      <div id="trajeto-quadro" class="trajeto-quadro" hidden>
+        <svg id="trajeto-desenho" viewBox="0 0 320 180" role="img" aria-label="Desenho do caminho gravado pelo GPS">
+          <path id="trajeto-linha" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle id="trajeto-saida" r="5"/>
+          <rect id="trajeto-chegada" width="10" height="10" rx="2"/>
+        </svg>
+      </div>
+      <dl id="trajeto-numeros" class="trajeto-numeros"></dl>
+      <button type="button" id="btn-trajeto-inteiro" class="texto texto-alvo" aria-pressed="false" hidden>Ver o traço inteiro</button>
+      <button type="button" id="btn-trajeto-enviar" class="secundario" hidden>Enviar diagnóstico</button>
+      <p class="ajuda trajeto-nota">Teste interno. O desenho mostrado tira um trecho de cada ponta, como sairia no recibo. Nada disto sai do aparelho.</p>
+    </section>
   </div>
 </section>
 
@@ -1080,6 +1106,7 @@
 <!-- As contas do caixa (receitas e despesas), sem tela: o app.js usa o
      window.Caixa, e o teste mobile/testes/caixa.mjs roda o mesmo arquivo no Node. -->
 <script src="caixa.js"></script>
+<script src="trajeto.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

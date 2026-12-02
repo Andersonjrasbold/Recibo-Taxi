@@ -4995,7 +4995,11 @@ const donoAtual = () => Guardado.get('motorista_id') || emailLimpo((Guardado.get
 function corridaAtual() {
   const c = Guardado.get('corrida');
   const eu = identidades();
-  if (c && c.motorista && eu.length && !eu.includes(String(c.motorista))) { Guardado.del('corrida'); return null; }
+  if (c && c.motorista && eu.length && !eu.includes(String(c.motorista))) {
+    Guardado.del('corrida');
+    descartarTrajeto();   // prototipo do trajeto: o caminho de quem saiu nao fica para quem entra
+    return null;
+  }
   return c;
 }
 const guardarCorrida = (c) => Guardado.set('corrida', c);
@@ -5014,7 +5018,11 @@ function limparRascunhoDaCorrida() {
   $('corrida-destino').value = '';
   posicao = null; cidadeAtual = ''; origemDoGps = false; rotaEstimada = null;
 }
-const apagarCorrida = () => { Guardado.del('corrida'); limparRascunhoDaCorrida(); };
+const apagarCorrida = () => {
+  Guardado.del('corrida');
+  limparRascunhoDaCorrida();
+  descartarTrajeto();     // prototipo do trajeto: corrida apagada nao deixa ponto no aparelho
+};
 
 let posicao = null;        // {lat, lng} do GPS, para a estimativa
 let cidadeAtual = '';      // onde o aparelho esta: ajuda o Google a achar o destino certo
@@ -5062,6 +5070,9 @@ function desenharCorrida() {
   if (encerrada) { $('fim-resumo').textContent = resumoDaCorrida(c); desenharFimDaCorrida(c); }
   atualizarLinksDoMapa();
   desenharEstimativa();
+  // Prototipo do trajeto: os dois somem sozinhos com a flag desligada.
+  desenharEstadoDoTrajeto(c);
+  desenharTrajeto(encerrada ? c : null);
 }
 
 function resumoDaCorrida(c) {
@@ -5121,11 +5132,17 @@ function destinoParaSair(acao) {
 function aoAbrirMapa(ev) {
   if (!destinoParaSair('abrir o mapa')) { ev.preventDefault(); return; }
   if (!corridaAtual()) comecarCorrida();
+  // Prototipo do trajeto (flag ligada): o link NAO segue sozinho. A gravacao
+  // tem de estar de pe antes de o Waze cobrir o app; quem abre o mapa e o
+  // sairGravando, logo depois. Com a flag desligada, tudo como na 1.8.
+  if (trajetoLigado()) { ev.preventDefault(); sairGravando(ev.currentTarget.href); }
 }
 $('btn-waze').addEventListener('click', aoAbrirMapa);
 $('btn-maps').addEventListener('click', aoAbrirMapa);
 $('btn-comecar').addEventListener('click', () => {
-  if (destinoParaSair('começar')) comecarCorrida();
+  if (!destinoParaSair('começar')) return;
+  comecarCorrida();
+  gravarTrajeto();        // prototipo do trajeto; sem a flag, nao faz nada
 });
 
 // Com a corrida andando, o que muda na tela vai para a corrida guardada.
@@ -5157,6 +5174,7 @@ $('btn-encerrar').addEventListener('click', () => {
   c.fim = new Date().toISOString();
   guardarCorrida(c);
   vibrar('HEAVY');
+  fecharTrajeto(c);       // prototipo do trajeto: para o GPS e monta o cartao; sem a flag, nao faz nada
   desenharCorrida();
   window.scrollTo(0, 0);
 });
@@ -5166,6 +5184,7 @@ $('btn-retomar').addEventListener('click', () => {
   const c = corridaAtual();
   if (c) { c.fim = null; guardarCorrida(c); }
   abrirCorrida();
+  gravarTrajeto({ retomada: true });   // prototipo do trajeto: continua de onde parou
 });
 
 // "Não lançar" (o antigo "Sem recibo"): a corrida some, e nada vai ao caixa.
@@ -5262,11 +5281,354 @@ $('btn-lancar-corrida').addEventListener('click', async () => {
 
 $('btn-corrida-voltar').addEventListener('click', irParaInicio);
 
+// ── Trajeto pelo GPS (PROTÓTIPO) ───────────────────────────────────────────
+//
+// Com window.TRAJETO_PROTOTIPO ligada (config.js), o app grava o caminho da
+// corrida com o Waze ou o Maps na frente e, ao encerrar, mostra o cartao
+// "Trajeto gravado (protótipo)". As contas e o gravador estao no trajeto.js.
+// Nada vai ao servidor nem entra no recibo.
+//
+// Com a flag DESLIGADA (o padrao), toda funcao daqui volta na primeira linha:
+// o app e a 1.8, e o plugin de localizacao em segundo plano nem e chamado.
+//
+// So declaracoes de funcao, sem let nem const soltos: o corridaAtual() chama
+// o descartarTrajeto() e pode rodar antes de o arquivo chegar ate aqui.
+function trajetoLigado() {
+  return !!(window.TRAJETO_PROTOTIPO && window.Trajeto && nativo() && P().BackgroundGeolocation);
+}
+
+// O que a tela precisa lembrar: o resultado da ultima tentativa de gravar, se
+// o mapa esta para abrir, e se o cartao mostra o traco inteiro.
+function memoriaDoTrajeto() {
+  if (!memoriaDoTrajeto.m) memoriaDoTrajeto.m = { ultimo: null, ligando: null, saindo: false, fechando: null, tentados: {}, inteiro: false };
+  return memoriaDoTrajeto.m;
+}
+
+function gravador() {
+  if (!gravador.unico) {
+    gravador.unico = Trajeto.criarGravador({
+      plugin: P().BackgroundGeolocation,
+      guardar: Guardado,
+      // No Android, e a notificacao do servico em primeiro plano: fica a vista
+      // enquanto grava, e o toque nela volta ao app.
+      textos: { titulo: 'Recibo Táxi', mensagem: 'Gravando o trajeto da corrida. Toque para voltar e encerrar.' },
+    });
+    // Parada de seguranca (corrida esquecida aberta): a tela passa a dizer.
+    gravador.unico.aoPararSozinho((motivo) => {
+      const c = corridaAtual();
+      if (c) memoriaDoTrajeto().ultimo = { corrida: c.inicio, ok: false, motivo };
+      desenharEstadoDoTrajeto(c);
+    });
+  }
+  return gravador.unico;
+}
+
+// A permissao e pedida pelo @capacitor/geolocation, como no resto do app, e
+// fica em "Durante o uso". O plugin de segundo plano NUNCA pede localizacao
+// (requestPermissions:false no start): no iPhone ele pediria "Sempre".
+// `pedir` false (ao reabrir o app): so confere, sem mostrar pergunta.
+async function permissaoParaOTrajeto(pedir) {
+  const { Geolocation, BackgroundGeolocation } = P();
+  if (!Geolocation) return { pode: false, motivo: 'sem_plugin' };
+  try {
+    let perm = await Geolocation.checkPermissions();
+    if (pedir && ['prompt', 'prompt-with-rationale'].includes(perm.location)) {
+      perm = await Geolocation.requestPermissions({ permissions: ['location'] });
+    }
+    if (perm.location !== 'granted') {
+      // Para a origem do recibo a aproximada serve; para o caminho, nao. No
+      // Android o plugin usa o GPS, que exige a precisa, e falha calado.
+      return { pode: false, motivo: perm.coarseLocation === 'granted' ? 'localizacao_aproximada' : 'sem_permissao' };
+    }
+  } catch {
+    return { pode: false, motivo: 'sem_permissao' };
+  }
+  // Android 13+: sem esta permissao o servico roda, mas a notificacao so
+  // aparece no Gerenciador de tarefas. Uma pergunta so, na primeira corrida;
+  // se ele recusar, a gravacao segue.
+  if (pedir && plataforma() === 'android' && !Guardado.get('trajeto_pediu_aviso')) {
+    try {
+      const n = await BackgroundGeolocation.checkPermissions();
+      if (n && n.notification === 'prompt') {
+        Guardado.set('trajeto_pediu_aviso', true);
+        await BackgroundGeolocation.requestPermissions({ permissions: ['notification'] });
+      }
+    } catch { /* sem a pergunta; grava do mesmo jeito */ }
+  }
+  // No iPhone nao da para saber aqui se a "Localização precisa" esta ligada:
+  // o trajeto.js descobre pela precisao dos pontos.
+  return { pode: true, precisao: plataforma() === 'android' ? 'precisa' : 'desconhecida' };
+}
+
+// Liga a gravacao da corrida em andamento. Nunca rejeita. Devolve {ok, motivo}.
+function gravarTrajeto({ retomada = false, pedir = true } = {}) {
+  if (!trajetoLigado()) return Promise.resolve({ ok: false, motivo: 'desligado' });
+  const m = memoriaDoTrajeto();
+  if (m.ligando) return m.ligando;
+  m.ligando = (async () => {
+    const c = corridaAtual();
+    if (!c || c.fim) return { ok: false, motivo: 'sem_corrida' };
+    const g = gravador();
+    if (g.gravando() === c.inicio) return { ok: true, ja: true };
+    let r;
+    try {
+      const perm = await permissaoParaOTrajeto(pedir);
+      if (!perm.pode) {
+        g.anotarFalha(c.inicio, perm.motivo, { plataforma: plataforma() });
+        r = { ok: false, motivo: perm.motivo };
+      } else {
+        r = await Promise.race([
+          g.iniciar(c.inicio, {
+            retomada: retomada || g.temGravacao(c.inicio), precisao: perm.precisao, plataforma: plataforma(),
+          }),
+          // O mapa nunca espera mais que isto pela gravacao.
+          new Promise((ok) => { setTimeout(() => ok({ ok: false, motivo: 'demorou' }), 2500); }),
+        ]);
+      }
+    } catch (e) {
+      r = { ok: false, motivo: 'erro' };
+    }
+    m.ultimo = { corrida: c.inicio, ...r };
+    return r;
+  })().finally(() => {
+    m.ligando = null;
+    desenharEstadoDoTrajeto(corridaAtual());
+  });
+  return m.ligando;
+}
+
+// Navegacao simples para fora da origem: o Capacitor entrega ao sistema, que
+// abre o Waze ou o Maps por cima do app, como o <a> fazia. Nao e window.open:
+// depois de um await a WKWebView trataria como popup e engoliria o toque.
+function sairParaOMapa(url) {
+  window.location.assign(url);
+}
+
+// ARMADILHA (Android 14+): o servico em primeiro plano de localizacao so pode
+// nascer com o app na tela. O <a> do Waze tirava o app da tela no mesmo
+// instante do toque; aqui o mapa so abre depois de a gravacao estar de pe (ou
+// de ela desistir: gravar e um extra, e nunca segura a corrida).
+function sairGravando(url) {
+  const m = memoriaDoTrajeto();
+  if (m.saindo) return;             // toque duplo: um mapa so
+  m.saindo = true;
+  gravarTrajeto()
+    // No Android, mais um instante para o servico se promover a primeiro
+    // plano (startForeground) antes de a tela do app sair.
+    .then((r) => (r.ok && !r.ja && plataforma() === 'android'
+      ? new Promise((ok) => { setTimeout(ok, 300); }) : null))
+    .catch(() => {})
+    .finally(() => { m.saindo = false; sairParaOMapa(url); });
+}
+
+function motivoDoTrajeto(motivo) {
+  const textos = {
+    sem_permissao: 'sem permissão de localização',
+    localizacao_aproximada: 'a localização está como aproximada (o caminho precisa da precisa)',
+    NOT_AUTHORIZED: 'o aparelho negou a localização (confira a permissão e se o GPS está ligado)',
+    limite_de_tempo: `a corrida passou de ${Trajeto.PADRAO.limiteHoras} horas`,
+    demorou: 'o GPS demorou para responder',
+    sem_gravacao: 'a gravação não chegou a começar',
+    sem_plugin: 'este aparelho não tem o gravador',
+  };
+  return textos[motivo] || `erro (${String(motivo).slice(0, 40)})`;
+}
+
+function desenharEstadoDoTrajeto(c) {
+  const el = $('trajeto-estado');
+  if (!trajetoLigado() || !c || c.fim) { el.hidden = true; return; }
+  const m = memoriaDoTrajeto();
+  let texto = '';
+  if (gravador().gravando() === c.inicio) texto = 'Gravando o trajeto pelo GPS (protótipo).';
+  else if (m.ultimo && m.ultimo.corrida === c.inicio && !m.ultimo.ok) texto = `Trajeto sem gravar: ${motivoDoTrajeto(m.ultimo.motivo)}.`;
+  el.textContent = texto;
+  el.hidden = !texto;
+}
+
+// Para o GPS e monta o resultado. O cartao e redesenhado quando termina.
+function fecharTrajeto(c) {
+  if (!trajetoLigado() || !c || !c.fim) return;
+  const m = memoriaDoTrajeto();
+  if (m.fechando === c.inicio) return;
+  m.fechando = c.inicio;
+  m.tentados[`${c.inicio}|${c.fim}`] = true;
+  gravador().fechar(c.inicio, {
+    fim: new Date(c.fim).getTime(),
+    kmGoogle: c.estimativa ? c.estimativa.km : null,
+  }).then((r) => { if (r) anotarNoHistoricoDoTrajeto(r); })
+    .catch(() => {})
+    .finally(() => {
+      m.fechando = null;
+      const atual = corridaAtual();
+      if (atual && atual.inicio === c.inicio && atual.fim) desenharTrajeto(atual);
+    });
+}
+
+// So os numeros das ultimas corridas, sem coordenada nenhuma: e o que o
+// "Enviar diagnóstico" manda, para comparar aparelhos e dias.
+function anotarNoHistoricoDoTrajeto(r) {
+  const lista = (Guardado.get('trajeto_historico') || []).filter((x) => x && x.corrida !== r.corrida);
+  lista.unshift({ corrida: r.corrida, resumo: r.resumo });
+  Guardado.set('trajeto_historico', lista.slice(0, 20));
+}
+
+function linhasDoTrajeto(s) {
+  const km = (n) => `${kmBR(n)} km`;
+  const linhas = [];
+  linhas.push(['Km pelo GPS', s.pontos.filtrados >= 2 ? `${km(s.km)} (aproximado)` : 'sem pontos']);
+  if (s.kmGoogle !== null && s.kmGoogle > 0) {
+    const dif = s.pontos.filtrados >= 2 ? Math.round(((s.km - s.kmGoogle) / s.kmGoogle) * 100) : null;
+    linhas.push(['Rota estimada', `${km(s.kmGoogle)}${dif === null ? '' : ` (GPS ${dif > 0 ? '+' : ''}${dif}%)`}`, 'google']);
+  }
+  linhas.push(['Duração', `${Math.max(1, Math.round(s.duracaoS / 60))} min`]);
+  linhas.push(['Pontos', `${s.pontos.filtrados} no caminho · ${s.pontos.traco} no traço · ${s.pontos.exibidos} exibidos`]);
+  linhas.push(['Recebidos', `${s.pontos.log} no log do aparelho · ${s.pontos.js} pela tela`]);
+  const d = s.descartes;
+  linhas.push(['Descartados', `${d.imprecisos} imprecisos · ${d.parados} parados · ${d.saltos} saltos`]);
+  linhas.push(['Precisão média', `${s.precisaoMediaM === null ? 'sem dado' : `${s.precisaoMediaM} m`} · localização ${
+    { precisa: 'precisa', aproximada: 'APROXIMADA', desconhecida: 'não conferida' }[s.precisao] || s.precisao}`]);
+  linhas.push(['Buracos', s.buracos
+    ? `${s.buracos} · maior de ${s.maiorBuracoS} s · ${km(s.kmEmBuracos)} sem gravar` : 'nenhum']);
+  linhas.push(['Maior intervalo', `${s.maiorIntervaloS} s entre dois pontos`]);
+  linhas.push(['Tamanho', `${s.tamanho.exibido} caracteres (inteiro: ${s.tamanho.traco})`]);
+  if (s.retomadas) linhas.push(['Retomadas', String(s.retomadas)]);
+  if (s.erros.length) linhas.push(['Avisos', s.erros.map(motivoDoTrajeto).join('; ')]);
+  if (!s.logLido) linhas.push(['Log do aparelho', 'não deu para ler']);
+  if (s.cheio) linhas.push(['Limite', 'o teto de pontos foi atingido']);
+  return linhas;
+}
+
+function avisoDoTrajeto(r, inteiro) {
+  const s = r.resumo;
+  if (s.pontos.filtrados < 2) {
+    const motivo = s.erros.length ? motivoDoTrajeto(s.erros[s.erros.length - 1]) : 'nenhum ponto do GPS chegou';
+    return `O caminho não foi gravado: ${motivo}.`;
+  }
+  if (s.precisao === 'aproximada') return 'A localização parece estar como aproximada: o desenho não vale.';
+  if (!inteiro && s.pontos.exibidos < 2) return 'Corrida curta: sem as pontas, não sobra caminho para mostrar.';
+  if (s.buracos) return `Trajeto parcial: ${s.buracos === 1 ? '1 trecho' : `${s.buracos} trechos`} sem gravação.`;
+  return '';
+}
+
+function desenharTrajeto(c) {
+  const cartao = $('trajeto-cartao');
+  if (!trajetoLigado() || !c || !c.fim) { cartao.hidden = true; return; }
+  cartao.hidden = false;
+  const m = memoriaDoTrajeto();
+  const aviso = $('trajeto-aviso'), quadro = $('trajeto-quadro'), numeros = $('trajeto-numeros');
+  const guardado = gravador().resultado(c.inicio);
+  // Depois de "Voltar para a corrida" e de encerrar de novo, o resultado
+  // guardado e o do primeiro fim: so vale o que foi fechado neste fim.
+  const r = guardado && guardado.resumo.fim === new Date(c.fim).getTime() ? guardado : null;
+  if (!r) {
+    const chave = `${c.inicio}|${c.fim}`;
+    // App reaberto com a corrida ja encerrada e sem resultado: fecha agora.
+    if (m.fechando !== c.inicio && !m.tentados[chave]) fecharTrajeto(c);
+    aviso.textContent = m.fechando === c.inicio ? 'Lendo o trajeto gravado…' : 'Não deu para ler o trajeto gravado.';
+    aviso.hidden = false;
+    quadro.hidden = true;
+    numeros.textContent = '';
+    $('btn-trajeto-inteiro').hidden = true;
+    $('btn-trajeto-enviar').hidden = true;
+    return;
+  }
+
+  const texto = avisoDoTrajeto(r, m.inteiro);
+  aviso.textContent = texto;
+  aviso.hidden = !texto;
+
+  const forma = Trajeto.paraSvg(Trajeto.decodificar(m.inteiro ? r.traco : r.exibido), { largura: 320, altura: 180 });
+  quadro.hidden = !forma;
+  if (forma) {
+    $('trajeto-linha').setAttribute('d', forma.d);
+    $('trajeto-saida').setAttribute('cx', forma.inicio[0]);
+    $('trajeto-saida').setAttribute('cy', forma.inicio[1]);
+    $('trajeto-chegada').setAttribute('x', forma.fim[0] - 5);
+    $('trajeto-chegada').setAttribute('y', forma.fim[1] - 5);
+  }
+
+  numeros.textContent = '';
+  for (const [rotulo, valor, marca] of linhasDoTrajeto(r.resumo)) {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = rotulo;
+    dd.textContent = valor;
+    if (marca === 'google') {
+      // Credito exigido pelo Google quando o dado da rota aparece sem um mapa
+      // dele: o nome "Google Maps", sem traducao.
+      const credito = document.createElement('span');
+      credito.setAttribute('translate', 'no');
+      credito.textContent = 'Google Maps';
+      dd.append(' · ', credito);
+    }
+    numeros.append(dt, dd);
+  }
+
+  const botao = $('btn-trajeto-inteiro');
+  botao.hidden = r.resumo.pontos.traco < 2;
+  botao.textContent = m.inteiro ? 'Ver como sairia no recibo' : 'Ver o traço inteiro';
+  botao.setAttribute('aria-pressed', m.inteiro ? 'true' : 'false');
+  $('btn-trajeto-enviar').hidden = false;
+}
+
+// Texto para ele mandar a quem esta testando: so numeros, nenhuma coordenada.
+function textoDoDiagnosticoDoTrajeto() {
+  const uma = ({ resumo: s }) => {
+    const quando = agoraLocal(new Date(s.inicio));
+    const cabeca = `${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · ${s.plataforma || '?'} · ${Math.max(1, Math.round(s.duracaoS / 60))} min`;
+    return [cabeca, ...linhasDoTrajeto(s).map(([rotulo, valor]) => `  ${rotulo}: ${valor}`)].join('\n');
+  };
+  const lista = Guardado.get('trajeto_historico') || [];
+  return ['Recibo Táxi · trajeto pelo GPS (protótipo)', ...lista.slice(0, 10).map(uma)].join('\n\n');
+}
+
+$('btn-trajeto-inteiro').addEventListener('click', () => {
+  const m = memoriaDoTrajeto();
+  m.inteiro = !m.inteiro;
+  desenharTrajeto(corridaAtual());
+});
+
+$('btn-trajeto-enviar').addEventListener('click', async () => {
+  const texto = textoDoDiagnosticoDoTrajeto();
+  const { Share } = P();
+  try {
+    if (Share) await Share.share({ title: 'Trajeto pelo GPS (protótipo)', text: texto });
+    else await navigator.clipboard.writeText(texto);
+  } catch { /* fechou a folha de compartilhar: nada a fazer */ }
+});
+
+// A corrida apagada leva o traco junto: nem pontos, nem resultado, nem o log
+// do plugin. O historico de numeros (sem coordenadas) fica.
+function descartarTrajeto() {
+  if (!trajetoLigado()) return;
+  const m = memoriaDoTrajeto();
+  m.ultimo = null; m.inteiro = false; m.tentados = {};
+  gravador().descartar().catch(() => {});
+}
+
+// Ao abrir o app e ao voltar para a frente. O sistema pode ter fechado o app
+// com a corrida andando (a gravacao morre junto): retoma, e o intervalo
+// aparece como buraco. Sem corrida, nao pode sobrar traco guardado.
+async function aoVoltarComTrajeto() {
+  if (!trajetoLigado()) return;
+  const c = corridaAtual();
+  const g = gravador();
+  if (!c) {
+    if (Guardado.get('trajeto') || Guardado.get('trajeto_final')) await g.descartar().catch(() => {});
+    return;
+  }
+  if (c.fim) return;
+  if (g.conferirLimite()) return;       // parada de seguranca: quem avisa a tela e o aoPararSozinho
+  if (g.gravando() !== c.inicio) await gravarTrajeto({ retomada: true, pedir: false });
+}
+if (P().App) P().App.addListener('resume', () => { aoVoltarComTrajeto(); });
+setTimeout(aoVoltarComTrajeto, 0);
+
 // ── Localização ────────────────────────────────────────────────────────────
 //
 // So com o app aberto, e so quando o motorista abre a corrida ou toca no alvo:
 // nada em segundo plano. A posicao serve para a origem do recibo e para a
-// estimativa, e nao e guardada em lugar nenhum fora do aparelho.
+// estimativa, e nao e guardada em lugar nenhum fora do aparelho. (O prototipo
+// do trajeto, acima, e a excecao, e so existe com a flag ligada.)
 
 // Rua e numero primeiro: e o que a empresa do passageiro espera ler no recibo.
 function enderecoLegivel(a) {

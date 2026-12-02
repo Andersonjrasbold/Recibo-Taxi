@@ -461,6 +461,29 @@ button:disabled { opacity:.5; }
    e nao no laranja dos avisos de campo. */
 .dica.dica-neutra { color:var(--ambar); font-weight:600; }
 
+/* ── Trajeto pelo GPS (PROTÓTIPO, flag TRAJETO_PROTOTIPO) ───────────────── */
+.trajeto-cartao {
+  margin-top:1.6rem; padding:1.1rem; border-radius:16px;
+  background:var(--coal-soft); border:1px dashed rgba(255,197,49,.4);
+}
+.trajeto-cartao h2 { margin:0 0 .6rem; font-size:1rem; }
+.trajeto-aviso { margin:0 0 .7rem; font-size:.88rem; font-weight:700; color:var(--orange); }
+.trajeto-quadro {
+  border-radius:12px; overflow:hidden;
+  background:rgba(247,245,242,.05); border:1px solid var(--linha);
+}
+.trajeto-quadro svg { display:block; width:100%; height:auto; }
+.trajeto-quadro path { stroke:var(--ambar); stroke-width:3; }
+.trajeto-quadro circle { fill:var(--verde); stroke:var(--coal); stroke-width:2; }
+.trajeto-quadro rect { fill:var(--coral-texto); stroke:var(--coal); stroke-width:2; }
+.trajeto-numeros {
+  display:grid; grid-template-columns:auto 1fr; gap:.3rem .9rem; margin:.8rem 0 .4rem;
+  font-size:.86rem; font-variant-numeric:tabular-nums;
+}
+.trajeto-numeros dt { color:var(--texto-suave); }
+.trajeto-numeros dd { margin:0; font-weight:700; overflow-wrap:anywhere; }
+.trajeto-nota { margin:.6rem 0 0; }
+
 /* ── Caixa (app 1.8) ───────────────────────────────────────────────────── */
 /* Numero de dinheiro sempre com algarismos da mesma largura: na lista, os
    valores de cima e de baixo ficam alinhados e o olho compara de relance. */

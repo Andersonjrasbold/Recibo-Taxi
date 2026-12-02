@@ -23,3 +23,14 @@ window.RC_CHAVES = {
  * arquivo para conferir o envio em qualquer dia.
  */
 window.CAIXA_A_PARTIR = window.CAIXA_A_PARTIR || '2026-12-15T00:00:00-03:00';
+
+/* PROTÓTIPO: gravar o trajeto da corrida pelo GPS, com o Waze ou o Maps na
+ * frente (mobile/www/trajeto.js). DESLIGADO: com false, o app se comporta
+ * exatamente como a 1.8 e nem chama o plugin de localizacao em segundo plano.
+ * So o build interno de teste liga, por cima, sem comitar (veja
+ * mobile/testes/ligar-trajeto.sh). Nada do trajeto vai ao servidor nem ao
+ * recibo: fica no aparelho, no cartao "Trajeto gravado (protótipo)".
+ *
+ * O "||" e para o teste, que liga a flag antes deste arquivo.
+ */
+window.TRAJETO_PROTOTIPO = window.TRAJETO_PROTOTIPO || false;

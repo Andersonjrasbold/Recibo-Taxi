@@ -16,6 +16,9 @@
 -keep class com.revenuecat.purchases.** { *; }
 -keep class com.android.billingclient.** { *; }
 
+# Trajeto pelo GPS (prototipo): servico em primeiro plano e log nativo.
+-keep class com.capgo.capacitor_background_geolocation.** { *; }
+
 # Google Play In-App Review (plugin da comunidade usa a Play Core).
 -keep class com.google.android.play.core.** { *; }
 

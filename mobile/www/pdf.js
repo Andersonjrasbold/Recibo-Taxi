@@ -37,11 +37,6 @@ function bytesLatin1(str) {
   return out;
 }
 
-/** Monta o PDF de um recibo e devolve base64.
- *
- * `qr` sao as linhas da matriz do QR ('1' = modulo escuro), que o app.js
- * monta a partir de `link`. Sem elas o PDF sai sem o QR, como antes.
- */
 // Largura do texto na Helvetica, em pontos, por classe de caractere (em
 // milesimos de em, arredondados para cima a partir da tabela da fonte):
 // maiusculas e largos ~0,72, minusculas ~0,56, digitos 0,56, estreitos
@@ -57,10 +52,11 @@ function larguraDe(texto, tam) {
   }
   return em * tam;
 }
-const cabeNaLinha = (texto, tam) => larguraDe(texto, tam) <= LARGURA_UTIL;
+const cabeNaLinha = (texto, tam, largura = LARGURA_UTIL) => larguraDe(texto, tam) <= largura;
 
-/** Quebra em linhas por palavra; com `maximo` linhas, a ultima leva "…". */
-function quebrarLinhas(texto, tam, maximo = Infinity) {
+/** Quebra em linhas por palavra; com `maximo` linhas, a ultima leva "…".
+ * `largura` e a da coluna, em pontos; sem ela, a da pagina entre as margens. */
+function quebrarLinhas(texto, tam, maximo = Infinity, largura = LARGURA_UTIL) {
   const palavras = String(texto || '').split(/\s+/).filter(Boolean);
   const linhas = [];
   let atual = '';
@@ -69,16 +65,16 @@ function quebrarLinhas(texto, tam, maximo = Infinity) {
     const pedacos = [];
     let pedaco = '';
     for (const ch of palavra) {
-      if (pedaco && !cabeNaLinha(pedaco + ch, tam)) { pedacos.push(pedaco); pedaco = ''; }
+      if (pedaco && !cabeNaLinha(pedaco + ch, tam, largura)) { pedacos.push(pedaco); pedaco = ''; }
       pedaco += ch;
     }
     if (pedaco) pedacos.push(pedaco);
     return pedacos;
   };
   for (const palavra of palavras) {
-    for (const pedaco of (cabeNaLinha(palavra, tam) ? [palavra] : partir(palavra))) {
+    for (const pedaco of (cabeNaLinha(palavra, tam, largura) ? [palavra] : partir(palavra))) {
       const tentativa = atual ? `${atual} ${pedaco}` : pedaco;
-      if (cabeNaLinha(tentativa, tam)) { atual = tentativa; continue; }
+      if (cabeNaLinha(tentativa, tam, largura)) { atual = tentativa; continue; }
       if (atual) linhas.push(atual);
       atual = pedaco;
     }
@@ -87,21 +83,92 @@ function quebrarLinhas(texto, tam, maximo = Infinity) {
   if (linhas.length > maximo) {
     let ultima = linhas[maximo - 1];
     linhas.length = maximo;
-    while (ultima && !cabeNaLinha(ultima + '…', tam)) ultima = ultima.slice(0, -1);
+    while (ultima && !cabeNaLinha(ultima + '…', tam, largura)) ultima = ultima.slice(0, -1);
     linhas[maximo - 1] = ultima.replace(/\s+$/, '') + '…';
   }
   return linhas.length ? linhas : [''];
 }
 
-function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
+/** Duracao da corrida, "35 min" ou "1 h 05 min"; '' sem as duas horas.
+ *
+ * A mesma conta do servidor (duracao_da_corrida, na pagina do recibo):
+ * chegada antes da saida e corrida que virou a meia-noite, e horas iguais nao
+ * dizem quanto durou, entao nao sai nada em vez de "0 min". */
+function duracaoDaCorrida(d) {
+  const ler = (h) => {
+    const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(h || ''));
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  const saida = ler(d && d.hora), chegada = ler(d && d.hora_fim);
+  if (saida === null || chegada === null) return '';
+  let minutos = chegada - saida;
+  if (minutos < 0) minutos += 24 * 60;
+  if (!minutos) return '';
+  const horas = Math.floor(minutos / 60), resto = minutos % 60;
+  if (!horas) return `${resto} min`;
+  return resto ? `${horas} h ${String(resto).padStart(2, '0')} min` : `${horas} h`;
+}
+
+/** Le o cabecalho de um JPEG em base64: { largura, altura, canais } ou null.
+ *
+ * O PDF embute o JPEG como esta (DCTDecode) e precisa declarar o tamanho e o
+ * espaco de cor CERTOS: com o numero errado a imagem some sem erro nenhum. O
+ * logo do motorista vem do servidor ja em RGB, mas o que manda aqui e o
+ * arquivo que esta no aparelho, nao o que alguem disse sobre ele. */
+function dimensoesDoJpeg(base64) {
+  let bin;
+  try { bin = atob(String(base64 || '')); } catch { return null; }
+  if (bin.length < 4 || bin.charCodeAt(0) !== 0xff || bin.charCodeAt(1) !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < bin.length) {
+    if (bin.charCodeAt(i) !== 0xff) return null;
+    const marca = bin.charCodeAt(i + 1);
+    if (marca === 0xff) { i++; continue; }                       // enchimento
+    if (marca === 0xd8 || (marca >= 0xd0 && marca <= 0xd7) || marca === 0x01) { i += 2; continue; }
+    const tamanho = bin.charCodeAt(i + 2) * 256 + bin.charCodeAt(i + 3);
+    // SOF0..SOF15, menos DHT (C4), JPG (C8) e DAC (CC): e onde estao as medidas.
+    if (marca >= 0xc0 && marca <= 0xcf && marca !== 0xc4 && marca !== 0xc8 && marca !== 0xcc) {
+      return {
+        altura: bin.charCodeAt(i + 5) * 256 + bin.charCodeAt(i + 6),
+        largura: bin.charCodeAt(i + 7) * 256 + bin.charCodeAt(i + 8),
+        canais: bin.charCodeAt(i + 9),
+        bytes: bin,
+      };
+    }
+    if (tamanho < 2) return null;
+    i += 2 + tamanho;
+  }
+  return null;
+}
+
+/** Monta o PDF de um recibo e devolve base64.
+ *
+ * `qr` sao as linhas da matriz do QR ('1' = modulo escuro), que o app.js
+ * monta a partir de `link`. Sem elas o PDF sai sem o QR.
+ *
+ * `logo` e o logotipo do motorista ({ base64 } de um JPEG), quando o recibo
+ * saiu com ele e a imagem esta no aparelho; sem ele, ou se o arquivo nao for
+ * um JPEG que o PDF saiba declarar, vai a marca do Recibo Taxi.
+ *
+ * Desenho (app 1.9, o mesmo da pagina do recibo): titulo e codigo, a imagem
+ * no canto, valor e pagamento, a corrida em linha do tempo (saida e chegada,
+ * cada uma com a sua hora), distancia e duracao, passageiro, motorista, QR e
+ * as linhas legais.
+ */
+function pdfDoRecibo(recibo, { link = '', qr = null, logo = null } = {}) {
   const d = recibo.dados, m = recibo.motorista || {};
-  const L = 56;              // margem esquerda
+  const L = 56, R = 539;     // margens esquerda e direita
+  const COL2 = 330;          // inicio da segunda coluna
   let y = 780;               // A4 tem 842 de altura
   const linhas = [];
+  const n2 = (v) => Number(v).toFixed(2);
 
+  const escrever = (t, x, yy, { fonte = 'F1', tam = 11 } = {}) => {
+    linhas.push(`BT /${fonte} ${tam} Tf ${x} ${yy} Td (${escaparPdf(t)}) Tj ET`);
+  };
   const texto = (t, { fonte = 'F1', tam = 11, dx = 0, dy = 18 } = {}) => {
     y -= dy;
-    linhas.push(`BT /${fonte} ${tam} Tf ${L + dx} ${y} Td (${escaparPdf(t)}) Tj ET`);
+    escrever(t, L + dx, y, { fonte, tam });
   };
   // Texto que pode passar da margem: a primeira linha desce `dy`, as outras
   // `entre`. Com `maximo`, o que nao coube termina em "…" — a pagina do
@@ -109,15 +176,27 @@ function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
   const paragrafo = (t, { tam = 12, dy = 14, entre = 13, maximo = 2, fonte = 'F1' } = {}) => {
     quebrarLinhas(t, tam, maximo).forEach((linha, i) => texto(linha, { fonte, tam, dy: i ? entre : dy }));
   };
-  const regua = () => { y -= 10; linhas.push(`${L} ${y} m 539 ${y} l S`); };
+  // Rotulo pequeno em cima e o valor embaixo, numa coluna de `largura` pontos.
+  const campo = (rotulo, valor, x, yRotulo, largura) => {
+    escrever(rotulo.toUpperCase(), x, yRotulo, { fonte: 'F2', tam: 8 });
+    escrever(quebrarLinhas(String(valor || '-'), 12, 1, largura)[0], x, yRotulo - 14, { tam: 12 });
+  };
+  const regua = () => { y -= 10; linhas.push(`${L} ${y} m ${R} ${y} l S`); };
 
-  // Marca no canto superior direito, na altura do titulo. Depende do marca.js
-  // carregado antes; sem ele o PDF sai igual ao de antes, so sem a marca.
+  // Imagem do canto superior direito, numa caixa de 200 x 60 pt, por
+  // contencao: o lado que bater primeiro no limite manda, e ela encosta na
+  // margem direita, centrada na altura. O logo do motorista quando ha; senao a
+  // marca (depende do marca.js carregado antes; sem ele o PDF sai sem imagem).
   const marca = (typeof window !== 'undefined' && window.MARCA_JPEG) || null;
-  if (marca) {
-    const alturaMarca = 60;
-    const larguraMarca = alturaMarca * marca.largura / marca.altura;
-    linhas.push(`q ${larguraMarca.toFixed(2)} 0 0 ${alturaMarca} ${(539 - larguraMarca).toFixed(2)} 752 cm /Im1 Do Q`);
+  const lido = logo && logo.base64 ? dimensoesDoJpeg(logo.base64) : null;
+  const comLogo = !!(lido && lido.largura > 0 && lido.altura > 0 && (lido.canais === 3 || lido.canais === 1));
+  const imagem = comLogo
+    ? { largura: lido.largura, altura: lido.altura, bytes: lido.bytes, cor: lido.canais === 1 ? 'DeviceGray' : 'DeviceRGB' }
+    : (marca ? { largura: marca.largura, altura: marca.altura, bytes: atob(marca.base64), cor: 'DeviceRGB' } : null);
+  if (imagem) {
+    const escala = Math.min(200 / imagem.largura, 60 / imagem.altura);
+    const larg = imagem.largura * escala, alt = imagem.altura * escala;
+    linhas.push(`q ${n2(larg)} 0 0 ${n2(alt)} ${n2(R - larg)} ${n2(752 + (60 - alt) / 2)} cm /Im1 Do Q`);
   }
 
   texto('RECIBO DE CORRIDA', { fonte: 'F2', tam: 18, dy: 10 });
@@ -130,31 +209,70 @@ function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
   const simbolo = d.moeda_simbolo || 'R$';
   const simboloNoPdf = [...simbolo].every(temWinAnsi) ? simbolo : (d.moeda || simbolo);
   texto(`${simboloNoPdf} ${d.valor_exibido}`, { fonte: 'F2', tam: 26, dy: 34 });
+  campo('Pagamento', d.forma_pagamento, COL2, y + 14, R - COL2);
   regua();
 
-  const campos = [
-    // Opcional: sem nome, o recibo nao ganha uma linha "Passageiro: -".
-    ...(d.passageiro ? [['Passageiro', d.passageiro]] : []),
-    // Opcional: quem viaja a trabalho precisa do documento para prestar contas.
-    ...(d.documento_passageiro ? [[d.pais && d.pais !== 'BR' ? 'Documento' : 'CPF/CNPJ', d.documento_passageiro]] : []),
-    // Sem a razao social, o CNPJ nao fecha a despesa na contabilidade.
-    ...(d.razao_social ? [['Razão social', d.razao_social]] : []),
-    ['Data', d.data_exibida || d.data],
-    // Saida e chegada juntas; km quando existe. Sao o que a empresa do
-    // passageiro olha para aprovar a despesa.
-    ['Horário', d.hora && d.hora_fim ? `${d.hora} às ${d.hora_fim}`
-      : d.hora ? `saída ${d.hora}` : d.hora_fim ? `chegada ${d.hora_fim}` : '-'],
-    ['Origem', d.origem],
-    ['Destino', d.destino],
-    ...(d.km ? [['Distância', `${d.km} km`]] : []),
-    ['Pagamento', d.forma_pagamento],
-  ];
-  if (d.observacoes) campos.push(['Observações', d.observacoes]);
+  // A corrida: a data, com a distancia e a duracao ao lado, e depois a saida
+  // e a chegada em linha do tempo. E o que a empresa do passageiro le para
+  // aprovar a despesa.
+  y -= 20;
+  campo('Data da corrida', d.data_exibida || d.data, L, y, COL2 - L - 14);
+  const duracao = duracaoDaCorrida(d);
+  if (d.km) campo('Distância', `${d.km} km`, COL2, y, 100);
+  if (duracao) campo('Duração', duracao, d.km ? COL2 + 110 : COL2, y, 99);
+  y -= 14;
 
-  y -= 6;
-  for (const [rotulo, valor] of campos) {
-    texto(rotulo.toUpperCase(), { fonte: 'F2', tam: 8, dy: 20 });
-    paragrafo(String(valor || '-'));
+  // Os marcadores ficam na margem (bolinha na saida, quadrado na chegada),
+  // ligados por um fio, e o texto segue alinhado com o resto da pagina. Sao
+  // desenhados com curvas e linhas, sem o operador de retangulo, que aqui e
+  // so do QR.
+  const MX = L - 10;            // centro dos marcadores
+  const parada = (rotulo, hora, endereco) => {
+    y -= 24;
+    const topo = y;
+    escrever(hora ? `${hora} · ${rotulo}` : rotulo, L, y, { fonte: 'F2', tam: 10 });
+    paragrafo(String(endereco || '-'), { dy: 15 });
+    return topo;
+  };
+  const ySaida = parada('SAÍDA', d.hora, d.origem);
+  const yChegada = parada('CHEGADA', d.hora_fim, d.destino);
+  const r = 3.5, k = 0.5523 * r, cy = ySaida + 3.5;
+  linhas.push([
+    `${n2(MX + r)} ${n2(cy)} m`,
+    `${n2(MX + r)} ${n2(cy + k)} ${n2(MX + k)} ${n2(cy + r)} ${n2(MX)} ${n2(cy + r)} c`,
+    `${n2(MX - k)} ${n2(cy + r)} ${n2(MX - r)} ${n2(cy + k)} ${n2(MX - r)} ${n2(cy)} c`,
+    `${n2(MX - r)} ${n2(cy - k)} ${n2(MX - k)} ${n2(cy - r)} ${n2(MX)} ${n2(cy - r)} c`,
+    `${n2(MX + k)} ${n2(cy - r)} ${n2(MX + r)} ${n2(cy - k)} ${n2(MX + r)} ${n2(cy)} c f`,
+  ].join(' '));
+  const q0 = yChegada + 0.5, lado = 6.5;
+  linhas.push(`${n2(MX - lado / 2)} ${n2(q0)} m ${n2(MX + lado / 2)} ${n2(q0)} l `
+    + `${n2(MX + lado / 2)} ${n2(q0 + lado)} l ${n2(MX - lado / 2)} ${n2(q0 + lado)} l h f`);
+  linhas.push(`q 0.55 G 0.8 w ${n2(MX)} ${n2(cy - r - 2.5)} m ${n2(MX)} ${n2(q0 + lado + 2.5)} l S Q`);
+
+  // Passageiro: tudo opcional. Sem nome, documento, razao social nem
+  // observacao, o bloco inteiro some (nada de "Passageiro: -").
+  const documento = d.documento_passageiro
+    ? [d.pais && d.pais !== 'BR' ? 'Documento' : 'CPF/CNPJ', d.documento_passageiro] : null;
+  if (d.passageiro || documento || d.razao_social || d.observacoes) {
+    regua();
+    y -= 6;
+    if (d.passageiro || documento) {
+      y -= 16;
+      // Quem viaja a trabalho precisa do documento para prestar contas; sem o
+      // nome, o documento ocupa a primeira coluna.
+      if (d.passageiro) campo('Passageiro', d.passageiro, L, y, documento ? COL2 - L - 14 : R - L);
+      if (documento) campo(documento[0], documento[1], d.passageiro ? COL2 : L, y, R - COL2);
+      y -= 14;
+    }
+    // Sem a razao social, o CNPJ nao fecha a despesa na contabilidade.
+    if (d.razao_social) {
+      texto('RAZÃO SOCIAL', { fonte: 'F2', tam: 8, dy: 20 });
+      paragrafo(String(d.razao_social));
+    }
+    if (d.observacoes) {
+      texto('OBSERVAÇÕES', { fonte: 'F2', tam: 8, dy: 20 });
+      paragrafo(String(d.observacoes));
+    }
   }
 
   regua();
@@ -182,7 +300,7 @@ function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
   // (4 modulos) sobra no papel em volta: o conteudo de cima termina mais alto.
   if (qr && qr.length) {
     const n = qr.length, passo = 3;
-    const x0 = 539 - n * passo, y0 = 92;
+    const x0 = R - n * passo, y0 = 96;
     const quadrados = [];
     qr.forEach((linha, l) => {
       for (let c = 0; c < n;) {
@@ -196,16 +314,19 @@ function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
     });
     linhas.push(`q 0 g ${quadrados.join(' ')} f Q`);
     // A legenda fica a esquerda do QR, em altura fixa — a menos que o texto
-    // de cima (campos longos em duas linhas) ja tenha chegado ali: entao
-    // desce junto. O rodape em y=70 continua folgado.
-    y = Math.min(164, y - 14);
+    // de cima ja tenha chegado ali: entao desce junto. O rodape continua folgado.
+    y = Math.min(168, y - 14);
     texto('Aponte a câmera do celular', { fonte: 'F2', tam: 10, dy: 14 });
     texto('para abrir este recibo online:', { tam: 10, dy: 14 });
     if (link) texto(link, { tam: 8, dy: 14 });
   }
 
-  y = 70;
-  texto('Este recibo não é documento fiscal.', { tam: 8, dy: 0 });
+  // Linhas legais. Com o logo do motorista o recibo nao faz propaganda nossa:
+  // diz so o que a lei pede e de quem e a imagem. A denuncia vai pelo endereco
+  // do proprio recibo, que e onde a pagina online tem o botao.
+  y = 74;
+  texto('Este recibo não é documento fiscal.' + (comLogo ? ' Logotipo enviado pelo motorista.' : ''), { tam: 8, dy: 0 });
+  if (link) texto(`Para denunciar este recibo: ${link}/denunciar`, { tam: 8, dy: 11 });
 
   const fluxo = linhas.join('\n');
 
@@ -213,21 +334,20 @@ function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
     '<</Type/Catalog/Pages 2 0 R>>',
     '<</Type/Pages/Kids[3 0 R]/Count 1>>',
     '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]' +
-      `/Resources<</Font<</F1 4 0 R/F2 5 0 R>>${marca ? '/XObject<</Im1 7 0 R>>' : ''}>>` +
+      `/Resources<</Font<</F1 4 0 R/F2 5 0 R>>${imagem ? '/XObject<</Im1 7 0 R>>' : ''}>>` +
       '/Contents 6 0 R>>',
     '<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>',
     '<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>',
     `<</Length ${fluxo.length}>>\nstream\n${fluxo}\nendstream`,
   ];
-  if (marca) {
+  if (imagem) {
     // JPEG entra no PDF como esta (DCTDecode). atob devolve string binaria,
     // um caractere por byte — o mesmo formato do resto do arquivo, entao os
     // deslocamentos do xref continuam contando certo.
-    const jpeg = atob(marca.base64);
     objetos.push(
-      `<</Type/XObject/Subtype/Image/Width ${marca.largura}/Height ${marca.altura}` +
-      `/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${jpeg.length}>>\n` +
-      `stream\n${jpeg}\nendstream`);
+      `<</Type/XObject/Subtype/Image/Width ${imagem.largura}/Height ${imagem.altura}` +
+      `/ColorSpace/${imagem.cor}/BitsPerComponent 8/Filter/DCTDecode/Length ${imagem.bytes.length}>>\n` +
+      `stream\n${imagem.bytes}\nendstream`);
   }
 
   let pdf = '%PDF-1.4\n';
@@ -248,4 +368,4 @@ function pdfDoRecibo(recibo, { link = '', qr = null } = {}) {
   return btoa(bin);
 }
 
-if (typeof module !== 'undefined') module.exports = { pdfDoRecibo };
+if (typeof module !== 'undefined') module.exports = { pdfDoRecibo, duracaoDaCorrida, dimensoesDoJpeg, quebrarLinhas, larguraDe };

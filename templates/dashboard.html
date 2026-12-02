@@ -246,6 +246,19 @@
         </div>
       </div>
 
+      {# Só quem o dono marcou como afiliado vê. Os valores ficam na página. #}
+      {% if afiliado %}
+      <div class="db-card mt-4">
+        <div class="db-card-header">
+          <h2 class="db-card-title"><i class="bi bi-cash-coin me-2"></i>Programa de afiliados</h2>
+        </div>
+        <p class="mb-3">Veja o seu código, as suas comissões e as regras do programa.</p>
+        <a href="{{ url_for('afiliado') }}" class="btn btn-generate w-100">
+          <i class="bi bi-graph-up-arrow me-2"></i>Abrir minhas comissões
+        </a>
+      </div>
+      {% endif %}
+
       <!-- Indicação -->
       <div class="db-card mt-4">
         <div class="db-card-header">

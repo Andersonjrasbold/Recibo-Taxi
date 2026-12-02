@@ -5667,6 +5667,385 @@ check("limpeza: sem a tabela do Caixa (0022 por aplicar) segue e ainda expira o 
       f"{_r.status_code} {_r.get_json()} {_expirou_cx}")
 A.CAIXA_A_PARTIR_DATA = _portao_cx
 
+# -- Programa de afiliados (migracao 0023) -----------------------------------
+# Regras do Anderson (2026-12-01): comissao so sobre assinatura do Pro com
+# pagamento confirmado; valor fixo, uma vez por indicado (anual ou mensal);
+# estorno desfaz; autoindicacao nao vale; afiliado e quem o painel marca;
+# libera em 30 dias, minimo para pagar; os valores nao aparecem no app.
+print("\n-- Programa de afiliados --")
+_suf_af = os.urandom(3).hex()
+_send_af, _stripe_af_orig, _seg_af = A.send_email, A.get_stripe, os.environ.get("REVENUECAT_WEBHOOK_SECRET")
+with store.pool.connection() as _conn:
+    _cfg_af_antes = dict(_conn.execute(
+        "select annual_cents, monthly_cents, min_payout_cents, release_days, updated_by from public.affiliate_settings where id").fetchone())
+
+
+class _StripeAf:
+    """Stripe de mentira: aceita a assinatura do webhook, e o corpo segue como JSON."""
+    class Webhook:
+        @staticmethod
+        def construct_event(payload, sig, secret):
+            return None
+
+    class Subscription:
+        @staticmethod
+        def modify(*a, **k):
+            return None
+
+
+A.send_email = lambda *a, **k: True
+A.get_stripe = lambda: _StripeAf
+os.environ["REVENUECAT_WEBHOOK_SECRET"] = "segredo-de-teste-123"
+try:
+    _n_af = [0]
+
+    def _conta_af(nome, codigo="", mesma_pessoa=False, completo=""):
+        """Conta nova; por padrao com CPF e WhatsApp proprios (o novo_cliente da a todos os mesmos).
+        Os indicados levam um nome que nao existe em mais nada, para a pagina do afiliado ser conferida."""
+        _n_af[0] += 1
+        email = f"af-{nome}-{_suf_af}@teste.invalid"
+        c = A.app.test_client()
+        c.post("/cadastro", data={"nome_completo": completo or f"Zulmira{nome.capitalize()} Indicada", "email": email,
+                                  "senha": "senha12345", "whatsapp": "11999998888", "cpf": "11144477735",
+                                  "uf": "SP", "cidade": "São Paulo", "placa": "abc1d23", "indicacao": codigo})
+        u = store.get_user_by_email(email)
+        if not mesma_pessoa:
+            store.update_user(u["_id"], {"cpf": f"9000000{_n_af[0]:04d}", "whatsapp": f"219{_n_af[0]:08d}"})
+        return c, store.get_user_by_email(email)
+
+    def _rc_af(tipo, did, **extra):
+        evento = {"type": tipo, "id": f"teste-suite-af-{_suf_af}-{os.urandom(3).hex()}", "app_user_id": did,
+                  "store": "APP_STORE", "environment": "PRODUCTION",
+                  "product_id": "br.com.recibotaxi.app.pro.mensal", "price_in_purchased_currency": 9.9,
+                  "currency": "BRL", "purchased_at_ms": int(time.time() * 1000), **extra}
+        r = A.app.test_client().post("/webhook/revenuecat", headers={"Authorization": "Bearer segredo-de-teste-123"},
+                                     json={"event": evento})
+        return (r.get_json() or {}).get("resultado", ""), evento
+
+    def _stripe_af(tipo, obj, livemode=True):
+        corpo = {"id": f"teste-suite-af-{_suf_af}-{os.urandom(3).hex()}", "type": tipo, "livemode": livemode,
+                 "created": int(time.time()), "data": {"object": obj}}
+        return A.app.test_client().post("/webhook/stripe", data=json.dumps(corpo), content_type="application/json",
+                                        headers={"Stripe-Signature": "t=1,v1=x"}).status_code
+
+    def _comissoes_af(afiliado_id):
+        with store.pool.connection() as conn:
+            return [dict(l) for l in conn.execute(
+                "select * from public.affiliate_commissions where affiliate_id = %s order by created_at",
+                (afiliado_id,)).fetchall()]
+
+    def _comissao_de(indicado_id):
+        with store.pool.connection() as conn:
+            l = conn.execute("select * from public.affiliate_commissions where referred_id = %s", (indicado_id,)).fetchone()
+        return dict(l) if l else None
+
+    def _ultimo_resultado(did):
+        with store.pool.connection() as conn:
+            l = conn.execute("select outcome from public.billing_events where driver_id = %s order by received_at desc limit 1",
+                             (did,)).fetchone()
+        return l["outcome"] if l else ""
+
+    # O futuro afiliado: conta comum, com o CPF e o WhatsApp padrao da suite.
+    _caf, _af = _conta_af("parceiro", mesma_pessoa=True, completo="Paulo Parceiro")
+    _caf.get("/indicar")
+    _cod_af = store.get_user_by_email(_af["email"])["referral_code"]
+    check("afiliados: quem nao e afiliado recebe 404 em /afiliado", _caf.get("/afiliado").status_code == 404)
+    check("afiliados: sem login, /afiliado manda entrar",
+          A.app.test_client().get("/afiliado").status_code == 302)
+    check("afiliados: o painel de quem nao e afiliado nao fala do programa",
+          "Programa de afiliados" not in _caf.get("/dashboard").get_data(as_text=True))
+
+    # Indicado de quem (ainda) nao e afiliado: paga e nao nasce comissao.
+    _, _r0 = _conta_af("antes", _cod_af)
+    check("afiliados: o cadastro com o codigo liga o indicado a quem indicou", _r0["referred_by"] == _af["_id"])
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r0["_id"])
+    check("afiliados: indicado de quem nao e afiliado nao gera comissao",
+          _res == "pro" and not _comissoes_af(_af["_id"]), _res)
+
+    # O painel marca o afiliado.
+    _email_adm_af = f"admin-af-{_suf_af}@teste.invalid"
+    store.upsert_admin(_email_adm_af, _gph("senha-da-suite-123"))
+    _cadm_af = A.app.test_client()
+    _cadm_af.post("/admin/login", data={"email": _email_adm_af, "senha": "senha-da-suite-123"},
+                  environ_base={"REMOTE_ADDR": "203.0.113.253"})
+    with _cadm_af.session_transaction() as _s_af:
+        _csrf_af = _s_af.get("admin_csrf", "")
+    check("afiliados: marcar sem csrf da 400",
+          _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"afiliado": "1"}).status_code == 400
+          and A.afiliado_desde(_af["_id"]) is None)
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    _desde_af = A.afiliado_desde(_af["_id"])
+    _ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
+    check("afiliados: o painel marca o afiliado e a ficha mostra",
+          r.status_code == 302 and _desde_af is not None and "Desmarcar afiliado" in _ficha_af, r.status_code)
+    _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    check("afiliados: marcar de novo nao muda a data", A.afiliado_desde(_af["_id"]) == _desde_af)
+    # A Stripe carimba o evento em segundos inteiros, e a suite marca e "paga"
+    # dentro do mesmo segundo: a marca recua um pouco para o pagamento vir depois.
+    with store.pool.connection() as _conn:
+        _conn.execute("update public.drivers set affiliate_since = affiliate_since - interval '5 seconds' where id = %s",
+                      (_af["_id"],))
+    check("afiliados: a ficha de quem nao e afiliado oferece marcar",
+          "Marcar como afiliado" in _cadm_af.get(f"/admin/motoristas/{_r0['_id']}").get_data(as_text=True))
+    check("afiliados: o afiliado abre /afiliado e o painel dele ganha o atalho",
+          _caf.get("/afiliado").status_code == 200
+          and "Programa de afiliados" in _caf.get("/dashboard").get_data(as_text=True))
+
+    # Quem ja pagava antes de o indicador virar afiliado: a renovacao nao conta.
+    _res, _ = _rc_af("RENEWAL", _r0["_id"])
+    check("afiliados: renovacao de quem ja pagava antes nao gera comissao (nao e o primeiro pagamento)",
+          "não é o primeiro pagamento" in _res and not _comissoes_af(_af["_id"]), _res)
+    # Evento que chega atrasado, de uma compra feita antes da marca.
+    _, _r0b = _conta_af("atrasado", _cod_af)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r0b["_id"], purchased_at_ms=int((time.time() - 2 * 86400) * 1000))
+    check("afiliados: pagamento anterior a marca de afiliado nao gera comissao",
+          "virou afiliado depois do pagamento" in _res and not _comissoes_af(_af["_id"]), _res)
+
+    # Mensal pela loja: R$ 5, uma vez so.
+    _cr1, _r1 = _conta_af("mensal", _cod_af)
+    _res, _ev1 = _rc_af("INITIAL_PURCHASE", _r1["_id"], original_transaction_id=f"otx-{_suf_af}-1")
+    _c1 = _comissao_de(_r1["_id"]) or {}
+    check("afiliados: assinatura mensal paga gera R$ 5,00, pendente, para o afiliado",
+          _c1.get("amount_cents") == 500 and _c1.get("cycle") == "mensal" and _c1.get("status") == "pendente"
+          and str(_c1.get("affiliate_id")) == _af["_id"] and _c1.get("source") == "revenuecat"
+          and "comissão de afiliado: R$ 5,00" in _res, f"{_res} {_c1}")
+    check("afiliados: a comissao libera 30 dias depois do pagamento",
+          _c1 and abs((_c1["release_at"] - _c1["payment_at"]).total_seconds() - 30 * 86400) < 5
+          and A.estado_da_comissao(_c1) == "a_liberar", str(_c1.get("release_at")))
+    A.app.test_client().post("/webhook/revenuecat", headers={"Authorization": "Bearer segredo-de-teste-123"},
+                             json={"event": _ev1})
+    _res, _ = _rc_af("RENEWAL", _r1["_id"], original_transaction_id=f"otx-{_suf_af}-1")
+    check("afiliados: webhook repetido e renovacao nao criam outra comissao (uma por indicado)",
+          len(_comissoes_af(_af["_id"])) == 1 and "comissão de afiliado" not in _res, _res)
+
+    # O que nao e pagamento: periodo de teste, valor zero, sandbox, produto de outro app.
+    _, _r1b = _conta_af("gratis", _cod_af)
+    for _extra, _rot in (({"period_type": "TRIAL"}, "periodo de teste"), ({"price_in_purchased_currency": 0}, "valor zero"),
+                         ({"product_id": "com.outroapp.pro"}, "produto de outro app")):
+        _rc_af("INITIAL_PURCHASE", _r1b["_id"], **_extra)
+        check(f"afiliados: {_rot} nao gera comissao", _comissao_de(_r1b["_id"]) is None)
+
+    # Anual pela Stripe (assinatura): R$ 9.
+    _, _r2 = _conta_af("anual", _cod_af)
+    _obj2 = {"id": f"cs_af2_{_suf_af}", "customer": f"cus_af2_{_suf_af}", "subscription": f"sub_af2_{_suf_af}",
+             "payment_status": "paid", "amount_total": 5990, "currency": "brl",
+             "metadata": {"user_id": _r2["_id"], "plan": "pro", "ciclo": "anual"}}
+    check("afiliados: evento da Stripe em modo de teste nao gera comissao",
+          _stripe_af("checkout.session.completed", _obj2, livemode=False) == 200 and _comissao_de(_r2["_id"]) is None)
+    store.update_user(_r2["_id"], {"plan": "free", "stripe_subscription_id": None, "subscription_status": "inactive"})
+    _st = _stripe_af("checkout.session.completed", _obj2)
+    _c2 = _comissao_de(_r2["_id"]) or {}
+    check("afiliados: assinatura anual paga na Stripe gera R$ 9,00",
+          _st == 200 and _c2.get("amount_cents") == 900 and _c2.get("cycle") == "anual" and _c2.get("source") == "stripe"
+          and "comissão de afiliado: R$ 9,00" in _ultimo_resultado(_r2["_id"]), f"{_st} {_c2}")
+    _, _r2b = _conta_af("cupomcem", _cod_af)
+    _stripe_af("checkout.session.completed", dict(_obj2, id=f"cs_af2b_{_suf_af}", customer=f"cus_af2b_{_suf_af}",
+                                                  subscription=f"sub_af2b_{_suf_af}", amount_total=0,
+                                                  metadata={"user_id": _r2b["_id"], "plan": "pro", "ciclo": "anual"}))
+    check("afiliados: checkout de valor zero na Stripe nao gera comissao", _comissao_de(_r2b["_id"]) is None)
+
+    # Anual pago uma vez (Pix ou cartao): tambem R$ 9, e so na passagem que libera o Pro.
+    _, _r3 = _conta_af("pix", _cod_af)
+    _obj3 = {"id": f"cs_af3_{_suf_af}", "customer": f"cus_af3_{_suf_af}", "mode": "payment", "payment_status": "paid",
+             "payment_intent": f"pi_af3_{_suf_af}", "amount_total": 5990, "currency": "brl",
+             "metadata": {"user_id": _r3["_id"], "modo": "prepago", "plan": "pro_anual_pix"}}
+    _stripe_af("checkout.session.completed", dict(_obj3, payment_status="unpaid"))
+    check("afiliados: Pix ainda nao pago nao gera comissao", _comissao_de(_r3["_id"]) is None)
+    _stripe_af("checkout.session.async_payment_succeeded", _obj3)
+    _stripe_af("checkout.session.completed", _obj3)
+    _c3 = _comissao_de(_r3["_id"]) or {}
+    check("afiliados: anual pago uma vez gera R$ 9,00, uma comissao so, com a referencia do pagamento",
+          _c3.get("amount_cents") == 900 and _c3.get("payment_ref") == f"pi_af3_{_suf_af}"
+          and sum(1 for c in _comissoes_af(_af["_id"]) if str(c["referred_id"]) == _r3["_id"]) == 1, str(_c3))
+
+    # Autoindicacao e conta interna.
+    _, _r4 = _conta_af("euproprio", _cod_af, mesma_pessoa=True)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r4["_id"])
+    check("afiliados: indicado com o CPF do afiliado e autoindicacao e nao gera comissao",
+          "autoindicação" in _res and _comissao_de(_r4["_id"]) is None, _res)
+    _base_mp = {"_id": "a", "cpf": "111.444.777-35", "email": "A@x.com", "whatsapp": "(11) 99999-8888"}
+    check("afiliados: mesma pessoa por CPF, e-mail ou WhatsApp (com ou sem 55), e so por eles",
+          A.mesma_pessoa(_base_mp, {"_id": "b", "cpf": "11144477735"})
+          and A.mesma_pessoa(_base_mp, {"_id": "b", "email": " a@X.com "})
+          and A.mesma_pessoa(_base_mp, {"_id": "b", "whatsapp": "+55 11 99999-8888"})
+          and A.mesma_pessoa(_base_mp, dict(_base_mp))
+          and not A.mesma_pessoa(_base_mp, {"_id": "b", "cpf": "52998224725", "email": "b@x.com", "whatsapp": "11988887777"})
+          and not A.mesma_pessoa({"_id": "a"}, {"_id": "b"}))
+    _, _r5 = _conta_af("interna", _cod_af)
+    A.auth_marcar_conta_interna(_r5["_id"], True)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r5["_id"])
+    check("afiliados: conta interna nao gera comissao", "conta interna" in _res and _comissao_de(_r5["_id"]) is None, _res)
+
+    # Estorno ANTES de pagar: reembolso na loja desfaz; cancelamento comum e
+    # reembolso de uma renovacao (outra cobranca) nao.
+    _, _r6 = _conta_af("fica", _cod_af)
+    _rc_af("INITIAL_PURCHASE", _r6["_id"])
+    _res, _ = _rc_af("CANCELLATION", _r6["_id"], cancel_reason="UNSUBSCRIBE")
+    _res2, _ = _rc_af("CANCELLATION", _r6["_id"], cancel_reason="CUSTOMER_SUPPORT",
+                      purchased_at_ms=int((time.time() + 40 * 86400) * 1000))
+    check("afiliados: cancelamento comum e reembolso de uma renovacao nao desfazem a comissao",
+          (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente" and "estornada" not in _res + _res2, _res + _res2)
+    _res, _ = _rc_af("CANCELLATION", _r1["_id"], cancel_reason="CUSTOMER_SUPPORT",
+                     purchased_at_ms=_ev1["purchased_at_ms"])
+    _c1 = _comissao_de(_r1["_id"]) or {}
+    check("afiliados: reembolso do pagamento de origem na loja estorna a comissao",
+          _c1.get("status") == "estornada" and _c1.get("paid_at") is None and A.estado_da_comissao(_c1) == "estornada"
+          and "comissão de afiliado estornada" in _res, _res)
+
+    # Liberacao, minimo e pagamento.
+    _tot = A.somar_comissoes(A.comissoes_do_afiliado(_af["_id"]))
+    check("afiliados: os totais separam a liberar, liberado, pago e estornadas",
+          _tot == {"assinaturas": 3, "a_liberar": 2300, "liberado": 0, "pago": 0, "estornadas": 1, "estornado_pago": 0},
+          str(_tot))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel lista o afiliado, os valores e nao oferece pagar sem nada liberado",
+          _af["email"] in _pg_adm and "Valores do programa" in _pg_adm and 'value="9,00"' in _pg_adm
+          and "Marcar como pago" not in _pg_adm and 'href="/admin/afiliados"' in _pg_adm)
+    with store.pool.connection() as _conn:
+        _conn.execute("""update public.affiliate_commissions set release_at = now() - interval '1 minute'
+                          where referred_id = any(%s::uuid[])""", ([_r2["_id"], _r3["_id"]],))
+    check("afiliados: depois do prazo a comissao fica liberada",
+          A.estado_da_comissao(_comissao_de(_r2["_id"])) == "liberada"
+          and A.somar_comissoes(A.comissoes_do_afiliado(_af["_id"]))["liberado"] == 1800)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "1800"},
+                      follow_redirects=True)
+    check("afiliados: abaixo do minimo de R$ 50,00 o painel nao marca como pago",
+          "não chegou ao mínimo" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente"
+          and "Marcar como pago" not in r.get_data(as_text=True) and "para o mínimo" in r.get_data(as_text=True))
+    check("afiliados: mudar os valores sem csrf da 400",
+          _cadm_af.post("/admin/afiliados/config", data={"anual": "12", "mensal": "5", "minimo": "15", "dias": "30"}).status_code == 400)
+    r = _cadm_af.post("/admin/afiliados/config", data={"csrf": _csrf_af, "anual": "abc", "mensal": "5", "minimo": "15", "dias": "30"},
+                      follow_redirects=True)
+    check("afiliados: valor que nao e numero nao muda nada",
+          "Nada foi alterado" in r.get_data(as_text=True) and A.config_de_afiliados()["annual_cents"] == _cfg_af_antes["annual_cents"])
+    _cadm_af.post("/admin/afiliados/config", data={"csrf": _csrf_af, "anual": "12,00", "mensal": "6,50", "minimo": "15", "dias": "45"})
+    _cfg_novo = A.config_de_afiliados()
+    check("afiliados: o painel muda os valores do programa e guarda quem mudou",
+          (_cfg_novo["annual_cents"], _cfg_novo["monthly_cents"], _cfg_novo["min_payout_cents"], _cfg_novo["release_days"])
+          == (1200, 650, 1500, 45) and _cfg_novo["updated_by"] == _email_adm_af, str(_cfg_novo))
+    check("afiliados: comissao que ja existia guarda o valor do dia em que nasceu",
+          (_comissao_de(_r2["_id"]) or {}).get("amount_cents") == 900)
+    _, _r7 = _conta_af("valornovo", _cod_af)
+    _stripe_af("checkout.session.completed", dict(_obj2, id=f"cs_af7_{_suf_af}", customer=f"cus_af7_{_suf_af}",
+                                                  subscription=f"sub_af7_{_suf_af}",
+                                                  metadata={"user_id": _r7["_id"], "plan": "pro", "ciclo": "anual"}))
+    _c7 = _comissao_de(_r7["_id"]) or {}
+    check("afiliados: comissao nova nasce com o valor e o prazo novos",
+          _c7.get("amount_cents") == 1200
+          and abs((_c7["release_at"] - _c7["payment_at"]).total_seconds() - 45 * 86400) < 5, str(_c7))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: com o liberado no minimo, o painel oferece marcar como pago",
+          "Marcar como pago" in _pg_adm and 'name="total" value="1800"' in _pg_adm and "Já fiz o Pix de R$ 18,00" in _pg_adm)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "total": "1800"}, follow_redirects=True)
+    check("afiliados: sem confirmar o Pix, nada e marcado",
+          "Marque a caixa" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente")
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "900"},
+                      follow_redirects=True)
+    check("afiliados: se o valor liberado mudou desde a tela, nada e marcado",
+          "mudou desde que a página abriu" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente")
+    check("afiliados: marcar como pago sem csrf da 400",
+          _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"confirmo": "1", "total": "1800"}).status_code == 400)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "1800"},
+                      follow_redirects=True)
+    _c2, _c3 = _comissao_de(_r2["_id"]) or {}, _comissao_de(_r3["_id"]) or {}
+    check("afiliados: marcar como pago paga as liberadas, grava quem e quando, e deixa as outras",
+          _c2.get("status") == _c3.get("status") == "paga" and _c2.get("paid_by") == _email_adm_af and _c2.get("paid_at")
+          and (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente"
+          and "2 comissão(ões) marcada(s) como paga(s): R$ 18,00" in r.get_data(as_text=True), r.get_data(as_text=True)[:200])
+
+    # Estorno DEPOIS de pagar: fica registrado a parte.
+    _ch2 = {"id": f"ch_af2_{_suf_af}", "customer": f"cus_af2_{_suf_af}", "amount": 5990, "amount_refunded": 2000,
+            "refunded": False, "created": int(time.time())}
+    _stripe_af("charge.refunded", _ch2)
+    check("afiliados: estorno parcial na Stripe nao desfaz a comissao", (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True), livemode=False)
+    check("afiliados: estorno em modo de teste nao desfaz a comissao", (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True, created=int(time.time()) - 60 * 86400))
+    check("afiliados: estorno de outra cobranca do mesmo cliente nao desfaz a comissao",
+          (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True))
+    _c2 = _comissao_de(_r2["_id"]) or {}
+    check("afiliados: estorno total do pagamento de origem, depois de pago, vira estornada-depois-de-paga",
+          _c2.get("status") == "estornada" and _c2.get("paid_at") and A.estado_da_comissao(_c2) == "estornada_paga"
+          and "comissão de afiliado estornada" in _ultimo_resultado(_r2["_id"]), str(_c2))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel avisa o que foi estornado depois de pago",
+          "estornada depois de paga" in _pg_adm and "R$ 9,00 em comissão estornada depois de paga" in _pg_adm)
+    # Estorno pela referencia do pagamento, com a conta do indicado ja excluida.
+    with store.pool.connection() as _conn:
+        _conn.execute("update public.affiliate_commissions set referred_id = null where id = %s", (_c3["id"],))
+    _stripe_af("charge.refunded", {"id": f"ch_af3_{_suf_af}", "payment_intent": f"pi_af3_{_suf_af}", "amount": 5990,
+                                   "amount_refunded": 5990, "refunded": True, "created": int(time.time())})
+    with store.pool.connection() as _conn:
+        _c3 = dict(_conn.execute("select * from public.affiliate_commissions where id = %s", (_c3["id"],)).fetchone())
+    check("afiliados: o estorno acha a comissao pela referencia do pagamento quando o indicado ja nao existe",
+          _c3["status"] == "estornada" and _c3["reversed_reason"] == "estorno na Stripe", str(_c3))
+    # Estorno a mao, pelo painel.
+    _c6 = _comissao_de(_r6["_id"])
+    r = _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"csrf": _csrf_af}, follow_redirects=True)
+    check("afiliados: estornar pelo painel pede confirmacao",
+          "Marque a caixa" in r.get_data(as_text=True) and (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente")
+    check("afiliados: estornar pelo painel sem csrf da 400",
+          _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"confirmo": "1"}).status_code == 400)
+    r = _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"csrf": _csrf_af, "confirmo": "1"},
+                      follow_redirects=True)
+    _c6 = _comissao_de(_r6["_id"]) or {}
+    check("afiliados: o painel estorna a comissao a mao e grava quem estornou",
+          _c6.get("status") == "estornada" and _email_adm_af in _c6.get("reversed_reason", "")
+          and "estornada" in r.get_data(as_text=True))
+
+    # A pagina do afiliado: valores de hoje, numeros, e nada do indicado.
+    _pg_af = _caf.get("/afiliado").get_data(as_text=True)
+    check("afiliados: a pagina mostra o codigo, o link, os valores de hoje e as regras",
+          f'value="{_cod_af}"' in _pg_af and f"/i/{_cod_af}" in _pg_af and "R$ 12,00" in _pg_af and "R$ 6,50" in _pg_af
+          and "R$ 15,00" in _pg_af and "45 dias" in _pg_af and "Como funciona" in _pg_af and "wa.me/?text=" in _pg_af)
+    check("afiliados: a pagina mostra as comissoes com data, plano, valor e situacao",
+          "Suas comissões" in _pg_af and "Anual" in _pg_af and "Mensal" in _pg_af and "libera em" in _pg_af
+          and "cancelada (pagamento estornado)" in _pg_af)
+    _dados_indicados = [v for u in (_r0, _r0b, _r1, _r1b, _r2, _r2b, _r3, _r4, _r5, _r6, _r7)
+                        for v in (u["email"], u["_id"], u["cpf"], u["whatsapp"])] + ["Zulmira", "Indicada"]
+    check("afiliados: a pagina do afiliado nao mostra nome, e-mail, id, CPF nem WhatsApp de nenhum indicado",
+          not [v for v in _dados_indicados if v and v != _af["cpf"] and v != _af["whatsapp"] and v in _pg_af],
+          str([v for v in _dados_indicados if v and v in _pg_af][:3]))
+    check("afiliados: a pagina do afiliado nao vai para a busca e o script leva nonce",
+          'content="noindex, nofollow"' in _pg_af and "<script nonce=" in _pg_af)
+    with A.app.test_request_context(base_url="https://www.recibotaxi.com.br"):
+        _msg_af = A.mensagem_de_afiliado(_af, _cod_af)
+    check("afiliados: a mensagem pronta diz que e parceria e nao promete mes de Pro",
+          "sou parceiro do app" in _msg_af and "mês de Pro" not in _msg_af and f"/i/{_cod_af}" in _msg_af, _msg_af)
+
+    # Os valores nao aparecem no app: nem na sessao que ele le, nem no codigo dele.
+    _sess_af = json.dumps(_caf.get("/api/sessao").get_json() or {}, ensure_ascii=False).lower()
+    check("afiliados: a sessao do app nao traz nada do programa",
+          "afiliad" not in _sess_af and "comiss" not in _sess_af and "affiliate" not in _sess_af, _sess_af[:120])
+    _app_af = "".join(io.open(f"mobile/www/{_f}", encoding="utf-8").read().lower()
+                      for _f in ("app.js", "index.html", "caixa.js", "config.js"))
+    check("afiliados: o codigo do app nao fala em afiliado nem em comissao",
+          "afiliad" not in _app_af and "comiss" not in _app_af)
+
+    # Desmarcar: ele deixa de ver a pagina; o painel continua mostrando o que ficou.
+    _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "0"})
+    check("afiliados: desmarcado, o motorista perde a pagina e os indicados novos nao geram comissao",
+          A.afiliado_desde(_af["_id"]) is None and _caf.get("/afiliado").status_code == 404)
+    _, _r8 = _conta_af("depois", _cod_af)
+    _rc_af("INITIAL_PURCHASE", _r8["_id"])
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel continua listando o desmarcado com as comissoes dele",
+          _comissao_de(_r8["_id"]) is None and _af["email"] in _pg_adm and "(desmarcado)" in _pg_adm)
+finally:
+    A.send_email, A.get_stripe = _send_af, _stripe_af_orig
+    if _seg_af is None:
+        os.environ.pop("REVENUECAT_WEBHOOK_SECRET", None)
+    else:
+        os.environ["REVENUECAT_WEBHOOK_SECRET"] = _seg_af
+    with store.pool.connection() as _conn:
+        _conn.execute("""update public.affiliate_settings set annual_cents = %(annual_cents)s,
+                           monthly_cents = %(monthly_cents)s, min_payout_cents = %(min_payout_cents)s,
+                           release_days = %(release_days)s, updated_by = %(updated_by)s where id""", _cfg_af_antes)
+check("afiliados: os valores do programa voltaram ao que eram antes da suite",
+      {k: A.config_de_afiliados()[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")}
+      == {k: _cfg_af_antes[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")})
+
 print("\n-- Data API fechada --")
 with A.get_store().pool.connection() as _conn:
     _sem_rls = [l["relname"] for l in _conn.execute(

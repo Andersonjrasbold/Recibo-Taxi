@@ -511,6 +511,15 @@ INDICACAO_ALFABETO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # sem 0/O, 1/I
 # Aberturas da página do convite (/i/CÓDIGO) por IP e dia. Ver a rota.
 CONVITE_DIARIO_LIMITE_IP = 300
 INDICACAO_TAMANHO = 6
+# Programa de afiliados (migração 0023): comissão em dinheiro para quem o dono
+# marca como afiliado no /admin. Os valores que VALEM são os da tabela
+# affiliate_settings, editada no painel; estes são só o padrão (e o que vale
+# enquanto a migração não foi aplicada). Em centavos de real.
+AFILIADO_PADRAO = {"annual_cents": 900, "monthly_cents": 500, "min_payout_cents": 5000, "release_days": 30}
+# O estorno só desfaz a comissão quando é do pagamento que a gerou: a cobrança
+# estornada tem de ser de até tantos dias do pagamento de origem. Estorno de
+# uma renovação, meses depois, não tira a comissão do primeiro pagamento.
+AFILIADO_JANELA_DO_ESTORNO = timedelta(days=3)
 # Pro que não é assinatura: vive em drivers.pro_until e o cron rebaixa.
 # "cortesia" é o Pro liberado pelo painel /admin (parceria com cooperativa,
 # teste com um criador): mesma mecânica do pré-pago, sem pagamento nem indicação.
@@ -3273,6 +3282,7 @@ def dashboard():
         valor_exemplo=formatar_numero(0, casas),
         pro_until=_instante(g.user.get("pro_until")) if g.user.get("subscription_status") in STATUS_PREPAGO else None,
         prepago=g.user.get("subscription_status") in STATUS_PREPAGO,
+        afiliado=bool(afiliado_desde(g.user["_id"])),
         assina_na_loja=assina_pela_loja(g.user),
     )
 
@@ -3689,6 +3699,265 @@ def resumo_de_indicacoes(usuario: dict) -> dict:
     }
 
 
+# ── Programa de afiliados (migração 0023) ────────────────────────────────────
+#
+# Afiliado é o motorista que o dono marca no /admin. Ele usa o código de
+# indicação que todo motorista já tem: quem se cadastra com o código fica com
+# referred_by apontando para ele. A comissão nasce no PRIMEIRO pagamento
+# confirmado do Pro desse indicado, uma vez só, com o valor do dia. Nada disto
+# aparece no app: os valores ficam só no site (/afiliado) e no painel, para o
+# dono mudar quando quiser sem versão nova.
+#
+# Tudo aqui tolera a migração ainda não aplicada: sem as colunas e as tabelas,
+# ninguém é afiliado e nenhuma comissão nasce.
+
+def config_de_afiliados() -> dict:
+    """Valores do programa: os do painel (affiliate_settings) ou o padrão."""
+    cfg = dict(AFILIADO_PADRAO, updated_at=None, updated_by="")
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                """select annual_cents, monthly_cents, min_payout_cents, release_days, updated_at, updated_by
+                     from public.affiliate_settings where id""").fetchone()
+        if linha:
+            cfg.update(dict(linha))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("valores do programa de afiliados indisponíveis: %s", exc)
+    return cfg
+
+
+def afiliado_desde(driver_id) -> datetime | None:
+    """Desde quando o motorista é afiliado; None se não é (ou sem a migração)."""
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                "select affiliate_since from public.drivers where id = %s", (str(driver_id),)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("não consegui ler a marca de afiliado de %s: %s", driver_id, exc)
+        return None
+    return _instante(linha["affiliate_since"]) if linha and linha["affiliate_since"] else None
+
+
+def reais_de_centavos(centavos) -> str:
+    """900 → "R$ 9,00"."""
+    return filtro_brl((centavos or 0) / 100)
+
+
+def _so_digitos(valor) -> str:
+    return re.sub(r"\D", "", str(valor or ""))
+
+
+def mesma_pessoa(a: dict, b: dict) -> bool:
+    """Quem indicou e quem foi indicado são a mesma pessoa? (autoindicação)
+
+    Mesma conta, mesmo CPF, mesmo e-mail ou mesmo WhatsApp (pelos dez últimos
+    dígitos, para o número com e sem o 55 na frente dar no mesmo).
+    """
+    if str(a.get("_id")) == str(b.get("_id")):
+        return True
+    cpf_a, cpf_b = _so_digitos(a.get("cpf")), _so_digitos(b.get("cpf"))
+    if cpf_a and cpf_a == cpf_b:
+        return True
+    email_a, email_b = normalize_email(a.get("email") or ""), normalize_email(b.get("email") or "")
+    if email_a and email_a == email_b:
+        return True
+    fone_a, fone_b = _so_digitos(a.get("whatsapp"))[-10:], _so_digitos(b.get("whatsapp"))[-10:]
+    return len(fone_a) == 10 and fone_a == fone_b
+
+
+# O que conta como pagamento de verdade no registro de cobranças: compra ou
+# renovação cobrada pela loja, ou checkout da Stripe que liberou o Pro, sempre
+# em produção. Cortesia, mês de indicação e sandbox não passam por aqui.
+_PAGAMENTO_REAL_SQL = """
+    environment = 'PRODUCTION' and (
+      (source = 'revenuecat' and type in ('INITIAL_PURCHASE', 'RENEWAL', 'NON_RENEWING_PURCHASE')
+         and coalesce(price, 0) > 0)
+      or (source = 'stripe'
+         and type in ('checkout.session.completed', 'checkout.session.async_payment_succeeded')
+         and outcome like 'pro%%'))"""
+
+
+def registrar_comissao_de_afiliado(indicado: dict | None, ciclo: str, *, source: str, event_id: str = "",
+                                   payment_ref: str = "", pago_em: datetime | None = None) -> str:
+    """Pagamento confirmado do Pro de um indicado: nasce a comissão do afiliado.
+
+    Devolve o que aconteceu, para o registro do evento de cobrança: "" quando
+    quem indicou não é afiliado (o caso comum), "comissão de afiliado: R$ 9,00"
+    ou "sem comissão: <motivo>". Nunca derruba o webhook: o plano do motorista
+    já mudou, e a origem reenviaria o evento para sempre.
+    """
+    try:
+        return _comissao_de_afiliado(indicado, ciclo, source, str(event_id or ""), str(payment_ref or ""), pago_em)
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("comissão de afiliado não registrada (indicado %s): %s",
+                             (indicado or {}).get("_id"), exc)
+        return ""
+
+
+def _comissao_de_afiliado(indicado: dict | None, ciclo: str, source: str, event_id: str,
+                          payment_ref: str, pago_em: datetime | None) -> str:
+    if not indicado or not indicado.get("referred_by"):
+        return ""
+    indicado_id, afiliado_id = str(indicado["_id"]), str(indicado["referred_by"])
+    desde = afiliado_desde(afiliado_id)
+    if not desde:
+        return ""
+    pago_em = pago_em or datetime.now(timezone.utc)
+    # Só pagamento feito DEPOIS de a pessoa virar afiliada: marcar alguém não
+    # rende comissão sobre quem já pagava.
+    if desde > pago_em:
+        return "sem comissão: virou afiliado depois do pagamento"
+    store = get_store()
+    afiliado = store.get_user_by_id(afiliado_id)
+    if not afiliado or mesma_pessoa(afiliado, indicado):
+        return "sem comissão: autoindicação"
+    if conta_interna(indicado_id):
+        return "sem comissão: conta interna"
+    cfg = config_de_afiliados()
+    ciclo = "anual" if ciclo == "anual" else "mensal"
+    valor = int(cfg["annual_cents"] if ciclo == "anual" else cfg["monthly_cents"])
+    with store.pool.connection() as conn:
+        # "Primeiro pagamento": se o registro de cobranças já tem um pagamento
+        # de verdade deste motorista, este não é o primeiro. O evento de agora
+        # ainda não foi gravado (isso é o último passo do webhook); o filtro
+        # pelo id cobre o reenvio.
+        ja_pagou = conn.execute(
+            f"""select 1 from public.billing_events
+                 where driver_id = %s and not (source = %s and event_id = %s and event_id <> '')
+                   and {_PAGAMENTO_REAL_SQL} limit 1""", (indicado_id, source, event_id)).fetchone()
+        if ja_pagou:
+            return "sem comissão: não é o primeiro pagamento"
+        # O índice único por indicado segura o webhook repetido e as renovações.
+        linha = conn.execute(
+            """insert into public.affiliate_commissions
+                 (affiliate_id, referred_id, cycle, amount_cents, source, source_event_id,
+                  payment_ref, payment_at, release_at)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               on conflict (referred_id) where referred_id is not null do nothing
+               returning id""",
+            (afiliado_id, indicado_id, ciclo, valor, source, event_id[:200], payment_ref[:200], pago_em,
+             pago_em + timedelta(days=int(cfg["release_days"])))).fetchone()
+    if not linha:
+        return "sem comissão: este indicado já gerou uma"
+    app.logger.info("comissão de afiliado %s: %s para %s (indicado %s, %s, %s)",
+                    linha["id"], reais_de_centavos(valor), afiliado_id, indicado_id, ciclo, source)
+    return f"comissão de afiliado: {reais_de_centavos(valor)}"
+
+
+def estornar_comissao_de_afiliado(*, referred_id: str | None = None, source: str = "", payment_refs=(),
+                                  pagamento_em: datetime | None = None, motivo: str = "") -> bool:
+    """Estorno ou reembolso do pagamento que gerou a comissão: ela é desfeita.
+
+    Acha a comissão pelo indicado ou pela referência do pagamento (a conta do
+    indicado pode já ter sido excluída). Com `pagamento_em`, a data da cobrança
+    estornada, só vale se for a cobrança de origem: estorno de uma renovação,
+    meses depois, não desfaz a comissão do primeiro pagamento. Comissão já paga
+    também vira "estornada" e guarda o paid_at: o painel mostra à parte, para
+    descontar do próximo Pix. Nunca derruba o webhook.
+    """
+    refs = [str(r) for r in payment_refs if r]
+    if not referred_id and not refs:
+        return False
+    try:
+        with get_store().pool.connection() as conn:
+            linhas = conn.execute(
+                """update public.affiliate_commissions
+                      set status = 'estornada', reversed_at = now(), reversed_reason = %(motivo)s
+                    where status <> 'estornada'
+                      and (referred_id = %(indicado)s::uuid
+                           or (source = %(source)s and payment_ref = any(%(refs)s::text[])))
+                      and (%(quando)s::timestamptz is null
+                           or abs(extract(epoch from (payment_at - %(quando)s::timestamptz))) <= %(janela)s)
+                returning id, affiliate_id, paid_at""",
+                {"motivo": str(motivo or "")[:200], "indicado": str(referred_id) if referred_id else None,
+                 "source": source, "refs": refs, "quando": pagamento_em,
+                 "janela": AFILIADO_JANELA_DO_ESTORNO.total_seconds()}).fetchall()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("estorno de comissão de afiliado falhou (indicado %s): %s", referred_id, exc)
+        return False
+    for l in linhas:
+        app.logger.warning("comissão de afiliado %s estornada (%s)%s", l["id"], motivo,
+                           " — JÁ ESTAVA PAGA" if l["paid_at"] else "")
+    return bool(linhas)
+
+
+def estado_da_comissao(comissao: dict, agora: datetime | None = None) -> str:
+    """a_liberar, liberada, paga, estornada ou estornada_paga (estornada depois de paga)."""
+    if comissao["status"] == "estornada":
+        return "estornada_paga" if comissao.get("paid_at") else "estornada"
+    if comissao["status"] == "paga":
+        return "paga"
+    return "liberada" if comissao["release_at"] <= (agora or datetime.now(timezone.utc)) else "a_liberar"
+
+
+def somar_comissoes(comissoes: list[dict]) -> dict:
+    """Totais em centavos de uma lista de comissões já com o `estado`."""
+    totais = {"assinaturas": 0, "a_liberar": 0, "liberado": 0, "pago": 0, "estornadas": 0, "estornado_pago": 0}
+    for c in comissoes:
+        if c["estado"] in ("estornada", "estornada_paga"):
+            totais["estornadas"] += 1
+            if c["estado"] == "estornada_paga":
+                totais["estornado_pago"] += c["amount_cents"]
+            continue
+        totais["assinaturas"] += 1
+        totais[{"a_liberar": "a_liberar", "liberada": "liberado", "paga": "pago"}[c["estado"]]] += c["amount_cents"]
+    return totais
+
+
+def comissoes_do_afiliado(afiliado_id: str) -> list[dict]:
+    """Comissões de um afiliado para a página dele: data, plano, valor e estado.
+
+    De propósito a consulta NÃO traz o indicado: a página do afiliado não pode
+    mostrar quem assinou (LGPD), e o que não é lido não vaza.
+    """
+    with get_store().pool.connection() as conn:
+        linhas = conn.execute(
+            """select cycle, amount_cents, status, payment_at, release_at, paid_at, reversed_at
+                 from public.affiliate_commissions
+                where affiliate_id = %s order by payment_at desc limit 500""", (str(afiliado_id),)).fetchall()
+    agora = datetime.now(timezone.utc)
+    return [dict(l, estado=estado_da_comissao(l, agora)) for l in linhas]
+
+
+def mensagem_de_afiliado(usuario: dict, codigo: str) -> str:
+    """Texto pronto para o WhatsApp do afiliado. Diz que é parceria: divulgação
+    paga tem de ser identificada como publicidade."""
+    nome = (usuario.get("full_name") or "").split()[0] if usuario.get("full_name") else "um parceiro"
+    return (
+        f"Oi! Uso o {APP_NAME} para dar recibo de corrida pelo celular: sai na hora, funciona "
+        f"sem internet e vai pelo WhatsApp do passageiro. É grátis para começar. Baixa por aqui "
+        f"e, ao criar a conta, coloca o meu código *{codigo}* (sou parceiro do app): "
+        f"{link_de_indicacao(codigo)} — {nome}"
+    )
+
+
+@app.get("/afiliado")
+@login_required
+def afiliado():
+    """Página do afiliado: código, regras com os valores de hoje e as comissões.
+
+    Só quem o dono marcou no painel abre. Para os outros a página não existe:
+    404, sem dizer que há um programa. Da comissão aparecem só a data, o plano,
+    o valor e a situação; nada do motorista indicado (LGPD).
+    """
+    if not afiliado_desde(g.user["_id"]):
+        abort(404)
+    cfg = config_de_afiliados()
+    comissoes = comissoes_do_afiliado(g.user["_id"])
+    with get_store().pool.connection() as conn:
+        cadastros = conn.execute(
+            "select count(*) as n from public.referrals where referrer_id = %s", (g.user["_id"],)).fetchone()["n"]
+    codigo = codigo_de_indicacao(g.user)
+    return render_template(
+        "afiliado.html", cfg=cfg, comissoes=comissoes, totais=somar_comissoes(comissoes), cadastros=cadastros,
+        codigo=codigo, link=link_de_indicacao(codigo),
+        whatsapp="https://wa.me/?text=" + quote(mensagem_de_afiliado(g.user, codigo)))
+
+
 @app.get("/indicar")
 def indicar():
     """Código, link e regras do programa de indicação. Sem login mostra só as regras."""
@@ -4015,6 +4284,28 @@ def link_ja_pago(nonce: str) -> bool:
         return False
 
 
+def sessao_stripe_paga(obj: dict) -> bool:
+    """Sessão de checkout com dinheiro de verdade: paga e de valor maior que zero.
+
+    Sem os campos (como nos eventos montados à mão) vale como paga, igual ao
+    liberar_pro_prepago. "no_payment_required" e total zero (cupom de 100%,
+    período de teste) não são pagamento.
+    """
+    if (obj.get("payment_status") or "paid") != "paid":
+        return False
+    total = obj.get("amount_total")
+    return total is None or total > 0
+
+
+def _quando_unix(segundos) -> datetime | None:
+    """Carimbo em segundos (inteiro na Stripe, com fração quando vem dos
+    milissegundos da loja) → datetime em UTC; None se não der."""
+    try:
+        return datetime.fromtimestamp(float(segundos), timezone.utc) if segundos else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def assinatura_de_outra_compra(usuario: dict | None, obj: dict) -> bool:
     """O evento é de uma assinatura da Stripe que não é a gravada no motorista.
 
@@ -4060,6 +4351,15 @@ def stripe_webhook():
         # Pix confirma em segundos, mas pode chegar como async_payment_succeeded
         # depois de um completed ainda "unpaid"; os dois caem aqui.
         resultado, motorista_id = liberar_pro_prepago(obj, evento)
+        # "pro..." só sai na passagem que liberou os dias (pago e não repetido).
+        if resultado.startswith("pro") and motorista_id and evento.get("livemode"):
+            nota = registrar_comissao_de_afiliado(
+                store.get_user_by_id(motorista_id), "anual", source="stripe",
+                event_id=str(evento.get("id") or ""),
+                payment_ref=str(obj.get("payment_intent") or obj.get("customer") or ""),
+                pago_em=_quando_unix(evento.get("created")))
+            if nota:
+                resultado += f" · {nota}"
 
     elif tipo == "checkout.session.completed":
         user_id = meta_sessao.get("user_id")
@@ -4091,6 +4391,16 @@ def stripe_webhook():
                     avisar_assinatura_duplicada(motorista, anterior, str(obj.get("subscription")),
                                                 teste=not evento.get("livemode", False))
                 marcar_link_pago(meta_sessao)
+                # Comissão de afiliado: só evento de produção, do Pro, com
+                # dinheiro de verdade (sessão paga e valor maior que zero).
+                if evento.get("livemode") and plan == "pro" and sessao_stripe_paga(obj):
+                    nota = registrar_comissao_de_afiliado(
+                        motorista, "anual" if meta_sessao.get("ciclo") == "anual" else "mensal",
+                        source="stripe", event_id=str(evento.get("id") or ""),
+                        payment_ref=str(obj.get("payment_intent") or obj.get("customer") or ""),
+                        pago_em=_quando_unix(evento.get("created")))
+                    if nota:
+                        resultado += f" · {nota}"
                 avisar_nova_assinatura(
                     motorista, "anual" if meta_sessao.get("ciclo") == "anual" else "mensal",
                     onde_foi_vendido(meta_sessao, "site (Stripe)"),
@@ -4157,6 +4467,23 @@ def stripe_webhook():
                     "stripe_subscription_id": None,
                 })
                 resultado = f"free ({status})"
+
+    elif tipo == "charge.refunded":
+        # Estorno de uma cobrança. O plano não muda aqui (a assinatura segue o
+        # caminho dela); o que se desfaz é a comissão de afiliado que esse
+        # pagamento gerou. Só estorno TOTAL e só em produção. O evento precisa
+        # estar marcado no endpoint do webhook na Stripe; sem ele, o estorno é
+        # marcado à mão no painel (Afiliados).
+        dono = store.get_user_by_stripe_customer(obj.get("customer"))
+        motorista_id = dono["_id"] if dono else None
+        resultado = "estorno"
+        total = obj.get("refunded") is True or (obj.get("amount") or 0) > 0 \
+            and (obj.get("amount_refunded") or 0) >= (obj.get("amount") or 0)
+        if evento.get("livemode") and total and estornar_comissao_de_afiliado(
+                referred_id=motorista_id, source="stripe",
+                payment_refs=(obj.get("payment_intent"), obj.get("customer")),
+                pagamento_em=_quando_unix(obj.get("created")), motivo="estorno na Stripe"):
+            resultado += " · comissão de afiliado estornada"
 
     meta = obj.get("metadata") or {}
     registrar_evento_cobranca(
@@ -6057,6 +6384,17 @@ def webhook_revenuecat():
         # acesso é o EXPIRATION, depois.
         store.update_user(user_id, {"subscription_status": "canceled_pendente"})
         resultado = "cancelamento_agendado"
+        # CUSTOMER_SUPPORT é o motivo que o RevenueCat manda quando a loja
+        # devolve o dinheiro (reembolso). Desfaz a comissão de afiliado, se a
+        # compra reembolsada for a que gerou a comissão.
+        if (str(evento.get("cancel_reason") or "").upper() == "CUSTOMER_SUPPORT"
+                and str(evento.get("environment") or "").upper() == "PRODUCTION"
+                and estornar_comissao_de_afiliado(
+                    referred_id=user_id, source="revenuecat",
+                    payment_refs=(evento.get("original_transaction_id"), evento.get("transaction_id")),
+                    pagamento_em=_quando_unix((evento.get("purchased_at_ms") or 0) / 1000),
+                    motivo="reembolso na loja")):
+            resultado += " · comissão de afiliado estornada"
 
     elif tipo in RC_EVENTOS_ATIVA:
         ativar_pro_pela_loja(user_id)
@@ -6067,6 +6405,22 @@ def webhook_revenuecat():
         if tem_cupom_de_indicacao(usuario) and compra_cita_desconto_antigo(evento):
             store.update_user(user_id, {"referral_coupon_used_at": now_iso()})
             resultado += " (cupom de indicação antigo)"
+        # Comissão de afiliado: compra ou renovação COBRADA (valor maior que
+        # zero, fora do período de teste), em produção, de um produto do
+        # Recibo Táxi. A função decide se é o primeiro pagamento do indicado.
+        produto_rc = str(evento.get("product_id") or "")
+        if (tipo in ("INITIAL_PURCHASE", "RENEWAL")
+                and str(evento.get("environment") or "").upper() == "PRODUCTION"
+                and str(evento.get("period_type") or "").upper() != "TRIAL"
+                and produto_rc.lower().startswith(PRODUTO_LOJA_PREFIXO)
+                and (_decimal_ou_none(evento.get("price_in_purchased_currency")) or 0) > 0):
+            nota = registrar_comissao_de_afiliado(
+                usuario, ciclo_do_produto(produto_rc), source="revenuecat",
+                event_id=str(evento.get("id") or ""),
+                payment_ref=str(evento.get("original_transaction_id") or evento.get("transaction_id") or ""),
+                pago_em=_quando_unix((evento.get("purchased_at_ms") or 0) / 1000))
+            if nota:
+                resultado += f" · {nota}"
         if tipo == "INITIAL_PURCHASE":
             loja = str(evento.get("store") or "")
             avisar_nova_assinatura(
@@ -8267,6 +8621,13 @@ def admin_motorista(driver_id):
                     "select signup_channel from public.drivers where id = %s", (did,)).fetchone()["signup_channel"]
         except Exception:
             canal_cadastro = None  # migração 0018 ainda não aplicada
+        try:
+            with conn.transaction():
+                afiliado = dict(conn.execute(
+                    "select affiliate_since, affiliate_marked_by from public.drivers where id = %s",
+                    (did,)).fetchone())
+        except Exception:
+            afiliado = None  # migração 0023 ainda não aplicada
     recibos = store.list_receipts_by_driver(did, limit=20)
     app.logger.info("admin %s abriu a ficha de %s", g.admin["email"], did)
     # Os links saem do motorista como o store devolve (datas em ISO, id em
@@ -8283,6 +8644,7 @@ def admin_motorista(driver_id):
         assina_loja=assina_pela_loja(motorista), status_prepago=STATUS_PREPAGO,
         interna=conta_interna(did),
         canal_cadastro=canal_cadastro,
+        afiliado=afiliado,
         venda=_venda_na_ficha(motorista, request.args) if motorista else None,
     )
 
@@ -8422,6 +8784,228 @@ def admin_sem_ofertas(driver_id):
     flash("Pronto: este motorista não recebe mais ofertas por e-mail, WhatsApp nem telefone. "
           "Tire o nome dele da lista do vendedor.", "success")
     return redirect(url_for("admin_motorista", driver_id=did))
+
+
+# ── Afiliados no painel ──────────────────────────────────────────────────────
+
+MIGRACAO_AFILIADOS_PENDENTE = ("Falta aplicar a migração 0023_afiliados.sql no Supabase. "
+                               "Nada foi alterado.")
+
+
+def _centavos_do_form(campo: str) -> int | None:
+    """"9", "9,00" ou "9.50" → centavos; None se não for um valor em reais."""
+    bruto = (request.form.get(campo) or "").strip().replace("R$", "").replace(" ", "")
+    if "," in bruto:
+        bruto = bruto.replace(".", "").replace(",", ".")
+    try:
+        valor = Decimal(bruto)
+    except InvalidOperation:
+        return None
+    if not valor.is_finite() or valor < 0:
+        return None
+    centavos = valor * 100
+    return int(centavos) if centavos == centavos.to_integral_value() else None
+
+
+@app.get("/admin/afiliados")
+@admin_required
+def admin_afiliados():
+    """Afiliados, o que cada um tem a receber e os valores do programa."""
+    cfg = config_de_afiliados()
+    try:
+        with get_store().pool.connection() as conn:
+            afiliados = [dict(l) for l in conn.execute(
+                """select d.id, d.full_name, d.email, d.referral_code, d.affiliate_since, d.affiliate_marked_by,
+                          (select count(*) from public.referrals r where r.referrer_id = d.id) as cadastros
+                     from public.drivers d
+                    where d.affiliate_since is not null
+                       or exists (select 1 from public.affiliate_commissions c where c.affiliate_id = d.id)
+                    order by d.affiliate_since desc nulls last, d.full_name""").fetchall()]
+            comissoes = conn.execute(
+                """select c.id, c.affiliate_id, c.referred_id, c.cycle, c.amount_cents, c.status, c.source,
+                          c.payment_at, c.release_at, c.paid_at, c.paid_by, c.reversed_at, c.reversed_reason,
+                          r.full_name as indicado_nome
+                     from public.affiliate_commissions c
+                     left join public.drivers r on r.id = c.referred_id
+                    order by c.payment_at desc limit 2000""").fetchall()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        return render_template("admin/afiliados.html", pendente=True, cfg=cfg, afiliados=[], geral={})
+    agora = datetime.now(timezone.utc)
+    por_afiliado: dict = {}
+    for c in comissoes:
+        por_afiliado.setdefault(str(c["affiliate_id"]), []).append(dict(c, estado=estado_da_comissao(c, agora)))
+    for a in afiliados:
+        a["comissoes"] = por_afiliado.get(str(a["id"]), [])
+        a["totais"] = somar_comissoes(a["comissoes"])
+        a["pode_pagar"] = 0 < a["totais"]["liberado"] >= cfg["min_payout_cents"]
+    geral = {k: sum(a["totais"][k] for a in afiliados)
+             for k in ("assinaturas", "a_liberar", "liberado", "pago", "estornado_pago")}
+    geral["cadastros"] = sum(a["cadastros"] for a in afiliados)
+    app.logger.info("admin %s abriu os afiliados", g.admin["email"])
+    return render_template("admin/afiliados.html", pendente=False, cfg=cfg, afiliados=afiliados, geral=geral)
+
+
+@app.post("/admin/afiliados/config")
+@admin_required
+def admin_afiliados_config():
+    """Valores do programa. Valem para as comissões que nascerem daqui em
+    diante: as que já existem guardam o valor e o prazo do dia em que nasceram."""
+    anual, mensal, minimo = (_centavos_do_form(c) for c in ("anual", "mensal", "minimo"))
+    try:
+        dias = int(request.form.get("dias", ""))
+    except ValueError:
+        dias = -1
+    voltar = redirect(url_for("admin_afiliados"))
+    if anual is None or mensal is None or minimo is None or not (
+            anual <= 100000 and mensal <= 100000 and minimo <= 10000000 and 0 <= dias <= 365):
+        flash("Use valores em reais (até R$ 1.000 por comissão) e de 0 a 365 dias. Nada foi alterado.", "danger")
+        return voltar
+    try:
+        with get_store().pool.connection() as conn:
+            conn.execute(
+                """insert into public.affiliate_settings
+                     (id, annual_cents, monthly_cents, min_payout_cents, release_days, updated_at, updated_by)
+                   values (true, %s, %s, %s, %s, now(), %s)
+                   on conflict (id) do update set
+                     annual_cents = excluded.annual_cents, monthly_cents = excluded.monthly_cents,
+                     min_payout_cents = excluded.min_payout_cents, release_days = excluded.release_days,
+                     updated_at = excluded.updated_at, updated_by = excluded.updated_by""",
+                (anual, mensal, minimo, dias, g.admin["email"]))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    app.logger.warning("admin %s mudou os valores dos afiliados: anual %s, mensal %s, mínimo %s, %s dias",
+                       g.admin["email"], reais_de_centavos(anual), reais_de_centavos(mensal),
+                       reais_de_centavos(minimo), dias)
+    flash("Valores salvos. Valem para as comissões que nascerem a partir de agora.", "success")
+    return voltar
+
+
+@app.post("/admin/motoristas/<uuid:driver_id>/afiliado")
+@admin_required
+def admin_marcar_afiliado(driver_id):
+    """Marca (ou desmarca) o motorista como afiliado.
+
+    Marcar grava a data: só pagamento feito depois dela gera comissão. Marcar
+    quem já é afiliado não mexe na data. Desmarcar apaga a marca; as comissões
+    que ele já tinha continuam na página Afiliados, para acertar.
+    """
+    did = str(driver_id)
+    motorista = get_store().get_user_by_id(did)
+    if not motorista:
+        abort(404)
+    ligar = request.form.get("afiliado") == "1"
+    voltar = redirect(url_for("admin_motorista", driver_id=did))
+    try:
+        with get_store().pool.connection() as conn:
+            conn.execute(
+                """update public.drivers
+                      set affiliate_since = case when %s then coalesce(affiliate_since, now()) else null end,
+                          affiliate_marked_by = %s
+                    where id = %s""", (ligar, g.admin["email"], did))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    nome = motorista.get("full_name") or motorista.get("email")
+    app.logger.warning("admin %s %s %s como afiliado", g.admin["email"], "marcou" if ligar else "desmarcou", did)
+    if ligar:
+        # O afiliado divulga o código de indicação: nasce aqui se ainda não existia.
+        codigo = codigo_de_indicacao(motorista)
+        flash(f"{nome} agora é afiliado. O código dele é {codigo}. "
+              "Só pagamento feito a partir de agora gera comissão.", "success")
+    else:
+        flash(f"{nome} deixou de ser afiliado. As comissões que ele já tinha continuam na página Afiliados.",
+              "success")
+    return voltar
+
+
+@app.post("/admin/afiliados/<uuid:driver_id>/pagar")
+@admin_required
+def admin_afiliado_pagar(driver_id):
+    """Marca como pagas todas as comissões LIBERADAS de um afiliado.
+
+    O Pix é feito por fora; aqui fica o registro de quem marcou e quando. Só
+    vale quando o liberado atinge o mínimo. O total que estava na tela volta no
+    formulário: se uma comissão liberou ou foi estornada entre a tela e o
+    clique, nada é marcado e o admin confere de novo.
+    """
+    did = str(driver_id)
+    voltar = redirect(url_for("admin_afiliados") + f"#a-{did}")
+    if request.form.get("confirmo") != "1":
+        flash("Marque a caixa confirmando que o Pix foi feito. Nada foi alterado.", "danger")
+        return voltar
+    cfg = config_de_afiliados()
+    erro, total, quantas = "", 0, 0
+    try:
+        with get_store().pool.connection() as conn, conn.transaction():
+            linhas = conn.execute(
+                """select id, amount_cents from public.affiliate_commissions
+                    where affiliate_id = %s and status = 'pendente' and release_at <= now()
+                    for update""", (did,)).fetchall()
+            total, quantas = sum(l["amount_cents"] for l in linhas), len(linhas)
+            if not linhas or total < cfg["min_payout_cents"]:
+                erro = "minimo"
+            elif str(total) != (request.form.get("total") or "").strip():
+                erro = "mudou"
+            else:
+                conn.execute(
+                    """update public.affiliate_commissions
+                          set status = 'paga', paid_at = now(), paid_by = %s
+                        where id = any(%s)""", (g.admin["email"], [l["id"] for l in linhas]))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    if erro == "minimo":
+        flash(f"O valor liberado deste afiliado ({reais_de_centavos(total)}) não chegou ao mínimo de "
+              f"{reais_de_centavos(cfg['min_payout_cents'])}. Nada foi alterado.", "danger")
+    elif erro == "mudou":
+        flash(f"O valor liberado mudou desde que a página abriu: agora é {reais_de_centavos(total)}. "
+              "Confira e marque de novo. Nada foi alterado.", "danger")
+    else:
+        app.logger.warning("admin %s marcou como pagas %s comissões do afiliado %s: %s",
+                           g.admin["email"], quantas, did, reais_de_centavos(total))
+        flash(f"{quantas} comissão(ões) marcada(s) como paga(s): {reais_de_centavos(total)}.", "success")
+    return voltar
+
+
+@app.post("/admin/afiliados/comissoes/<uuid:comissao_id>/estornar")
+@admin_required
+def admin_afiliado_estornar(comissao_id):
+    """Estorno à mão, para o que o webhook não vê: contestação no cartão,
+    reembolso combinado por fora, fraude. Não tem volta pelo painel."""
+    voltar = redirect(url_for("admin_afiliados"))
+    if request.form.get("confirmo") != "1":
+        flash("Marque a caixa confirmando o estorno. Nada foi alterado.", "danger")
+        return voltar
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                """update public.affiliate_commissions
+                      set status = 'estornada', reversed_at = now(), reversed_reason = %s
+                    where id = %s and status <> 'estornada'
+                returning affiliate_id, amount_cents, paid_at""",
+                (f"pelo painel ({g.admin['email']})"[:200], str(comissao_id))).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    if not linha:
+        flash("Essa comissão não existe ou já estava estornada.", "danger")
+        return voltar
+    app.logger.warning("admin %s estornou a comissão de afiliado %s (%s)%s", g.admin["email"], comissao_id,
+                       reais_de_centavos(linha["amount_cents"]), " — JÁ ESTAVA PAGA" if linha["paid_at"] else "")
+    flash(f"Comissão de {reais_de_centavos(linha['amount_cents'])} estornada."
+          + (" Ela já tinha sido paga: desconte do próximo Pix." if linha["paid_at"] else ""), "success")
+    return redirect(url_for("admin_afiliados") + f"#a-{linha['affiliate_id']}")
 
 
 @app.post("/admin/crm/enfileirar-todos")
@@ -8999,6 +9583,12 @@ def filtro_brl(valor) -> str:
         return "-"
     inteiro, _, dec = f"{n:,.2f}".partition(".")
     return "R$ " + inteiro.replace(",", ".") + "," + dec
+
+
+@app.template_filter("centavos")
+def filtro_centavos(valor) -> str:
+    """Centavos de real → "R$ 9,00" (valores do programa de afiliados)."""
+    return reais_de_centavos(valor)
 
 
 @app.template_filter("brl_eixo")

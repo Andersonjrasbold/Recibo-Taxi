@@ -1,0 +1,98 @@
+{% extends "admin/layout.html" %}
+{% block title %}Logos — Painel{% endblock %}
+{% block admin %}
+<h1 class="admin-titulo">Logos dos motoristas</h1>
+{% if pendente %}
+<section class="adm-painel">
+  <p><i class="bi bi-exclamation-triangle-fill adm-falha me-2"></i><strong>Falta aplicar a migração <code>0024_logo_e_denuncias.sql</code> no Supabase.</strong></p>
+  <p class="adm-suave mb-0">Até lá ninguém consegue enviar logo e os recibos saem com a marca do Recibo Táxi.</p>
+</section>
+{% else %}
+<p class="adm-suave">
+  O motorista do Pro envia o logotipo dele em "Meu cadastro". Nada aparece em recibo nenhum antes de você aprovar aqui.
+  Aprovado, o logo sai nos recibos novos. Retirar tira de todos, inclusive dos já emitidos, e apaga a imagem.
+  Recusa e retirada pedem o motivo, que vai por e-mail ao motorista.
+</p>
+
+<section class="adm-painel">
+  <h2 class="adm-h2">Para analisar <small class="adm-suave">({{ fila | length }})</small></h2>
+  <p class="adm-suave">Antes de aprovar, confira: é a marca do próprio motorista, da empresa ou da cooperativa dele; não imita marca
+    de outra empresa, aplicativo ou órgão público; não parece selo ou documento oficial; não tem conteúdo ofensivo; não é foto de outra pessoa.</p>
+  {% for l in fila %}
+  <div class="adm-logo" id="l-{{ l.id }}">
+    <div class="adm-logo-imagens">
+      <div class="adm-logo-papel"><img src="{{ url_for('admin_logo_imagem', logo_id=l.id) }}" alt="Logo enviado, sobre o papel do recibo"></div>
+      <div class="adm-logo-papel adm-logo-branco"><img src="{{ url_for('admin_logo_imagem', logo_id=l.id) }}" alt="Logo enviado, sobre branco"></div>
+    </div>
+    <div class="adm-logo-dados">
+      <a href="{{ url_for('admin_motorista', driver_id=l.driver_id) }}" class="adm-link">{{ l.full_name or '(sem nome)' }}</a>
+      <br><small class="adm-suave">{{ l.email }}{% if l.coop_name %} · {{ l.coop_name }}{% endif %} · plano {{ l.plan }}</small>
+      <br><small class="adm-suave">enviado em {{ l.created_at | data_br }} · {{ l.width }} × {{ l.height }} px</small>
+      <div class="adm-acoes mt-2">
+        <form action="{{ url_for('admin_logo_decidir', logo_id=l.id, decisao='aprovar') }}" method="post">
+          <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+          <button type="submit" class="adm-botao adm-botao-primario"><i class="bi bi-check2-circle me-1"></i>Aprovar</button>
+        </form>
+        <form action="{{ url_for('admin_logo_decidir', logo_id=l.id, decisao='recusar') }}" method="post" class="adm-acoes">
+          <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+          <label class="visually-hidden" for="motivo-{{ l.id }}">Motivo da recusa</label>
+          <input type="text" id="motivo-{{ l.id }}" name="motivo" maxlength="{{ motivo_max }}" required minlength="5"
+                 class="form-control form-control-auth adm-motivo" placeholder="Motivo da recusa (vai para o motorista)">
+          <button type="submit" class="adm-botao adm-botao-perigo"><i class="bi bi-x-circle me-1"></i>Recusar</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <p class="adm-suave mb-0">Nenhum logo esperando análise.</p>
+  {% endfor %}
+</section>
+
+<section class="adm-painel">
+  <h2 class="adm-h2">Aprovados <small class="adm-suave">({{ em_uso | length }})</small></h2>
+  {% for l in em_uso %}
+  <div class="adm-logo" id="l-{{ l.id }}">
+    <div class="adm-logo-imagens">
+      <div class="adm-logo-papel"><img src="{{ url_for('admin_logo_imagem', logo_id=l.id) }}" alt="Logo aprovado"></div>
+    </div>
+    <div class="adm-logo-dados">
+      <a href="{{ url_for('admin_motorista', driver_id=l.driver_id) }}" class="adm-link">{{ l.full_name or '(sem nome)' }}</a>
+      {% if l.is_current %}<span class="adm-ok">· em uso</span>{% else %}<small class="adm-suave">· já trocado</small>{% endif %}
+      <br><small class="adm-suave">{{ l.email }} · plano {{ l.plan }} · {{ l.recibos }} recibo{{ '' if l.recibos == 1 else 's' }} com este logo</small>
+      <br><small class="adm-suave">aprovado em {{ l.reviewed_at | data_br }} por {{ l.reviewed_by or '-' }}</small>
+      <form action="{{ url_for('admin_logo_decidir', logo_id=l.id, decisao='remover') }}" method="post" class="adm-acoes mt-2">
+        <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+        <label class="visually-hidden" for="retirar-{{ l.id }}">Motivo da retirada</label>
+        <input type="text" id="retirar-{{ l.id }}" name="motivo" maxlength="{{ motivo_max }}" required minlength="5"
+               class="form-control form-control-auth adm-motivo" placeholder="Motivo da retirada (vai para o motorista)">
+        <button type="submit" class="adm-botao adm-botao-perigo"><i class="bi bi-trash3 me-1"></i>Retirar de todos os recibos</button>
+      </form>
+    </div>
+  </div>
+  {% else %}
+  <p class="adm-suave mb-0">Nenhum logo aprovado ainda.</p>
+  {% endfor %}
+</section>
+
+<section class="adm-painel">
+  <h2 class="adm-h2">Recusados e retirados nos últimos 60 dias</h2>
+  {% if decididos %}
+  <table class="adm-tabela">
+    <thead><tr><th>Motorista</th><th>O que houve</th><th>Motivo</th><th>Quando</th><th>Quem</th></tr></thead>
+    {% for l in decididos %}
+    <tr>
+      <td><a href="{{ url_for('admin_motorista', driver_id=l.driver_id) }}" class="adm-link">{{ l.full_name or '(sem nome)' }}</a></td>
+      <td>{{ 'recusado' if l.status == 'recusado' else 'retirado' }}</td>
+      <td class="adm-quebra">{{ l.reason or '-' }}</td>
+      <td>{{ (l.removed_at or l.reviewed_at) | data_br }}</td>
+      <td>{{ (l.removed_by if l.status == 'removido' else l.reviewed_by) or '-' }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="adm-suave mt-2 mb-0">A imagem de logo recusado ou retirado é apagada na hora; fica só este registro.</p>
+  {% else %}
+  <p class="adm-suave mb-0">Nada por aqui.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

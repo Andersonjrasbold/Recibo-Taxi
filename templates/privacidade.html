@@ -28,11 +28,32 @@
           <div class="legal-callout legal-callout-warning">
             <i class="bi bi-megaphone-fill"></i>
             <div>
-              <strong>O que mudou em {{ updated_at }}:</strong> a nossa equipe pode criar a sua conta a seu
-              pedido e mandar um link de pagamento pelo WhatsApp (seções 2.1 e 3), e um representante de
-              vendas contratado por nós passa a oferecer o plano Pro por telefone e WhatsApp a quem está no
-              plano Grátis (seções 3 e 4). As ligações e o contato do representante começam em
-              <strong>{{ vendas_a_partir }}</strong>.
+              <div class="mb-2">
+                <strong>O que mudou em {{ updated_at }}:</strong> o app ganha o <strong>Caixa</strong>, onde
+                você lança receitas e despesas e vê quanto ganhou no dia e no mês. Os lançamentos ficam no
+                aparelho, e uma cópia fica guardada no nosso servidor para você não perder o que lançou
+                (seções 2.4, 3 e 6). A origem e o destino das corridas lançadas no Caixa ficam só no
+                aparelho; o recibo continua levando os dois, como antes. O Caixa chega na versão 1.8 do app,
+                e a cópia no nosso servidor começa em <strong>{{ caixa_a_partir }}</strong>.
+              </div>
+              <div class="mb-2">
+                <strong>Esclarecimento:</strong> desde 26 de novembro de 2026, o PilotPostAi, o sistema de
+                atendimento da nossa própria empresa, recebe o seu nome, WhatsApp, e-mail, cidade, UF, plano
+                e os outros dados do cadastro listados na seção 4, e você aparece lá como contato do nosso
+                suporte. CPF, placa, recibos e lançamentos do Caixa não vão para lá (seções 3, 4 e 6).
+              </div>
+              <div class="mb-2">
+                <strong>Aviso de mudanças:</strong> as próximas mudanças relevantes desta política e dos
+                Termos serão avisadas por e-mail ou no app antes de valerem, sem o prazo fixo de 15 dias
+                (seção 11). As mudanças que já anunciamos continuam nas datas avisadas.
+              </div>
+              <div>
+                <strong>Em 21 de novembro de 2026:</strong> a nossa equipe pode criar a sua conta a seu
+                pedido e mandar um link de pagamento pelo WhatsApp (seções 2.1 e 3), e um representante de
+                vendas contratado por nós passa a oferecer o plano Pro por telefone e WhatsApp a quem está no
+                plano Grátis (seções 3 e 4). As ligações e o contato do representante começam em
+                <strong>{{ vendas_a_partir }}</strong>.
+              </div>
             </div>
           </div>
 
@@ -58,8 +79,10 @@
           <h3 class="legal-h3">2.1 Dados do motorista (conta cadastrada)</h3>
           <ul class="legal-list">
             <li><strong>Identificação:</strong> nome completo, CPF (ou documento de identidade, fora do Brasil), e-mail e WhatsApp.</li>
-            <li><strong>Dados profissionais:</strong> país, cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
+            <li><strong>Dados profissionais:</strong> país, UF (estado), cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
+            <li><strong>Como você chegou até nós:</strong> quando houver, o canal de divulgação do cadastro, ou seja, o código do anúncio ou do link por onde você veio.</li>
             <li><strong>Credenciais:</strong> senha, armazenada apenas como hash criptográfico — nunca em texto legível.</li>
+            <li><strong>Logotipo para os recibos (só no plano Pro):</strong> a imagem que você envia, as medidas dela, a data do envio e do seu aceite das regras e o resultado da nossa análise (aprovado, recusado ou retirado, com o motivo). Guardamos a imagem recodificada, sem os metadados do arquivo original, como o local e o aparelho de uma foto. Se a imagem mostrar você ou outra pessoa, ela é um dado pessoal e aparece nos seus recibos.</li>
             <li><strong>Assinatura e pagamentos:</strong> plano contratado, identificadores de cliente e assinatura na Stripe e, quando o pagamento vem de um link enviado pela nossa equipe, o registro de que a venda veio desse link.</li>
             <li><strong>Conta criada pela nossa equipe:</strong> se você pedir, por telefone ou WhatsApp, a nossa equipe cria a conta com os dados que você informar e registra que ela foi criada assim. Você recebe um link pessoal, confere o e-mail e cria a sua senha, confirmando um dado do seu cadastro (no Brasil, os 4 primeiros números do CPF). Enquanto a senha não existe, não mandamos e-mails automáticos para esse endereço.</li>
           </ul>
@@ -82,11 +105,40 @@
             <li>Quando você toca em "Estimar valor", a posição de partida (ou a origem digitada) e
               o destino vão para o nosso servidor, que consulta o Google para calcular a rota. Eles
               servem só para essa conta: não ficam guardados no nosso banco nem nos nossos registros.</li>
-            <li>A origem e o destino só ficam guardados se você emitir um recibo com eles, como em
-              qualquer recibo (seção 2.2).</li>
+            <li>A origem e o destino só ficam guardados no nosso servidor se você emitir um recibo com
+              eles, como em qualquer recibo (seção 2.2). Se você encerrar a corrida com "Só lançar no
+              caixa", eles ficam só no aparelho, no lançamento (seção 2.4).</li>
           </ul>
 
-          <h3 class="legal-h3">2.4 Recibos emitidos sem conta (gerador desativado)</h3>
+          <h3 class="legal-h3">2.4 Caixa: receitas e despesas, só no app</h3>
+          <p>
+            Na versão 1.8 do app, o Caixa mostra quanto você ganhou, quanto gastou e o que sobrou no dia
+            e no mês. A cópia dos lançamentos no nosso servidor começa em {{ caixa_a_partir }}; antes
+            disso, eles ficam só no aparelho. Quando a cópia começar, o app manda ao nosso servidor também
+            o que já estiver no Caixa: o que você lançou antes dessa data e as receitas dos seus recibos.
+          </p>
+          <ul class="legal-list">
+            <li><strong>O que é guardado:</strong> de cada lançamento, o tipo (receita ou despesa), a
+              categoria, o valor e a moeda, a data e a hora, a forma de pagamento, a observação que você
+              escrever, os km da corrida e os litros de combustível quando houver, de onde veio o
+              lançamento (recibo, corrida ou lançado à mão) e, quando ele veio de um recibo, o código do
+              recibo.</li>
+            <li><strong>De onde vem:</strong> entram sozinhos no Caixa os recibos que você emite pelo app
+              no mesmo aparelho e as corridas que você encerra com "Só lançar no caixa". O app não busca
+              recibos no nosso servidor: os emitidos no site ou em outro aparelho não entram. Ao abrir a
+              versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas. O
+              resto só entra se você lançar.</li>
+            <li><strong>Onde fica:</strong> no aparelho e, como cópia de segurança, no nosso servidor,
+              ligada à sua conta, para você não perder o que lançou. Por enquanto, o app não traz essa
+              cópia de volta sozinho para um aparelho novo ou para o app reinstalado: nesse caso, nós a
+              entregamos a seu pedido, sem custo (seção 7).</li>
+            <li><strong>O trajeto fica só no aparelho:</strong> o lançamento não leva a origem nem o
+              destino da corrida ao nosso servidor (o "Estimar valor" manda os dois só para calcular a
+              rota, sem guardar; seção 2.3), e o Caixa não guarda dados do passageiro. O recibo que você
+              emitir continua guardando o que a seção 2.2 descreve.</li>
+          </ul>
+
+          <h3 class="legal-h3">2.5 Recibos emitidos sem conta (gerador desativado)</h3>
           <p>
             Até setembro de 2026 o site permitia gerar recibos sem cadastro. Esse gerador foi
             desativado: hoje emitir recibo exige conta. Os recibos já criados por ele continuam
@@ -94,10 +146,11 @@
             automaticamente no prazo da seção 6.
           </p>
 
-          <h3 class="legal-h3">2.5 Dados que <em>não</em> coletamos</h3>
+          <h3 class="legal-h3">2.6 Dados que <em>não</em> coletamos</h3>
           <ul class="legal-list">
             <li>Não acompanhamos seus trajetos: o app não usa a localização em segundo plano nem
-              registra o caminho da corrida.</li>
+              registra o caminho da corrida. A origem e o destino que o Caixa mostra ficam só no
+              aparelho (seção 2.4).</li>
             <li>Não recebemos nem armazenamos dados de cartão de crédito — eles vão direto para a Stripe.</li>
             <li>Não usamos seus dados para treinar modelos de inteligência artificial.</li>
             <li>Não vendemos seus dados a terceiros, em nenhuma hipótese.</li>
@@ -126,6 +179,15 @@
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
+                  <td>Mostrar o caixa do dia e do mês e guardar uma cópia para você não perder o que lançou</td>
+                  <td>Os lançamentos do Caixa (seção 2.4). Os valores não são usados para publicidade nem
+                    vendidos ou repassados a terceiros, fora os casos da seção 4. No dia a dia, a nossa equipe
+                    vê só contagens agregadas de uso, como quantos motoristas usam o Caixa; os lançamentos de
+                    um motorista só são consultados a pedido dele (como a cópia dos lançamentos ou um
+                    problema que ele nos relatar) ou por ordem judicial ou requisição legal</td>
+                  <td>Execução de contrato (art. 7º, V)</td>
+                </tr>
+                <tr>
                   <td>Cobrar assinaturas e pagamentos avulsos (Pix ou cartão), inclusive pelo link de pagamento enviado pela nossa equipe</td>
                   <td>Nome, e-mail, identificadores Stripe, plano e origem da venda</td>
                   <td>Execução de contrato (art. 7º, V)</td>
@@ -146,9 +208,24 @@
                   <td>Legítimo interesse (art. 7º, IX). Diga a quem te procurou que não quer mais contato, responda "SAIR" ou peça por suporte@recibotaxi.com.br: marcamos na sua conta e paramos as ofertas por e-mail, WhatsApp e telefone</td>
                 </tr>
                 <tr>
+                  <td>Atender você pelo PilotPostAi, o sistema de atendimento da nossa própria empresa, onde o seu cadastro vira um contato do nosso suporte (seção 4)</td>
+                  <td>Código interno da conta, nome, WhatsApp, e-mail, cidade, UF, plano, situação da assinatura, canal de divulgação e data do cadastro, e se você pediu para não receber ofertas. Nunca CPF, placa, recibos ou lançamentos do Caixa</td>
+                  <td>Execução de contrato (art. 7º, V) e legítimo interesse (art. 7º, IX). Se você pedir para não receber ofertas, o seu número também entra na lista de bloqueio do WhatsApp no PilotPostAi; por enquanto, isso pode não acontecer se a nossa equipe tiver juntado o seu contato com outro lá (seção 6)</td>
+                </tr>
+                <tr>
                   <td>Programa de indicação: ligar o seu cadastro a quem te indicou e conceder as recompensas</td>
                   <td>Código de indicação, quem indicou quem, data do primeiro recibo. Quem indicou vê o seu primeiro nome e se você já emitiu recibo. A página do convite (recibotaxi.com.br/i/CÓDIGO) mostra o primeiro nome de quem indicou a quem tiver o link, que é enviado pelo próprio motorista</td>
                   <td>Execução de contrato (art. 7º, V)</td>
+                </tr>
+                <tr>
+                  <td>Mostrar o seu logotipo nos seus recibos (plano Pro) e analisá-lo antes de publicar</td>
+                  <td>A imagem enviada, o seu aceite das regras e o resultado da análise</td>
+                  <td>Execução de contrato (art. 7º, V)</td>
+                </tr>
+                <tr>
+                  <td>Receber e tratar denúncias de recibo</td>
+                  <td>O código do recibo, o motivo, o texto e o contato informados por quem denuncia, e um resumo do endereço de internet</td>
+                  <td>Legítimo interesse e exercício regular de direitos (art. 7º, VI e IX)</td>
                 </tr>
                 <tr>
                   <td>Conter abuso em login, cadastro e recuperação de senha</td>
@@ -157,7 +234,7 @@
                 </tr>
                 <tr>
                   <td>Guardar registros de acesso por 6 meses</td>
-                  <td>Data, hora, endereço IP e conta de cada login, renovação de sessão e cadastro</td>
+                  <td>Data, hora, endereço IP e conta de cada login, renovação de sessão, cadastro e envio ou remoção de logotipo</td>
                   <td>Cumprimento de obrigação legal (art. 7º, II; Marco Civil da Internet, art. 15)</td>
                 </tr>
                 <tr>
@@ -173,9 +250,17 @@
           <p>Compartilhamos o mínimo necessário com operadores que sustentam o serviço:</p>
           <ul class="legal-list">
             <li><strong>Stripe</strong> — processamento de pagamentos e assinaturas.</li>
-            <li><strong>Supabase</strong> — banco de dados e autenticação, onde contas e recibos ficam armazenados.</li>
+            <li><strong>Supabase</strong> — banco de dados e autenticação, onde contas, recibos e lançamentos do Caixa ficam armazenados.</li>
             <li><strong>Resend</strong> — envio dos nossos e-mails: nova senha, recibo para o passageiro e dicas e ofertas.</li>
             <li><strong>Vercel</strong> — hospedagem e entrega da aplicação.</li>
+            <li><strong>PilotPostAi</strong> (www.pilotpostai.com) — o sistema de atendimento da nossa
+              própria empresa, não de outra: roda, como o {{ app_name }}, na Vercel e no Supabase.
+              Desde 26 de novembro de 2026, o seu cadastro vira lá um contato do nosso suporte, com o
+              código interno da conta, nome, WhatsApp, e-mail, cidade, UF, plano, situação da assinatura,
+              canal de divulgação e data do cadastro, e se você pediu para não receber ofertas. O contato
+              é atualizado quando um desses dados muda. Não recebe CPF, placa, alvará, recibos,
+              dados dos passageiros, dados de pagamento nem lançamentos do Caixa. Na exclusão da conta, o
+              contato é anonimizado, com as ressalvas da seção 6.</li>
             <li><strong>Google (Routes API)</strong> — calcula a rota da estimativa de valor. Recebe
               a posição de partida, o destino e a cidade (a de onde o aparelho está ou, na falta
               dela, a do seu cadastro, para achar o endereço certo), sem seu nome nem outros
@@ -217,19 +302,58 @@
             repassar.
           </p>
 
+          <p>
+            <strong>Logotipo do motorista.</strong> Quando o motorista tem um logotipo aprovado, ele aparece
+            no topo do recibo e na prévia do link (a imagem que o WhatsApp mostra ao lado do endereço). A
+            imagem fica num endereço público, que qualquer pessoa com o link do recibo consegue abrir,
+            enquanto o logotipo estiver aprovado. Retirado ou recusado, o endereço deixa de responder.
+          </p>
+          <p>
+            <strong>Denunciar este recibo.</strong> Todo recibo tem esse link. Quem denuncia informa o motivo
+            e, se quiser, um texto e um contato para a resposta. Guardamos a denúncia com o código do
+            recibo e um resumo do endereço de internet de onde ela veio (não o endereço em si), só para
+            analisar o caso e conter abuso. Quem denuncia não é identificado para o motorista.
+          </p>
+
           <h2 class="legal-h2">6. Por quanto tempo guardamos</h2>
           <ul class="legal-list">
             <li><strong>Conta ativa:</strong> enquanto você mantiver a conta.</li>
-            <li><strong>Após a exclusão da conta:</strong> seus dados e todos os seus recibos são apagados imediatamente e de forma definitiva.</li>
+            <li><strong>Após a exclusão da conta:</strong> seus dados, todos os seus recibos, o seu logotipo e todos os lançamentos do Caixa são apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no PilotPostAi, os contadores antiabuso, os registros de acesso e os dados fiscais de pagamento.</li>
+            <li><strong>Lançamentos do Caixa:</strong> ficam guardados enquanto a conta existir. Um lançamento
+              que você apaga no app sai do nosso servidor em até 30 dias, contados de quando o app nos avisa
+              da exclusão (sem internet, o aviso vai quando o aparelho voltar a se conectar), e excluir a
+              conta apaga todos na hora.</li>
+            <li><strong>Contato no PilotPostAi:</strong> fica enquanto a conta existir. Quando você exclui
+              a conta, mandamos ao PilotPostAi, na hora, só o aviso da exclusão com o código interno da
+              conta (se a conexão falhar, o aviso é repetido até chegar). Lá, o contato é anonimizado: saem
+              o nome, o e-mail, a cidade e a UF, e o número de WhatsApp fica sem nome, numa lista de
+              bloqueio, para não receber mais mensagens nossas. Por enquanto, essa limpeza automática não
+              alcança tudo, e o seu nome e o seu número podem continuar no PilotPostAi: na ficha do
+              atendimento, se a nossa equipe abriu o seu contato lá ou se você já era contato do nosso
+              suporte (de uma conversa pelo WhatsApp, por exemplo); no número antigo, se você trocou de
+              WhatsApp; e no contato que a nossa equipe juntou com outro, que guarda também o e-mail, a
+              cidade e a UF, e cujo número pode não entrar na lista de bloqueio. Para apagarmos o que
+              sobrou, escreva para <a href="mailto:privacidade@recibotaxi.com.br">privacidade@recibotaxi.com.br</a>.</li>
+            <li><strong>Logotipo:</strong> fica guardado enquanto estiver na sua conta, mesmo se você sair do
+              Pro. Recusado, ou retirado dos recibos já emitidos (por você ou por nós), a imagem é apagada
+              na hora e fica só o registro da decisão: data, motivo e quem decidiu. O logotipo que você
+              trocou e que nenhum recibo usa mais é apagado em até 90 dias. Excluir a conta apaga todos.</li>
+            <li><strong>Denúncias de recibo:</strong> são de quem denunciou, não do motorista. Ficam guardadas
+              pelo tempo necessário para tratar o caso e para a nossa defesa em eventual processo. Quando o
+              motorista exclui a conta, a denúncia perde a ligação com a conta e fica só com o código do
+              recibo, que já não abre. Para pedir a exclusão da sua denúncia ou do seu contato, escreva para
+              <a href="mailto:privacidade@recibotaxi.com.br">privacidade@recibotaxi.com.br</a>.</li>
             <li><strong>Recibos emitidos sem conta (gerador desativado):</strong> mantidos por até
               12 meses a partir da emissão e depois removidos automaticamente por rotina diária.</li>
             <li><strong>Contadores antiabuso:</strong> guardamos por 7 dias contadores diários por
               endereço IP (login, cadastro, recuperação de senha e abertura da página do convite), por
               conta (tentativas de login que falharam e pedidos de recuperação de senha, identificadas
-              por um código derivado do e-mail, não pelo e-mail), de estimativas de corrida e de recibos
-              enviados por e-mail por motorista, só para limitar abuso, e depois eles são apagados.</li>
+              por um código derivado do e-mail, não pelo e-mail), de denúncias de recibo por endereço IP,
+              de envios de logotipo por motorista, de estimativas de corrida, de lançamentos
+              do Caixa recebidos e de recibos enviados por e-mail por motorista, só para limitar abuso, e
+              depois eles são apagados.</li>
             <li><strong>Registros de acesso:</strong> guardamos data, hora e endereço IP de cada login,
-              renovação de sessão e cadastro por 6 meses, como exige o artigo 15 do Marco Civil da
+              renovação de sessão, cadastro e envio ou remoção de logotipo por 6 meses, como exige o artigo 15 do Marco Civil da
               Internet, e depois eles são apagados. Esses registros ficam mesmo depois da exclusão da
               conta, até completarem os 6 meses, e não são usados para nenhuma outra finalidade.
               A infraestrutura de hospedagem (Vercel) mantém logs operacionais por período curto,
@@ -288,7 +412,8 @@
           <h2 class="legal-h2">11. Mudanças nesta política</h2>
           <p>
             Podemos atualizar esta política. Alterações relevantes serão avisadas por e-mail ou por
-            aviso destacado no aplicativo, com pelo menos 15 dias de antecedência.
+            aviso destacado no aplicativo antes de valerem. As mudanças que já anunciamos continuam
+            nas datas avisadas.
           </p>
 
           <h2 class="legal-h2">12. Contato</h2>

@@ -65,7 +65,7 @@
   {% if faltam_no_cadastro %}
   <div class="upgrade-banner mb-4">
     <i class="bi bi-exclamation-circle-fill me-2"></i>
-    Falta completar seu cadastro ({{ faltam_no_cadastro | join(', ') }}): esses dados saem em cada recibo.
+    Falta completar seu cadastro ({{ faltam_no_cadastro | join(', ') }}).
     <a href="{{ url_for('completar_cadastro') }}" class="upgrade-banner-link ms-2">Completar agora →</a>
   </div>
   {% endif %}
@@ -94,7 +94,7 @@
             então o formulário nem aparece (preencher e ser mandado embora perderia tudo). -#}
         {% if faltam_no_cadastro %}
         <div class="alert alert-warning mb-0" role="status">
-          <i class="bi bi-exclamation-circle-fill me-2"></i>Para emitir, falta completar seu cadastro ({{ faltam_no_cadastro | join(', ') }}): esses dados saem em cada recibo.
+          <i class="bi bi-exclamation-circle-fill me-2"></i>Para emitir, falta completar seu cadastro ({{ faltam_no_cadastro | join(', ') }}).
           <a href="{{ url_for('completar_cadastro') }}" class="btn btn-sm btn-primary ms-2">Completar agora</a>
         </div>
         {% else %}
@@ -246,13 +246,26 @@
         </div>
       </div>
 
+      {# Só quem o dono marcou como afiliado vê. Os valores ficam na página. #}
+      {% if afiliado %}
+      <div class="db-card mt-4">
+        <div class="db-card-header">
+          <h2 class="db-card-title"><i class="bi bi-cash-coin me-2"></i>Programa de afiliados</h2>
+        </div>
+        <p class="mb-3">Veja o seu código, as suas comissões e as regras do programa.</p>
+        <a href="{{ url_for('afiliado') }}" class="btn btn-generate w-100">
+          <i class="bi bi-graph-up-arrow me-2"></i>Abrir minhas comissões
+        </a>
+      </div>
+      {% endif %}
+
       <!-- Indicação -->
       <div class="db-card mt-4">
         <div class="db-card-header">
           <h2 class="db-card-title"><i class="bi bi-people-fill me-2"></i>Indique um colega</h2>
         </div>
-        <p class="mb-3">Cada colega que se cadastra com o seu código e emite o primeiro recibo rende
-          {{ indicacao.meses_por_indicado }} mês de Pro grátis para você (até {{ indicacao.max_meses }} meses).</p>
+        <p class="mb-3">Quando um colega se cadastra com o seu código e emite o primeiro recibo, você ganha
+          {{ indicacao.meses_por_indicado }} mês de Pro grátis (no máximo {{ indicacao.teto }} por motorista).</p>
         <a href="{{ url_for('indicar') }}" class="btn btn-generate w-100">
           <i class="bi bi-whatsapp me-2"></i>Ver meu código e indicar
         </a>

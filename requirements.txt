@@ -5,3 +5,4 @@ stripe>=8.0.0
 python-dotenv>=1.0.0
 psycopg[binary,pool]>=3.2,<4
 supabase==2.31.0
+Pillow==11.0.0

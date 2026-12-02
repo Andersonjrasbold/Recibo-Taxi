@@ -113,6 +113,10 @@ Schema em `supabase/migrations/`. Tabelas principais:
   que o servidor fez com cada um (migração 0011; ver "Planos")
 - `referrals` — quem indicou quem e quando o indicado emitiu o 1º recibo
   (migração 0012; ver "Planos")
+- `ledger_entries` — cópia dos lançamentos do Caixa do app (migração 0022; ver
+  "Caixa (app 1.8)")
+- `affiliate_commissions` e `affiliate_settings` — comissões e valores do
+  programa de afiliados (migração 0023; ver "Afiliados")
 
 **Toda tabela de `public` tem RLS ligado e nenhuma policy** (migração 0006). O
 app conecta como `postgres`, dono das tabelas, e não é afetado; o que o RLS
@@ -122,7 +126,9 @@ falha se alguma ficar sem.
 
 Duas funções carregam a lógica que precisa ser atômica:
 
-- `bump_counter(key)` — incremento do rate limit numa ida só ao banco
+- `bump_counter(key)` — incremento do rate limit numa ida só ao banco. Só soma
+  1; o teto do Caixa, que conta itens do lote, soma N direto na tabela
+  (`PostgresStore.bump_counter_by`)
 - `consume_receipt_quota(driver, limite)` — consome a cota com `where used < limite`.
   É o que fecha a corrida: sem ela, duas emissões simultâneas furavam o teto.
 
@@ -376,10 +382,167 @@ derruba o webhook. O painel mostra assinaturas novas por mês (loja × site,
 mensal × anual, sem sandbox) e os últimos eventos; a ficha do motorista, os
 dele.
 
+## Afiliados
+
+Comissão em dinheiro para quem o dono marca como afiliado (migração 0023;
+regras de 2026-12-01). O afiliado usa o código de indicação que todo motorista
+já tem; a recompensa antiga (mês de Pro por colega ativo) continua igual.
+
+- **Quem é afiliado:** `drivers.affiliate_since`, marcado na ficha do motorista
+  no painel (`POST /admin/motoristas/<id>/afiliado`). Só pagamento posterior à
+  marca gera comissão.
+- **Quando nasce a comissão:** no primeiro pagamento confirmado do Pro de quem
+  tem `referred_by` apontando para um afiliado. Os dois webhooks chamam
+  `registrar_comissao_de_afiliado`: checkout da Stripe pago e de valor maior
+  que zero em `livemode` (assinatura ou anual pago uma vez) e
+  `INITIAL_PURCHASE`/`RENEWAL` cobrados pela loja, em produção, de produto
+  `br.com.recibotaxi.*`. Uma por indicado (índice único), com o valor do dia
+  congelado na linha. Não geram: cadastro, cortesia, mês de indicação,
+  sandbox, conta interna e autoindicação (mesmo CPF, e-mail ou WhatsApp do
+  afiliado).
+- **Valores:** `affiliate_settings`, editada em `/admin/afiliados` (comissão do
+  anual e do mensal, mínimo para pagar, dias até liberar). O padrão está em
+  `AFILIADO_PADRAO` (R$ 9, R$ 5, R$ 50 e 30 dias). **Os valores não aparecem
+  no app**, só em `/afiliado` e no painel, para mudar sem versão nova.
+- **Estorno:** `charge.refunded` total da Stripe (o evento precisa estar
+  marcado no endpoint do webhook) e `CANCELLATION` com
+  `cancel_reason = CUSTOMER_SUPPORT` da loja desfazem a comissão, se a cobrança
+  estornada for a de origem (até `AFILIADO_JANELA_DO_ESTORNO` de distância).
+  Contestação no cartão não chega: "Estornar" no painel. Estornada depois de
+  paga fica marcada à parte, para descontar.
+- **Pagamento:** Pix por fora. `/admin/afiliados` soma o que está liberado e,
+  no mínimo, oferece "Marcar como pago" (grava quem e quando).
+- **Página do afiliado:** `/afiliado` (com login; 404 para quem não é
+  afiliado). Mostra código, link, regras com os valores de hoje e as comissões
+  só com data, plano, valor e situação: nada do motorista indicado.
+- Sem a migração 0023 o programa fica desligado e o resto do site não muda.
+
+## Logo do motorista no recibo e denúncia de recibo
+
+O motorista do **Pro** envia o logotipo dele, e o recibo sai com ele no lugar
+da marca do Recibo Táxi (migração 0024; regras de 30/11 e 01/12/2026). Esta é a
+fase do servidor; o app (bloco em "Meus dados" e logo no PDF) vem depois.
+
+- **Análise antes de publicar:** todo envio nasce `em_analise` e só aparece em
+  recibo depois de aprovado em `/admin/logos`. Enquanto espera, vale o logo
+  aprovado anterior, se houver, ou a marca do Recibo Táxi. Recusa e retirada
+  pedem motivo, que vai por e-mail ao motorista.
+- **Decidido na emissão:** o recibo guarda o logo que valia (`receipts.logo_id`).
+  Fim do Pro: os recibos novos voltam à nossa marca, os antigos ficam e o logo
+  fica guardado. Troca de logo: os antigos ficam com o antigo.
+- **Retirada alcança os já emitidos:** a página confere o estado do logo a cada
+  abertura; logo `removido` ou `recusado` tem a imagem apagada da linha, e a
+  imagem pública (`/logo/<id>/logo.png`, `logo.jpg`, `previa.jpg`) responde 404.
+  Nenhuma resposta sai com cache imutável (`no-cache` + ETag).
+- **Imagem:** PNG ou JPEG de até 2 MB, reaberta e recodificada com o Pillow (sem
+  EXIF): PNG para a página (caixa de 660×192 px; na tela, 220×64), JPEG RGB
+  baseline para o PDF do app e uma prévia 1200×630 para o link no WhatsApp
+  (`og:image`). Recusa proporção acima de 6:1 ou abaixo de 1:3, lado maior
+  abaixo de 120 px, imagem animada, vazia ou de uma cor só. A margem
+  transparente ou branca é aparada. Teto de 5 envios por dia por motorista.
+- **Site:** bloco "Seu logo no recibo" em `/perfil` (`POST /perfil/logo`,
+  `POST /perfil/logo/remover`). Só estas rotas e `POST /api/logo` aceitam corpo
+  de 3 MB; o resto do site segue em 1 MB.
+- **API do app** (só GET e POST, por causa do CORS): `GET /api/logo` (estado e o
+  JPEG do atual em base64; `?imagem=0` sem a imagem), `POST /api/logo`
+  (`{"imagem_base64", "aceite": true}` ou formulário com `arquivo`),
+  `POST /api/logo/remover` (`{"tambem_dos_emitidos": bool}`). A `/api/sessao`
+  leva `logo: {id, largura, altura}` ou `null`. No `POST /api/recibos`, o campo
+  `logo_id` diz qual logo o app imprimiu no PDF (vazio = nenhum); sem o campo
+  (app até a 1.8), vale o logo atual de quem está no Pro.
+- **Denúncia:** todo recibo tem "Denunciar este recibo"
+  (`/recibo/<código>/denunciar`): motivo, texto e contato opcional, 5 por dia por
+  endereço. A fila fica em `/admin/denuncias`, com atalho para retirar o logo.
+- **Limpeza diária:** logo trocado, com mais de 90 dias e sem recibo que o use,
+  é apagado.
+- Sem a migração 0024 tudo isto fica desligado, sem erro: ninguém envia, o
+  recibo sai com a nossa marca e a denúncia responde "indisponível".
+
+## Caixa (app 1.8)
+
+O Caixa é o controle de receitas e despesas do motorista, **dentro do app** e
+offline como os recibos. O aparelho é a fonte da verdade; o servidor guarda uma
+cópia de cada lançamento (`ledger_entries`, migração 0022, rodar ANTES do
+deploy) para ele não perder o que lançou. Restaurar num aparelho novo (GET) é a
+fase 2. Recibo emitido e corrida encerrada com "Só lançar no caixa" entram
+sozinhos como receita; o resto é lançado à mão.
+
+`POST /api/lancamentos` (Bearer do app ou cookie do site, como `/api/recibos`):
+
+```json
+{"lancamentos": [
+  {"id": "r-0A1B2C3D4E5F60", "tipo": "receita", "categoria": "corrida",
+   "centavos": 4500, "moeda": "BRL", "data": "2026-11-26", "hora": "18:42",
+   "forma": "Pix", "origem": "recibo", "rid": "0A1B2C3D4E5F60", "obs": "",
+   "km": "12.4", "litros": null, "versao": 1, "apagado": false}
+]}
+```
+
+- Responde 200 mesmo com item recusado:
+  `{"aceitos": ["r-..."], "recusados": [{"id": "l-...", "erro": "valor_invalido"}]}`.
+  O item errado vai para `recusados` e os outros seguem. Códigos: `item_invalido`
+  (com `id` nulo), `id_invalido` (com o id cortado em 40), `tipo_invalido`,
+  `categoria_invalida`, `valor_invalido`, `data_invalida`, `campo_longo`,
+  `origem_invalida`, `rid_invalido`, `km_invalido`, `litros_invalido` e
+  `versao_invalida`.
+- O pedido inteiro é recusado, sem gravar nada, só em: 400 `lote_invalido` (sem
+  a lista, vazia ou com mais de `LANCAMENTOS_POR_LOTE` = 100), 401
+  `nao_autenticado`, 429 `muitos_lancamentos` (teto de `LANCAMENTOS_DIARIOS` =
+  500 itens por motorista por dia, no fuso de Brasília, contado antes de conferir)
+  e 503 `indisponivel` (banco fora do ar, ou antes de `CAIXA_A_PARTIR`, a data
+  que a Política anuncia; o app guarda e tenta de novo).
+- 503 `gravacao_incerta`: a conexão caiu no COMMIT, e o lote pode ter sido
+  gravado. O app guarda e tenta de novo, como no `indisponivel`, mas trata o
+  lote como "talvez gravado": apagado antes da próxima passada, o lançamento
+  manda o túmulo.
+- O portão da data (`CAIXA_A_PARTIR_DATA`, tirada do mesmo texto da Política)
+  deixa o app 1.8 ir às lojas antes da data: o Caixa funciona no aparelho, e a
+  cópia só sobe a partir dela, sozinha. Ao acertar a data no dia do merge, o
+  portão anda junto. Digitada fora do formato DD/MM/AAAA, o portão fica fechado
+  (o site não cai) e a suíte acusa.
+- Dinheiro em inteiro na menor unidade (`centavos`; peso chileno e guarani têm 0
+  casas), de 1 até o teto da moeda em `MOEDAS`; `float` e `bool` são recusados. O
+  banco guarda o valor em `amount`. Moeda fora da lista vale a do cadastro.
+- `data` de 2000-01-01 até hoje + 2 dias no fuso de Brasília (folga para o
+  relógio do aparelho). O lançamento de um recibo (`origem: "recibo"`) não tem
+  teto: leva a data do recibo, que o `/api/recibos` aceita sem teto, e o app não
+  reenvia o recusado.
+- Idempotente: a chave é `(driver_id, id)`, com o `driver_id` sempre do token, e
+  dois motoristas com o mesmo id são linhas diferentes. Só uma `versao` igual ou
+  maior troca a guardada; a mais velha não sobrescreve, mas volta em `aceitos` (o
+  servidor já tem algo igual ou mais novo). O mesmo id duas vezes no lote: fica o
+  de maior versão (empate: o último). `apagado: true` vira túmulo
+  (`deleted_at`), que a limpeza tira de vez em até `LANCAMENTO_APAGADO_DIAS` =
+  30 dias depois de chegar; versão maior com `apagado: false` desapaga. O
+  túmulo não guarda o conteúdo do lançamento (`LANCAMENTO_TUMULO`): categoria
+  `apagado`, valor 0,01 e data 2000-01-01 no lugar dos que o banco exige, e
+  hora, `forma`, `obs`, km, litros e `rid` vazios. Ficam o id, o tipo, a moeda,
+  a origem e a versão, que barra a versão velha que chegar depois. O resto do
+  item é conferido como num lançamento vivo, menos `obs` e `forma`, que não são
+  conferidas (texto longo não recusa a exclusão).
+- Nunca chegam ao servidor: origem e destino (o trajeto fica no aparelho), o
+  passageiro, nada além dos campos acima. O log leva só contagens e códigos de
+  erro, nunca valor, categoria ou observação.
+
+**`rid` sem chave estrangeira, de propósito.** O lançamento de um recibo
+(`origem: "recibo"`, id `r-<rid>`) vale mesmo que o recibo nunca tenha chegado ao
+servidor (recusado por cota), e a fila de lançamentos do app pode chegar antes da
+de recibos. Como o `rid` vem do aparelho, quem um dia juntar
+`ledger_entries.rid` com `receipts` **tem de conferir o `driver_id` dos dois**:
+senão um motorista lê o recibo de outro.
+
+O painel tem o bloco "Caixa (app 1.8)", ao lado do "Fazer corrida", só com
+contagens (quem já lançou, quem lançou em 7 dias, lançamentos de 30 dias por
+tipo e por origem): nunca valores nem lista por motorista, como a Política
+promete. Sem a migração, o bloco aparece como indisponível.
+
 ## Rotina de limpeza
 
 `GET /tarefas/limpeza` apaga recibos sem conta (do antigo gerador público) com mais de 12 meses
-(o que a Política de Privacidade promete) e contadores de rate limit antigos.
+(o que a Política de Privacidade promete), contadores de rate limit antigos e os
+túmulos do Caixa (lançamentos apagados no app) há mais de 29 dias: como a limpeza
+roda uma vez por dia, o corte um dia antes faz nenhum túmulo passar dos 30 dias
+que a Política promete. Com backlog, o túmulo mais velho sai primeiro.
 
 Protegida por `Authorization: Bearer $CRON_SECRET`. O `vercel.json` agenda a
 chamada diária às 04:00 UTC. Sem `CRON_SECRET` a rota fica fechada.

@@ -19,7 +19,7 @@
               <img src="{{ url_for('public_static', filename='img/RECIBO.png') }}" alt="Recibo Táxi">
             </div>
             <h1 class="auth-title">Complete seu cadastro</h1>
-            <p class="auth-subtitle">Falta: {{ faltam | join(', ') }}. Esses dados saem em cada recibo que você emitir.</p>
+            <p class="auth-subtitle">Falta: {{ faltam | join(', ') }}. Precisamos deles antes do primeiro recibo.</p>
           </div>
 
           <form action="{{ url_for('completar_cadastro') }}" method="post" class="auth-form" novalidate>

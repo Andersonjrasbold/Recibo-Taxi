@@ -1588,6 +1588,18 @@ _pbx = io.open("mobile/ios/App/App.xcodeproj/project.pbxproj", encoding="utf-8")
 _gradle = io.open("mobile/android/app/build.gradle", encoding="utf-8").read()
 _ver_ios = set(_re.findall(r"MARKETING_VERSION = ([0-9.]+);", _pbx))
 _ver_and = _re.search(r'versionName "([0-9.]+)"', _gradle)
+# O km da rota estimada e dado do Google Maps: os termos dele nao deixam esse
+# dado ir para o recibo nem ficar guardado, e ele nao e o km rodado (2026-11-30).
+_caixajs = io.open("mobile/www/caixa.js", encoding="utf-8").read()
+check("app: o km da estimativa nao preenche o recibo nem o lancamento da corrida",
+      "c.estimativa.km)) ||" not in _appjs and "kmDe(c.estimativa.km)" not in _caixajs
+      and "desenharDicaDoKm(kmDaRota)" in _appjs)
+check("app: a rota estimada e a dica do km levam o credito do Google, sem traducao",
+      'class="credito-google" translate="no">Google Maps<' in _html_app and "marca.setAttribute('translate', 'no')" in _appjs)
+_termos_gm = A.app.test_client().get("/termos").get_data(as_text=True)
+check("termos 4.1: a estimativa usa conteudo do Google Maps, com os termos e a politica dele",
+      "maps.google.com/help/terms_maps" in _termos_gm and "policies.google.com/privacy" in _termos_gm
+      and "ela não vai para o recibo" in _termos_gm)
 check("iPhone e Android com o mesmo numero de versao",
       len(_ver_ios) == 1 and _ver_and and _ver_ios == {_ver_and.group(1)},
       f"ios={_ver_ios} android={_ver_and.group(1) if _ver_and else None}")
@@ -1648,6 +1660,48 @@ check("pagina do passageiro nao tem banner do app", "apple-itunes-app" not in _h
 check("pagina do passageiro tem previa neutra", 'content="Recibo de corrida"' in _html_rec)
 check("planos tem descricao propria",
       'content="Planos do Recibo Táxi' in A.app.test_client().get("/planos").get_data(as_text=True))
+
+# -- Landing com o que o app faz alem do recibo (Caixa 1.8, Fazer corrida) --
+_r_home = A.app.test_client().get("/")
+_h_home = _r_home.get_data(as_text=True)
+check("home mostra o Caixa do dia e o Fazer corrida",
+      'id="no-app"' in _h_home and "Caixa do dia" in _h_home and "Fazer corrida" in _h_home)
+# A estimativa do Fazer corrida depende da GOOGLE_MAPS_API_KEY. Ela entrou em
+# producao em 30/11/2026 e o /api/estimativa foi testado de ponta a ponta em
+# 01/12: a landing volta a cita-la, como referencia e nao como preco (o valor do
+# recibo e o que o motorista digita). Se a chave sair, a frase sai junto.
+check("home apresenta a estimativa da corrida como referencia, nao como preco",
+      "estima uma faixa de valor" in _h_home and "É só uma referência" in _h_home
+      and "valor a pagar" not in _h_home.lower())
+# O Caixa fica no aparelho (o app 1.8 nao traz a copia do servidor de volta) e
+# a meta tambem: a landing nao pode dizer que o app "sincroniza tudo".
+check("home: a faixa do app nao promete sincronizar o Caixa",
+      "sincroniza tudo" not in _h_home and "sobe para a sua conta quando o sinal volta" in _h_home)
+check("home: o selo Novo do Caixa vale ate a data marcada",
+      ('class="bento-selo">Novo<' in _h_home) == (A.datetime.now(A.BR_TZ) < A.CAIXA_NOVO_ATE))
+check("home: o recibo completo avisa que nao substitui nota fiscal", "não substitui nota fiscal" in _h_home)
+_h_cad = A.app.test_client().get("/cadastro").get_data(as_text=True)
+check("cadastro nao diz que o CPF do motorista sai no recibo (ele nao sai)",
+      "CPF e placa, que saem no recibo" not in _h_cad and "antes do primeiro recibo" in _h_cad)
+check("home: o fim da corrida leva ao recibo ou so ao caixa",
+      "Gerar recibo" in _h_home and "Só lançar no caixa" in _h_home and "não gasta recibo do plano Grátis" in _h_home)
+check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())
+check("home: o Caixa do Gratis e o mes atual, e os anteriores sao do Pro",
+      "Mês atual no Grátis; meses anteriores no Pro" in _h_home
+      and "Caixa do mês atual, no app" in _h_home
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "mensal")
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "anual"))
+check("home: o passo 1 nao promete cadastro so com e-mail e senha",
+      "Só e-mail e senha" not in _h_home and "Seus dados e a placa do carro" in _h_home)
+check("home: o recibo de exemplo do topo leva a data de hoje",
+      A.datetime.now(A.BR_TZ).strftime("%d/%m/%Y") + " · 09:30" in _h_home)
+_nonce_home = _re.search(r"'nonce-([^']+)'", _r_home.headers.get("Content-Security-Policy", ""))
+check("home: o script do olho da maquete leva o nonce da CSP",
+      bool(_nonce_home) and f'<script nonce="{_nonce_home.group(1)}">' in _h_home and "data-caixa-exemplo" in _h_home)
+_h_planos = A.app.test_client().get("/planos").get_data(as_text=True)
+check("planos: o Caixa e a corrida aparecem nos planos",
+      "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses lançados no celular" in _h_planos
+      and "Fazer corrida com recibo preenchido, no app" in _h_planos)
 r = A.app.test_client().get("/robots.txt"); _robots = r.get_data(as_text=True)
 check("robots.txt aponta o sitemap e fecha o painel",
       r.status_code == 200 and f"Sitemap: {A.SITE_URL}/sitemap.xml" in _robots and "Disallow: /admin" in _robots, r.status_code)
@@ -2343,6 +2397,56 @@ _h_dash_wa = _cadm_wa.get("/admin?atualizar=1").get_data(as_text=True)
 check("painel mostra a secao das ofertas pelo WhatsApp, ligada, com os KPIs e as ultimas mensagens",
       "Ofertas pelo WhatsApp oficial (30 dias)" in _h_dash_wa and "Ligada." in _h_dash_wa
       and "Pediram para parar" in _h_dash_wa and "Pagaram pelo link" in _h_dash_wa and "oferta lida" in _h_dash_wa)
+# Envio de teste pelo painel (02/12/2026): so para conta interna, fora da tarefa,
+# para ver a mensagem chegar ou ler na ficha o motivo de a Meta nao entregar.
+with _cadm_wa.session_transaction() as _s_wa:
+    _csrf_wa = _s_wa.get("admin_csrf", "")
+_wa_t = _wa_motorista("teste", usados=0, fone="45998238620")
+_url_teste_wa = f"/admin/motoristas/{_wa_t}/whatsapp-teste"
+# O id falso da Meta sai do tamanho da lista: zerar a lista repetiria um id ja gravado.
+_n_wa = len(_envios_wa)
+A.enviar_template_whatsapp = _fake_envio_wa
+A.planos_do_link_disponiveis = lambda: {"pro_anual": "Anual", "pro": "Mensal"}
+try:
+    check("teste pelo painel: sem CSRF e recusado",
+          _cadm_wa.post(_url_teste_wa).status_code == 400 and len(_envios_wa) == _n_wa)
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    check("teste pelo painel: conta que nao e interna nao recebe, e a ficha nao mostra o botao",
+          len(_envios_wa) == _n_wa and not _wa_linhas(_wa_t, "saida") and "só vai para conta interna" in r.get_data(as_text=True)
+          and 'id="formWhatsappTeste"' not in r.get_data(as_text=True))
+    A.auth_marcar_conta_interna(_wa_t, True)
+    check("teste pelo painel: a ficha da conta interna mostra o botao",
+          'id="formWhatsappTeste"' in _cadm_wa.get(f"/admin/motoristas/{_wa_t}").get_data(as_text=True))
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    _linhas_t = _wa_linhas(_wa_t, "saida")
+    _novos_wa = _envios_wa[_n_wa:]
+    _link_t = A.ler_link_de_pagamento(_novos_wa[0]["token"])[0] if _novos_wa else {}
+    check("teste pelo painel: conta interna recebe a oferta, com o link de pagamento dela, registrada como teste",
+          len(_novos_wa) == 1 and _novos_wa[0]["fone"] == "5545998238620" and _link_t.get("uid") == _wa_t
+          and len(_linhas_t) == 1 and _linhas_t[0]["kind"] == "teste" and _linhas_t[0]["status"] == "enviado"
+          and "aceita pela Meta" in r.get_data(as_text=True), str(_linhas_t)[:200])
+    # A Meta aceita e depois nao entrega: o motivo chega pelo webhook e aparece na ficha.
+    _post_wa(_evento_wa({"statuses": [{"id": _linhas_t[0]["wa_message_id"], "status": "failed",
+                                       "errors": [{"code": 131049, "title": "This message was not delivered to maintain healthy ecosystem engagement."}]}]}))
+    _h_t = _cadm_wa.get(f"/admin/motoristas/{_wa_t}").get_data(as_text=True)
+    check("teste pelo painel: a falha de entrega aparece na ficha com o motivo da Meta",
+          _wa_linhas(_wa_t, "saida")[0]["status"] == "falhou" and "teste: oferta falhou" in _h_t and "131049" in _h_t)
+    A.enviar_template_whatsapp = lambda cfg, fone, template, corpo, sufixo_url="": ("", "HTTP 400: (#131030) Recipient phone number not in allowed list")
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    check("teste pelo painel: recusa imediata da Meta aparece na tela e fica registrada",
+          "A Meta recusou o envio" in r.get_data(as_text=True) and "131030" in r.get_data(as_text=True)
+          and len(_wa_linhas(_wa_t, "saida")) == 2)
+    os.environ.pop("WHATSAPP_TOKEN", None)
+    r = _cadm_wa.post(_url_teste_wa, data={"csrf": _csrf_wa}, follow_redirects=True)
+    check("teste pelo painel: sem as credenciais, nada sai", "Faltam as credenciais do WhatsApp" in r.get_data(as_text=True)
+          and len(_wa_linhas(_wa_t, "saida")) == 2)
+finally:
+    A.enviar_template_whatsapp = _envio_real_wa
+    A.planos_do_link_disponiveis = _get_planos_wa
+    try:
+        A.auth_marcar_conta_interna(_wa_t, False)
+    except Exception:
+        pass
 for _k in ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN",
            "WHATSAPP_OFERTAS_A_PARTIR"):
     os.environ.pop(_k, None)
@@ -2401,7 +2505,7 @@ check("fila: os eventos pendentes do mesmo motorista viram UM envio, 'created', 
       and _p_crm.get("external_id") == _did_crm and _p_crm.get("name") == "Ana Souza"
       and _p_crm.get("phone") == "5511999998888" and _p_crm.get("email") == _em_crm
       and _p_crm.get("city") == "Toledo" and _p_crm.get("state") == "PR" and _p_crm.get("plan") == "free"
-      and _p_crm.get("whatsapp_opt_out") is True and _p_crm.get("marketing_consent") is True
+      and _p_crm.get("whatsapp_opt_out") is True and _p_crm.get("marketing_consent") is False
       and _p_crm.get("signup_at") and "cpf" not in _p_crm and "plate" not in _p_crm
       and all(l["sent_at"] for l in _fila_crm(_did_crm)), str(_p_crm)[:300])
 _req_crm = A.montar_pedido_crm(A.crm_config(), {"event": "driver.updated", "external_id": "x"})
@@ -2849,6 +2953,13 @@ try:
     for _rota, _esperado in (("/api/login", 401), ("/api/recuperar-senha", 400), ("/api/refresh", 401)):
         _r = _cest.post(_rota, json=[1, 2])
         check(f"lista no corpo de {_rota} nao da 500", _r.status_code == _esperado, str(_r.status_code))
+    # JSON aninhado demais estoura com RecursionError no decodificador, que o
+    # silent do get_json nao engole: dava 500 em toda rota que le o corpo.
+    _aninhado = "[" * 50000 + "]" * 50000
+    for _rota, _esperado in (("/api/login", 401), ("/api/recuperar-senha", 400)):
+        _r = _cest.post(_rota, data=_aninhado, content_type="application/json")
+        check(f"JSON aninhado demais no corpo de {_rota} nao da 500", _r.status_code == _esperado,
+              str(_r.status_code))
     _r = _cest.post("/api/recibos", headers=_cabe, json="texto")
     check("texto no corpo de /api/recibos devolve 400", _r.status_code == 400, str(_r.status_code))
     _r = _cest.get("/app/")
@@ -3548,22 +3659,54 @@ try:
     check("segundo recibo do mesmo indicado nao rende de novo",
           store.get_user_by_id(_ind["_id"])["pro_until"] == _ind2["pro_until"])
     h = _ci.get("/indicar").get_data(as_text=True)
-    check("a pagina mostra o colega ativo e o mes ganho", "já emitiu recibo" in h and f"1 de {A.INDICACAO_MAX_MESES}" in h)
+    # "O que já rendeu" usa as classes do cartao escuro do painel dentro de um
+    # cartao claro: sem a regra propria, os numeros saiam creme sobre creme.
+    _css_in = io.open("public/static/css/app.css", encoding="utf-8").read()
+    check("os numeros de /indicar tem cor escura no cartao claro",
+          ".db-card:not(.profile-card) .profile-item-value { color: var(--coal); }" in _css_in
+          and ".db-card:not(.profile-card) .profile-item-label { color: var(--muted); }" in _css_in
+          and 'class="profile-item-value"' in h and 'class="db-card"' in h)
+    check("a pagina mostra o colega ativo e o mes ganho",
+          "já emitiu recibo" in h and _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">1</span>', h) is not None)
+    check("a pagina diz o teto de hoje, sem plural torto",
+          "no máximo 1 mês por motorista" in h and "até 1 meses" not in h and "até 3 meses" not in h)
     h = _ci.get("/dashboard").get_data(as_text=True)
     check("o painel mostra o Pro ate a data e o botao de renovar", "Plano Pro · até" in h and "Renovar o Pro" in h)
 
-    for _n in (2, 3, 4):
-        _cn, _ = _indicado(_n)
+    # Teto de 1 mes por motorista (02/12/2026; antes eram 3). A data da troca
+    # e fixada no teste, para o resultado nao depender do dia em que a suite roda:
+    # primeiro a regra nova (troca no passado), depois a antiga (troca no futuro).
+    _troca_orig = A.INDICACAO_TETO_NOVO_DESDE
+    try:
+        A.INDICACAO_TETO_NOVO_DESDE = A.datetime(2000, 1, 1, tzinfo=A.BR_TZ)
+        _cn, _u2 = _indicado(2)
         _cn.post("/recibo", data=_recibo)
-    _ind3 = store.get_user_by_id(_ind["_id"])
-    check("tres colegas ativos = tres meses, somados", _dias(_ind3["pro_until"]) in (89, 90), str(_ind3["pro_until"]))
-    with store.pool.connection() as conn:
-        _rewards = [l["reward"] for l in conn.execute(
-            "select reward from public.referrals where referrer_id = %s order by created_at", (_ind["_id"],)).fetchall()]
-    check("o quarto colega conta, mas bate no teto de meses",
-          len(_rewards) == 4 and _rewards[-1] == "teto_de_meses", str(_rewards))
-    check("o resumo conta os colegas e os meses", f"{A.INDICACAO_MAX_MESES} de {A.INDICACAO_MAX_MESES}"
-          in _ci.get("/indicar").get_data(as_text=True))
+        _ind3 = store.get_user_by_id(_ind["_id"])
+        check("regra nova: o segundo colega ativo nao rende outro mes (teto de 1)",
+              _dias(_ind3["pro_until"]) in (29, 30) and _referral(_u2["_id"])["reward"] == "teto_de_meses",
+              str(_ind3["pro_until"]))
+        # Colegas que criaram a conta antes da troca ainda contam pelo teto antigo.
+        A.INDICACAO_TETO_NOVO_DESDE = A.datetime(2100, 1, 1, tzinfo=A.BR_TZ)
+        _cn, _u3 = _indicado(3)
+        _cn.post("/recibo", data=_recibo)
+        _ind3 = store.get_user_by_id(_ind["_id"])
+        check("regra antiga para quem ja tinha indicado: o terceiro colega ativo ainda rende o mes",
+              _dias(_ind3["pro_until"]) in (59, 60) and "mes_pro" in _referral(_u3["_id"])["reward"], str(_ind3["pro_until"]))
+        _cn, _u4 = _indicado(4)
+        _cn.post("/recibo", data=_recibo)
+        check("regra antiga: o quarto colega conta, mas bate no teto de 3",
+              _referral(_u4["_id"])["reward"] == "teto_de_meses"
+              and _dias(store.get_user_by_id(_ind["_id"])["pro_until"]) in (59, 60))
+    finally:
+        A.INDICACAO_TETO_NOVO_DESDE = _troca_orig
+    check("o teto de hoje e de 1 mes, e o antigo era de 3",
+          A.INDICACAO_MAX_MESES == 1 and A.INDICACAO_MAX_MESES_ANTIGO == 3
+          and A.teto_da_indicacao(A.datetime(2026, 11, 30, tzinfo=A.BR_TZ)) == 3
+          and A.teto_da_indicacao(A.datetime(2026, 12, 2, 0, 0, 1, tzinfo=A.BR_TZ)) == 1
+          and A.teto_da_indicacao(None) == 1)
+    check("o resumo conta os meses ganhos",
+          _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">2</span>',
+                     _ci.get("/indicar").get_data(as_text=True)) is not None)
 
     _email_ass = f"assinante-{_suf_in}@teste.invalid"
     _ca = novo_cliente(_email_ass)
@@ -3771,7 +3914,44 @@ check("site: chegada e km ficam no recibo",
       _rk.get("trip_time") == "08:10" and _rk.get("trip_end_time") == "08:45" and _rk.get("distance_km") == "12.4"
       and _rk.get("km_display") == "12,4 km", str((_rk.get("trip_time"), _rk.get("trip_end_time"), _rk.get("distance_km"))))
 _pg_km = _ck.get(f"/recibo/{_rid_km}").get_data(as_text=True)
-check("pagina do recibo mostra horario e distancia", "08:10 às 08:45" in _pg_km and "12,4 km" in _pg_km)
+# Recibo novo (01/12/2026): saida e chegada em linha do tempo, cada uma com a
+# sua hora, no lugar do campo "Horário: 08:10 às 08:45"; a duracao sai das duas.
+check("pagina do recibo mostra a saida e a chegada com a hora de cada uma",
+      _re.search(r'rt-time">08:10</span>\s*<span class="rt-label">Saída', _pg_km) is not None
+      and _re.search(r'rt-time">08:45</span>\s*<span class="rt-label">Chegada', _pg_km) is not None)
+check("pagina do recibo mostra a distancia e a duracao", "12,4 km" in _pg_km and "35 min" in _pg_km)
+check("pagina do recibo diz em texto que e um recibo de corrida", "Recibo de corrida</span>" in _pg_km)
+check("pagina do recibo avisa que nao e documento fiscal", "Este recibo não é documento fiscal." in _pg_km)
+check("pagina do recibo mostra a data da corrida e a de emissao no formato daqui",
+      'receipt-trip-date">20/10/2026<' in _pg_km
+      and _re.search(r"Documento gerado em \d{2}/\d{2}/\d{4} via Recibo Táxi", _pg_km) is not None)
+# Sem horas e sem km: a linha do tempo continua (saida e chegada), sem hora e
+# sem a faixa de distancia e duracao.
+r = _ck.post("/recibo", data={"passageiro": "", "data": "2026-10-20", "origem": "Rodoviária", "destino": "Centro", "valor": "20,00"})
+_pg_seco = _ck.get(r.headers.get("Location", "").split("?")[0]).get_data(as_text=True)
+check("recibo sem horas nem km: linha do tempo sem hora e sem a faixa de distancia",
+      "Rodoviária" in _pg_seco and '<span class="rt-label">Saída</span>' in _pg_seco
+      and 'class="rt-time"' not in _pg_seco and 'class="receipt-stats"' not in _pg_seco)
+check("nunca duas linhas divisorias seguidas no recibo (sem WhatsApp, a chamada some com a linha dela)",
+      _re.search(r'receipt-doc-divider"></div>\s*<div class="receipt-doc-divider"', _pg_seco) is None)
+check("recibo sem passageiro nem observacao: a secao inteira some",
+      ">Passageiro<" not in _pg_seco and ">Observações<" not in _pg_seco)
+# So com observacao: a secao leva o titulo da observacao, nao o do passageiro.
+r = _ck.post("/recibo", data={"passageiro": "", "data": "2026-10-20", "origem": "A", "destino": "B", "valor": "20,00",
+                              "observacoes": "Bagagem no porta-malas"})
+_pg_obs = _ck.get(r.headers.get("Location", "").split("?")[0]).get_data(as_text=True)
+check("recibo so com observacao: titulo Observações, sem Passageiro",
+      "Bagagem no porta-malas" in _pg_obs and ">Observações<" in _pg_obs and ">Passageiro<" not in _pg_obs)
+for _saida, _chegada, _esp in [("08:10", "08:45", "35 min"), ("23:50", "00:10", "20 min"), ("08:00", "09:00", "1 h"),
+                               ("08:00", "09:05", "1 h 05 min"), ("08:00", "08:00", ""), ("08:00", "", ""), ("", "09:00", ""),
+                               ("8h", "09:00", ""), (None, None, "")]:
+    _dur = A.duracao_da_corrida({"trip_time": _saida, "trip_end_time": _chegada})
+    check(f"duracao da corrida {_saida!r} -> {_chegada!r} = {_esp!r}", _dur == _esp, _dur)
+# created_at e UTC: 01:30 de 02/12 em UTC ainda e 01/12 em Brasilia.
+for _criado, _esp in [("2026-12-02T01:30:00Z", "01/12/2026"), ("2026-12-01T15:00:00Z", "01/12/2026"),
+                      ("2026-12-01", "01/12/2026"), ("", ""), ("lixo qualquer", ""), ("lixo", "")]:
+    _ger = A.data_de_emissao({"created_at": _criado})
+    check(f"data de emissao de {_criado!r} = {_esp!r}", _ger == _esp, _ger)
 _msg_km = A.compose_receipt_message(dict(_rk), "https://x")
 check("mensagem do WhatsApp leva horario e distancia", "🕐 Horário: 08:10 às 08:45" in _msg_km and "📏 Distância: 12,4 km" in _msg_km)
 for _km_bom, _esp in [("12.4", "12.4"), ("12", "12.0"), ("12,45", "12.5"), ("", None), ("  ", None), ("12 km", "12.0")]:
@@ -4490,6 +4670,319 @@ check("termos: venda por telefone e link de pagamento (6.9) e conta criada pela 
       "6.9 Venda por telefone e link de pagamento" in _ter and "A conta pode ser criada pela nossa equipe" in _ter
       and A.CONTATO_DE_VENDAS_A_PARTIR in _ter and A.POLITICA_ATUALIZADA_EM in _ter)
 
+# -- Politica e Termos: Caixa do app 1.8 (rascunho de 2026-11-27) -------------
+# O texto quebra linha no meio das frases: compara com os espacos normalizados.
+print("\n-- Politica e Termos: Caixa do app 1.8 --")
+_pol_cx = " ".join(_pol.split())
+_aviso_cx = _pol_cx[_pol_cx.find("O que mudou em"):_pol_cx.find("1. Quem somos")]
+check("politica: o aviso do topo ganha o Caixa, com a data, e segue com as ligacoes de 21/11",
+      "Caixa" in _aviso_cx and A.CAIXA_A_PARTIR in _aviso_cx and A.POLITICA_ATUALIZADA_EM in _aviso_cx
+      and "Em 21 de novembro de 2026" in _aviso_cx and A.CONTATO_DE_VENDAS_A_PARTIR in _aviso_cx, _aviso_cx[:300])
+# O aviso e o trecho mais lido: nao pode dizer que o trajeto "nao sai do
+# aparelho", porque o recibo leva origem e destino ao servidor, e o "Estimar
+# valor", ao servidor e ao Google.
+check("politica: o aviso diz que a origem e o destino do Caixa ficam no aparelho, sem negar o que o recibo leva",
+      "o trajeto das corridas não sai do aparelho" not in _aviso_cx
+      and "A origem e o destino das corridas lançadas no Caixa ficam só no aparelho; o recibo continua levando os dois"
+      in _aviso_cx, _aviso_cx[:400])
+check("politica: 2.3 diz que so o recibo guarda origem e destino no servidor, e o lancamento so no aparelho",
+      "A origem e o destino só ficam guardados no nosso servidor se você emitir um recibo" in _pol_cx
+      and '"Só lançar no caixa", eles ficam só no aparelho, no lançamento (seção 2.4)' in _pol_cx)
+# O servidor so grava a partir de CAIXA_A_PARTIR (o app 1.8 pode chegar antes).
+check("politica: a copia no servidor comeca na data do Caixa, e antes os lancamentos ficam so no aparelho",
+      "a cópia no nosso servidor começa em" in _aviso_cx
+      and f"A cópia dos lançamentos no nosso servidor começa em {A.CAIXA_A_PARTIR}; antes disso, eles ficam só no aparelho"
+      in _pol_cx)
+check("politica: 2.4 do Caixa depois da localizacao, e as seguintes renumeradas",
+      _pol_cx.find("2.3 Localização") < _pol_cx.find("2.4 Caixa: receitas e despesas, só no app")
+      < _pol_cx.find("2.5 Recibos emitidos sem conta") < _pol_cx.find("2.6 Dados que"))
+check("politica: o que o Caixa guarda, de onde vem e a versao do app",
+      "a observação que você escrever" in _pol_cx and "os litros de combustível quando houver" in _pol_cx
+      and "e, quando ele veio de um recibo, o código do recibo" in _pol_cx
+      and 'e as corridas que você encerra com "Só lançar no caixa". O app não busca recibos' in _pol_cx
+      and "versão 1.8 do app" in _pol_cx)
+# Na corrida com "Estimar valor" (o fluxo normal), a origem e o destino vao ao
+# servidor e ao Google (2.3): a 2.4 fala do que o lancamento leva, sem negar
+# isso, como o aviso do topo.
+check("politica: o lancamento nao leva o trajeto ao servidor, sem negar o Estimar valor, e nada do passageiro",
+      "o lançamento não leva a origem nem o destino da corrida ao nosso servidor" in _pol_cx
+      and '(o "Estimar valor" manda os dois só para calcular a rota, sem guardar; seção 2.3)' in _pol_cx
+      and "não vão para o nosso servidor" not in _pol_cx
+      and "o Caixa não guarda dados do passageiro" in _pol_cx)
+check("politica: finalidade do Caixa, sem publicidade nem repasse, e no dia a dia a equipe so ve contagens",
+      "Mostrar o caixa do dia e do mês e guardar uma cópia" in _pol_cx
+      and "não são usados para publicidade nem vendidos ou repassados a terceiros, fora os casos da seção 4" in _pol_cx
+      and "No dia a dia, a nossa equipe vê só contagens agregadas de uso" in _pol_cx)
+# "Nunca os valores de ninguem" o primeiro pedido de copia (Termos 4.2) quebraria:
+# nao ha rota que devolva os lancamentos, alguem da equipe consulta.
+check("politica: sem promessa absoluta que a copia a pedido quebraria; diz quando os lancamentos sao consultados",
+      "nunca os valores de ninguém" not in _pol_cx and "não são usados para publicidade nem compartilhados" not in _pol_cx
+      and "só são consultados a pedido dele (como a cópia dos lançamentos" in _pol_cx
+      and "ou por ordem judicial ou requisição legal" in _pol_cx)
+# Restaurar em aparelho novo e a fase 2: ate la, a copia do servidor nao volta
+# sozinha, e a Politica e os Termos nao podem prometer que volta.
+check("politica: a copia do Caixa ainda nao volta sozinha para aparelho novo e e entregue a pedido",
+      "o app não traz essa cópia de volta sozinho para um aparelho novo ou para o app reinstalado" in _pol_cx
+      and "nós a entregamos a seu pedido, sem custo (seção 7)" in _pol_cx)
+check("politica: retencao do Caixa com o prazo da limpeza e a exclusao da conta",
+      f"sai do nosso servidor em até {A.LANCAMENTO_APAGADO_DIAS} dias" in _pol_cx
+      and "excluir a conta apaga todos na hora" in _pol_cx and "lançamentos do Caixa ficam armazenados" in _pol_cx)
+check("politica: o prazo do lancamento apagado conta de quando o app avisa o servidor",
+      f"sai do nosso servidor em até {A.LANCAMENTO_APAGADO_DIAS} dias, contados de quando o app nos avisa da exclusão"
+      in _pol_cx)
+# Revisao de 28/11 (aprovada pelo dono): o app nunca busca recibos no servidor,
+# entao so entram sozinhos no Caixa os recibos emitidos pelo app no mesmo
+# aparelho; na primeira abertura do 1.8, os que ja estao no aparelho viram
+# receitas; e, quando a copia comeca, sobe tambem o que ja estava no Caixa.
+check("politica 2.4: so os recibos emitidos pelo app no mesmo aparelho entram sozinhos; os do site e de outro aparelho nao",
+      'entram sozinhos no Caixa os recibos que você emite pelo app no mesmo aparelho e as corridas que você encerra com'
+      ' "Só lançar no caixa"' in _pol_cx
+      and "O app não busca recibos no nosso servidor: os emitidos no site ou em outro aparelho não entram" in _pol_cx
+      and "os recibos que você emite e as corridas que você encerra" not in _pol_cx)
+check("politica 2.4: na primeira abertura do 1.8, os recibos que ja estao no aparelho viram receitas",
+      "Ao abrir a versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas" in _pol_cx)
+check("politica 2.4: quando a copia comeca, o app manda tambem o que ja estava no Caixa (o lancado antes e as receitas dos recibos)",
+      "Quando a cópia começar, o app manda ao nosso servidor também o que já estiver no Caixa: o que você lançou antes"
+      " dessa data e as receitas dos seus recibos" in _pol_cx)
+check("politica 2.4: o que e guardado diz de onde veio o lancamento, as tres origens que o servidor grava",
+      "de onde veio o lançamento (recibo, corrida ou lançado à mão)" in _pol_cx
+      and A.LANCAMENTO_ORIGENS == {"recibo": "receipt", "corrida": "ride", "manual": "manual"})
+# O que sustenta "o app não busca recibos no nosso servidor": a API nao tem rota
+# que devolva recibos, e o app so manda (POST) os que ele emitiu.
+_get_api_pol = sorted(r.rule for r in A.app.url_map.iter_rules()
+                      if r.rule.startswith("/api/") and "GET" in (r.methods or ()))
+check("politica 2.4: a API nao tem GET de recibos (o app nao tem de onde busca-los)",
+      bool(_get_api_pol) and not [r for r in _get_api_pol if "recibo" in r], str(_get_api_pol))
+_chamadas_rec_pol = [m.end() for m in _re.finditer(r"api\(\s*['`]/api/recibos", _appjs)]
+check("politica 2.4: toda chamada do app a /api/recibos e POST (manda, nunca busca)",
+      bool(_chamadas_rec_pol) and all("method: 'POST'" in _appjs[i:i + 80] for i in _chamadas_rec_pol),
+      str(len(_chamadas_rec_pol)))
+if "completarCaixaComRecibos" in _appjs:
+    _ini_pol = _appjs[_appjs.find("async function iniciar()"):]
+    _ini_pol = _ini_pol[:_ini_pol.find("\n}\n")]
+    check("politica 2.4: a abertura do app 1.8 poe no Caixa os recibos que ja estao no aparelho",
+          "completarCaixaComRecibos()" in _ini_pol, _ini_pol[:120])
+else:
+    check("politica 2.4: recibos do aparelho no Caixa (o app deste branch ainda e o 1.7; nada a conferir)", True)
+_ter_cx = " ".join(_ter.split())
+check("termos: o Caixa nao e contabilidade e o motorista responde pelos valores",
+      "4.2 Caixa: receitas e despesas" in _ter_cx and "Não é contabilidade nem declaração de imposto" in _ter_cx
+      and "você responde por eles" in _ter_cx and A.CAIXA_A_PARTIR in _ter_cx)
+# CAIXA_A_PARTIR e a data do portao do POST, e o 1.8 pode chegar as lojas
+# antes dela: o Caixa (e a trava do Gratis nos meses anteriores) ja funciona no
+# aparelho. Os Termos diziam que o Caixa e a regra do plano so comecavam na data,
+# e a Politica, que so a copia no servidor comeca nela.
+check("termos: o Caixa vale na versao 1.8, e a data so marca a copia no servidor, como na Politica",
+      f"A cópia dos lançamentos no nosso servidor começa em {A.CAIXA_A_PARTIR}; antes disso, eles ficam só no aparelho"
+      in _ter_cx
+      and f"A partir de {A.CAIXA_A_PARTIR}, na versão 1.8 do app, o Caixa soma" not in _ter_cx
+      and f"(a partir de {A.CAIXA_A_PARTIR}, versão 1.8)" not in _ter_cx
+      and "Caixa do app (versão 1.8): o plano Grátis mostra o mês corrente" in _ter_cx)
+check("termos: no Gratis os meses anteriores ficam no aparelho, e no servidor so a partir da data",
+      f"os meses anteriores continuam guardados no aparelho (e, a partir de {A.CAIXA_A_PARTIR}, também no nosso servidor)"
+      in _ter_cx)
+# A mesma regra nos dois textos, frase por frase: um item novo que cite a data
+# tem de falar da copia no servidor, e nao do comeco do Caixa ou do plano.
+_frases_data_cx = [f for t in (_pol_cx, _ter_cx) for f in _re.split(r"[.;:]\s", t) if A.CAIXA_A_PARTIR in f]
+check("politica e termos: toda frase com a data do Caixa fala da copia no servidor",
+      bool(_frases_data_cx) and all("servidor" in f for f in _frases_data_cx),
+      [f[-120:] for f in _frases_data_cx if "servidor" not in f])
+check("termos: Gratis ve o mes corrente e Pro os anteriores, que continuam guardados",
+      "o Caixa mostra o mês corrente; no Pro, também os meses anteriores" in _ter_cx
+      and "os meses anteriores continuam guardados" in _ter_cx
+      and "o plano Grátis mostra o mês corrente, e o Pro também os meses anteriores" in _ter_cx)
+check("termos: sem a restauracao (fase 2), o historico aparece inteiro so no aparelho onde foi lancado; noutro, a copia e a pedido",
+      "no aparelho onde foram lançados, aparecem inteiros quando você assina" in _ter_cx
+      and "o app não traz a cópia do servidor para um aparelho novo nem para o app reinstalado" in _ter_cx
+      and "servidor, e aparecem inteiros quando você assina" not in _ter_cx)
+check("termos: copia de todos os lancamentos sem custo pelo canal de Seus direitos (a trava e so de exibicao)",
+      "sem custo, uma cópia de todos os seus lançamentos" in _ter_cx and '"Seus direitos"' in _ter_cx
+      and "LGPD, art. 18" in _ter_cx and "só de exibição" in _ter_cx and "7. Seus direitos" in _pol_cx)
+check("termos 4.2: so os recibos do app no mesmo aparelho entram sozinhos; os do site e de outro aparelho nao",
+      'Entram nele sozinhos os recibos que você emite pelo app no mesmo aparelho e as corridas que você encerra com'
+      ' "Só lançar no caixa"; os recibos emitidos no site ou em outro aparelho não entram' in _ter_cx
+      and "Os recibos que você emite e as corridas que você encerra" not in _ter_cx)
+check("termos 4.2: na primeira abertura do 1.8 os recibos do aparelho viram receitas, e a copia leva o que ja estava no Caixa",
+      "Ao abrir a versão 1.8 pela primeira vez, os seus recibos que já estão no aparelho viram receitas" in _ter_cx
+      and "Quando a cópia começar, o app manda ao nosso servidor também o que já estiver no Caixa: o que você lançou"
+      " antes dessa data e as receitas dos seus recibos" in _ter_cx)
+_exc_cx = " ".join(A.app.test_client().get("/excluir-conta").get_data(as_text=True).split())
+check("excluir conta: a pagina publica diz que o Caixa tambem e apagado",
+      "As receitas e despesas que você lançou no Caixa do app." in _exc_cx)
+
+# A 2.1 lista o que o cadastro guarda: a UF (migracao 0019) e o canal de
+# divulgacao (0018) estavam nas secoes 3 e 4, mas faltavam aqui.
+_p21_cx = _pol_cx[_pol_cx.find("2.1 Dados do motorista"):_pol_cx.find("2.2 Dados das corridas")]
+check("politica 2.1: o cadastro guarda a UF e o canal de divulgacao",
+      "país, UF (estado), cidade" in _p21_cx and "o canal de divulgação do cadastro" in _p21_cx, _p21_cx[:300])
+# Na exclusao, o numero de WhatsApp fica sem nome na lista de bloqueio do
+# PilotPostAi: a /excluir-conta dizia "o resto some com a conta".
+check("excluir-conta: o numero de WhatsApp fica sem nome na lista de bloqueio do PilotPostAi",
+      "o seu número de WhatsApp fica sem nome numa lista de bloqueio, só para não receber mais mensagens nossas" in _exc_cx)
+
+# Secao 11 da Politica e dos Termos (pedido do Anderson, 30/11/2026): as mudancas
+# relevantes sao avisadas antes de valer, sem o prazo fixo de 15 dias; as ja
+# anunciadas ficam nas datas avisadas. O prazo de resposta aos pedidos de
+# direitos (15 dias, LGPD) nao tem nada a ver com isso e continua.
+check("politica 11: mudanca relevante avisada antes de valer, sem o prazo fixo de 15 dias",
+      "serão avisadas por e-mail ou por aviso destacado no aplicativo antes de valerem" in _pol_cx
+      and "As mudanças que já anunciamos continuam nas datas avisadas" in _pol_cx
+      and "pelo menos 15 dias de antecedência" not in _pol_cx)
+check("termos 11: mudanca relevante comunicada antes de valer, sem o prazo fixo de 15 dias",
+      "comunicadas por e-mail ou aviso no aplicativo antes de valerem" in _ter_cx
+      and "As mudanças que já anunciamos continuam nas datas avisadas" in _ter_cx
+      and "pelo menos 15 dias de antecedência" not in _ter_cx)
+check("politica: o aviso do topo conta a troca do aviso de mudancas, e os pedidos de direitos seguem em 15 dias",
+      "sem o prazo fixo de 15 dias (seção 11)" in _aviso_cx and "respondidos em até 15 dias" in _pol_cx)
+
+# -- Politica: PilotPostAi (CRM), esclarecimento de 28/11/2026 ----------------
+# Desde 26/11/2026 o cadastro vai ao PilotPostAi (PR #64: trigger da migracao
+# 0021, fila crm_sync, /tarefas/crm). A Politica diz o que vai, o que nao vai e
+# o que acontece na exclusao, como esclarecimento de algo que ja acontece, e
+# nunca como mudanca futura com data.
+print("\n-- Politica: PilotPostAi (CRM) --")
+import inspect as _inspect_pp
+_i3_pp = _pol_cx.find("3. Por que tratamos cada dado")
+_i4_pp = _pol_cx.find("4. Com quem compartilhamos")
+_i5_pp = _pol_cx.find("5. Quem consegue ver um recibo")
+_i6_pp = _pol_cx.find("6. Por quanto tempo guardamos")
+_i7_pp = _pol_cx.find("7. Seus direitos")
+check("politica: o aviso do topo esclarece o PilotPostAi como algo que ja acontece desde 26/11/2026",
+      "<strong>Esclarecimento:</strong> desde 26 de novembro de 2026, o PilotPostAi" in _aviso_cx
+      and "CPF, placa, recibos e lançamentos do Caixa não vão para lá (seções 3, 4 e 6)" in _aviso_cx,
+      _aviso_cx[:700])
+_ini_escl_pp = _aviso_cx.find("<strong>Esclarecimento:</strong>")
+_escl_pp = _aviso_cx[_ini_escl_pp:_aviso_cx.find("</div>", _ini_escl_pp)] if _ini_escl_pp >= 0 else ""
+_ini_linha_pp = _pol_cx.find("Atender você pelo PilotPostAi", _i3_pp)
+_linha_pp = _pol_cx[_ini_linha_pp:_pol_cx.find("</tr>", _ini_linha_pp)]
+check("politica 3: a finalidade do PilotPostAi na tabela, com os dados, o que nao vai e a base legal",
+      _i3_pp < _ini_linha_pp < _i4_pp
+      and "Execução de contrato (art. 7º, V) e legítimo interesse (art. 7º, IX)" in _linha_pp
+      and "Nunca CPF, placa, recibos ou lançamentos do Caixa" in _linha_pp
+      and "o seu número também entra na lista de bloqueio do WhatsApp no PilotPostAi" in _linha_pp, _linha_pp[:400])
+_ini_item_pp = _pol_cx.find("<strong>PilotPostAi</strong>", _i4_pp)
+_item_pp = _pol_cx[_ini_item_pp:_pol_cx.find("</li>", _ini_item_pp)]
+check("politica 4: o PilotPostAi na lista, como sistema da propria empresa, na Vercel e no Supabase",
+      _i4_pp < _ini_item_pp < _i5_pp and "(www.pilotpostai.com)" in _item_pp
+      and "o sistema de atendimento da nossa própria empresa, não de outra" in _item_pp
+      and "na Vercel e no Supabase" in _item_pp and "Desde 26 de novembro de 2026" in _item_pp, _item_pp[:400])
+# O que o payload_crm manda, campo a campo, e a frase da Politica para cada um.
+# Campo novo no envio sem a frase (ou frase sem o campo) quebra aqui.
+_campos_pp = {
+    "external_id": "o código interno da conta", "name": "nome", "phone": "WhatsApp", "email": "e-mail",
+    "city": "cidade", "state": "UF", "plan": "plano", "plan_status": "situação da assinatura",
+    "signup_channel": "canal de divulgação", "signup_at": "data do cadastro",
+    "whatsapp_opt_out": "se você pediu para não receber ofertas",
+}
+# Sem dado da pessoa: o tipo, o id e a hora do evento, e o aceite de envio em
+# massa, que vai sempre como NAO: o cadastro nao pede consentimento de
+# marketing, e as ofertas da Politica sao por legitimo interesse, so no Gratis.
+# Como sim, o PilotPostAi marcava todo motorista, Pro inclusive, como "Opt-in de
+# disparo" (bulk_opt_in), um aceite que ninguem deu.
+_tecnicos_pp = {"event", "event_id", "occurred_at", "marketing_consent"}
+_em_pp = f"politica-pp-{os.urandom(3).hex()}@teste.invalid"
+novo_cliente(_em_pp)
+_did_pp = (A.get_store().get_user_by_email(_em_pp) or {}).get("_id")
+_p_pp, _p_exc_pp = {}, {}
+if _did_pp:
+    with A.get_store().pool.connection() as _conn:
+        _p_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica") or {}
+        _p_exc_pp = A.payload_crm(_conn, _did_pp, "driver.deleted", "crm-politica") or {}
+check("politica 4: o que vai ao PilotPostAi e exatamente o que a Politica lista (campo novo? descreva na Politica)",
+      bool(_did_pp) and set(_p_pp) == set(_campos_pp) | _tecnicos_pp and _p_pp.get("marketing_consent") is False
+      and all(f in _item_pp for f in _campos_pp.values()),
+      f"{sorted(set(_p_pp) ^ (set(_campos_pp) | _tecnicos_pp))} {[f for f in _campos_pp.values() if f not in _item_pp]}")
+_p_pro_pp = {}
+if _did_pp:
+    A.get_store().update_user(_did_pp, {"plan": "pro", "subscription_status": "active"})
+    with A.get_store().pool.connection() as _conn:
+        _p_pro_pp = A.payload_crm(_conn, _did_pp, "driver.updated", "crm-politica-pro") or {}
+    A.get_store().update_user(_did_pp, {"plan": "free", "subscription_status": None})
+check("crm: o aceite de envio em massa vai como nao tambem para o Pro (ninguem deu esse aceite no cadastro)",
+      _p_pro_pp.get("plan") == "pro" and "marketing_consent" in _p_pro_pp
+      and _p_pro_pp["marketing_consent"] is False and _p_pp.get("marketing_consent") is False,
+      f"{_p_pro_pp.get('plan')} {_p_pro_pp.get('marketing_consent')!r} {_p_pp.get('marketing_consent')!r}")
+_txt_pp = json.dumps(_p_pp, ensure_ascii=False)
+check("politica 4: CPF, placa, recibos e o Caixa nao vao ao PilotPostAi, e a Politica diz isso",
+      bool(_p_pp) and "11144477735" not in _txt_pp and "ABC1D23" not in _txt_pp.upper()
+      and not set(_p_pp) & {"cpf", "plate", "license_number", "vehicle_model", "taxi_prefix", "coop_name", "coop_cnpj"}
+      and "Não recebe CPF, placa, alvará, recibos, dados dos passageiros, dados de pagamento nem lançamentos do Caixa"
+      in _item_pp, _txt_pp[:300])
+# "Atualizado quando um desses dados muda": o trigger da 0021 vigia toda coluna
+# de drivers que o payload_crm le (o id e a data do cadastro nao mudam).
+_mig21_pp = io.open("supabase/migrations/0021_fila_crm.sql", encoding="utf-8").read()
+_vigia_pp = set(_re.findall(r"new\.(\w+)", _mig21_pp[_mig21_pp.find("elsif (new."):_mig21_pp.find("is distinct from")]))
+_sel_pp = _re.search(r"select (.*?)\s+from public\.drivers", _inspect_pp.getsource(A.payload_crm), _re.S)
+_lidos_pp = ({c.strip() for c in _sel_pp.group(1).split(",")} - {"id", "created_at"}) if _sel_pp else set()
+check("politica 4: o contato e atualizado quando um desses dados muda (o trigger vigia tudo o que vai)",
+      bool(_lidos_pp) and _lidos_pp <= _vigia_pp and "O contato é atualizado quando um desses dados muda" in _item_pp,
+      f"{sorted(_lidos_pp - _vigia_pp)}")
+_ini_ret_pp = _pol_cx.find("Contato no PilotPostAi:", _i6_pp)
+_ret_pp = _pol_cx[_ini_ret_pp:_pol_cx.find("</li>", _ini_ret_pp)]
+check("politica 6: na exclusao vai so o aviso com o codigo da conta, e o contato la e anonimizado, com o numero bloqueado",
+      set(_p_exc_pp) == {"event", "event_id", "occurred_at", "external_id"} and _p_exc_pp.get("external_id") == _did_pp
+      and _i6_pp < _ini_ret_pp < _i7_pp
+      and "só o aviso da exclusão com o código interno da conta" in _ret_pp
+      and "o contato é anonimizado" in _ret_pp and "numa lista de bloqueio" in _ret_pp, _ret_pp[:400])
+# A limpeza do PilotPostAi na exclusao (PR #1393 de la) nao alcanca tudo: as
+# pessoas da ficha do atendimento (criadas quando a equipe abre o contato, ou
+# que ja estavam no contato adotado), o numero antigo de quem trocou de
+# WhatsApp e o contato mesclado, que ignora a exclusao e o "parar ofertas", ficam
+# com o nome e o numero. Ate a correcao de la estar no ar, a Politica diz isso,
+# com o canal para apagar, e a tabela e a secao 4 apontam a ressalva.
+check("politica 6: a exclusao no PilotPostAi ressalva o que a limpeza automatica ainda nao alcanca",
+      "Por enquanto, essa limpeza automática não alcança tudo, e o seu nome e o seu número podem continuar no"
+      " PilotPostAi" in _ret_pp
+      and "na ficha do atendimento, se a nossa equipe abriu o seu contato lá ou se você já era contato do"
+      " nosso suporte" in _ret_pp
+      and "no número antigo, se você trocou de WhatsApp" in _ret_pp
+      and "no contato que a nossa equipe juntou com outro, que guarda também o e-mail, a cidade e a UF, e cujo"
+      " número pode não entrar na lista de bloqueio" in _ret_pp
+      and "Para apagarmos o que sobrou, escreva para" in _ret_pp and "privacidade@recibotaxi.com.br" in _ret_pp,
+      _ret_pp[-700:])
+check("politica 3 e 4: o bloqueio do 'parar ofertas' e a anonimizacao no PilotPostAi apontam a ressalva da secao 6",
+      "por enquanto, isso pode não acontecer se a nossa equipe tiver juntado o seu contato com outro lá (seção 6)"
+      in _linha_pp
+      and "Na exclusão da conta, o contato é anonimizado, com as ressalvas da seção 6." in _item_pp
+      and "anonimizado (seção 6)" not in _item_pp, f"{_linha_pp[-250:]} || {_item_pp[-150:]}")
+# "Apagados imediatamente e de forma definitiva", sem ressalva, contradizia os
+# itens da mesma lista que guardam algo depois da exclusao. A ressalva cita cada
+# um, e cada um tem de existir na secao 6, depois dela.
+_ini_apos_pp = _pol_cx.find("Após a exclusão da conta:", _i6_pp)
+_apos_pp = _pol_cx[_ini_apos_pp:_pol_cx.find("</li>", _ini_apos_pp)]
+_fica_pp = {"o contato no PilotPostAi": "Contato no PilotPostAi:", "os contadores antiabuso": "Contadores antiabuso:",
+            "os registros de acesso": "Registros de acesso:", "os dados fiscais de pagamento": "Dados fiscais de pagamento:"}
+check("politica 6: 'Apos a exclusao' ressalva o que os itens abaixo dizem que fica, e cada um existe na secao 6",
+      _i6_pp < _ini_apos_pp < _i7_pp
+      and "apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no"
+      " PilotPostAi, os contadores antiabuso, os registros de acesso e os dados fiscais de pagamento." in _apos_pp
+      and _pol_cx.count("imediatamente e de forma definitiva") == 1
+      and all(_ini_apos_pp < _pol_cx.find(r, _ini_apos_pp) < _i7_pp for r in _fica_pp.values()),
+      f"{_apos_pp[:300]} {[r for r in _fica_pp.values() if not _ini_apos_pp < _pol_cx.find(r, _ini_apos_pp) < _i7_pp]}")
+# /excluir-conta: o que fica vem antes do "Fora isso, o resto some com a conta",
+# que fecha o paragrafo, com a ressalva do PilotPostAi e os contadores (7 dias).
+_ini_guard_exc = _exc_cx.find("O que pode ser guardado depois")
+_guard_exc = _exc_cx[_ini_guard_exc:_exc_cx.find("</p>", _ini_guard_exc)]
+check("excluir-conta: o que fica (PilotPostAi com a ressalva, contadores) vem antes do 'Fora isso, o resto some'",
+      _ini_guard_exc > 0 and _guard_exc.rstrip().endswith("Fora isso, o resto some com a conta.")
+      and "O resto some com a conta." not in _exc_cx
+      and f"Os contadores diários que usamos só para limitar abuso são guardados por {A.COUNTER_RETENTION_DAYS}"
+      " dias e depois apagados." in _guard_exc
+      and "Por enquanto, o seu nome e o seu número ainda podem continuar no PilotPostAi em alguns casos: se a nossa"
+      " equipe já abriu a sua ficha lá, se você já era contato do nosso suporte, se você trocou de WhatsApp ou se"
+      " o seu contato foi juntado com outro. Para apagarmos o que sobrou, escreva para" in _guard_exc
+      and _guard_exc.find("No PilotPostAi") < _guard_exc.find("Fora isso"), _guard_exc[-500:])
+check("politica 6: as tres exclusoes (site, app e painel) avisam o PilotPostAi na hora",
+      all("sincronizar_crm_agora(" in _inspect_pp.getsource(_inspect_pp.unwrap(f))
+          for f in (A.excluir_conta, A.api_excluir_conta, A.admin_excluir_motorista)))
+# Os quatro trechos inteiros (aviso, tabela, secao 4 e secao 6), e nao so as
+# frases com a palavra: e algo que ja acontece, nunca uma mudanca com data.
+_textos_pp = [_escl_pp, _linha_pp, _item_pp, _ret_pp]
+check("politica: nenhum trecho do PilotPostAi fala dele como mudanca futura",
+      all(_textos_pp) and not [t for t in _textos_pp
+                               if any(p in t.lower() for p in ("a partir de", "passa a", "passará", "vai passar"))],
+      [t[:80] for t in _textos_pp if not t or "a partir de" in t.lower()])
+
 # -- Visao geral: faturamento mes a mes e cliques por dia (2026-11-21) ---------
 # O mensal entra todo mes; o anual, uma vez no mes da cobranca; o pago uma vez
 # nao se repete. A previsao sao as assinaturas ativas renovando no preco atual.
@@ -4785,6 +5278,1710 @@ check("painel: visita a pagina entra no grafico como 'abriram' (robo fora), nao 
       len(_l_pg) == 1 and int(_l_pg[0]["abriram"]) == 7 and int(_l_pg[0]["n"]) == 0
       and any(l["canal"] == f"teste-suite-pg-{_suf_g} · abriu a página" for l in _dd_pg["cliques_canal"] or []),
       str(_l_pg)[:300])
+
+# -- Caixa do app 1.8 (POST /api/lancamentos, migracao 0022) -----------------
+# Contrato no README ("Caixa (app 1.8)"). O app manda o valor em inteiro na
+# menor unidade ("centavos"); o banco guarda em reais, em ingles. Tudo aqui e
+# de contas @teste.invalid, que o cascade limpa no fim.
+print("\n-- Caixa: lancamentos do app --")
+from decimal import Decimal as _DecCx
+import logging as _logging_cx
+_suf_cx = os.urandom(3).hex()
+_hoje_cx = A.today_br()
+_dia_cx = A.datetime.now(A.BR_TZ).date()
+# O POST so grava a partir da data que a Politica anuncia (CAIXA_A_PARTIR): o
+# grupo roda com o portao aberto, e o caso do portao fecha de proposito.
+_portao_cx = A.CAIXA_A_PARTIR_DATA
+A.CAIXA_A_PARTIR_DATA = A.datetime(2000, 1, 1).date()
+
+
+def _conta_app_cx(nome, **extra):
+    """Conta nova pelo /api/cadastro: (cliente, cabecalho Bearer, id)."""
+    _cli = A.app.test_client()
+    _email = f"{nome}-{_suf_cx}@teste.invalid"
+    _r = _cli.post("/api/cadastro", json={
+        "nome_completo": "Caixa Teste", "email": _email, "senha": "senha12345",
+        "whatsapp": "45998231111", "cpf": "52998224725", "cidade": "Cascavel", "placa": "CXA1234", **extra})
+    _tk = _r.get_json().get("access_token", "") if _r.status_code == 201 else ""
+    return _cli, {"Authorization": f"Bearer {_tk}"}, (A.get_store().get_user_by_email(_email) or {}).get("_id", "")
+
+
+def _lanc(**campos):
+    """Um lancamento valido do contrato, com o que o teste quiser trocar."""
+    item = {"id": "l-" + os.urandom(8).hex(), "tipo": "despesa", "categoria": "combustivel",
+            "centavos": 8600, "moeda": "BRL", "data": _hoje_cx, "hora": "15:10", "forma": "Pix",
+            "origem": "manual", "rid": None, "obs": "", "km": None, "litros": "30,5",
+            "versao": 1, "apagado": False}
+    item.update(campos)
+    return item
+
+
+_ccx, _cabx, _uid_cx = _conta_app_cx("caixa")
+check("caixa: conta do app criada", bool(_uid_cx))
+
+
+def _enviar_cx(*itens, cab=None, cli=None):
+    return (cli or _ccx).post("/api/lancamentos", headers=_cabx if cab is None else cab,
+                              json={"lancamentos": list(itens)})
+
+
+def _linhas_cx(did=None):
+    return {l["id"]: l for l in A.get_store().list_ledger_entries_by_driver(did or _uid_cx)}
+
+
+def _linha_crua_cx(lid, did=None):
+    """A linha com TODAS as colunas da tabela (uma coluna nova entra sozinha)."""
+    with A.get_store().pool.connection() as _conn:
+        return dict(_conn.execute("select * from public.ledger_entries where driver_id = %s and id = %s",
+                                  (did or _uid_cx, lid)).fetchone() or {})
+
+
+def _n_lanc_cx(did):
+    with A.get_store().pool.connection() as _conn:
+        return _conn.execute("select count(*) as n from public.ledger_entries where driver_id = %s",
+                             (did,)).fetchone()["n"]
+
+
+def _contador_cx(did=None):
+    return A.get_store().get_counter(f"lancamentos:{did or _uid_cx}:{_hoje_cx}")
+
+
+_r = A.app.test_client().post("/api/lancamentos", json={"lancamentos": [_lanc()]})
+check("caixa: sem token devolve 401 nao_autenticado",
+      _r.status_code == 401 and (_r.get_json() or {}).get("erro") == "nao_autenticado", _r.status_code)
+_r = _ccx.options("/api/lancamentos", headers={
+    "Origin": "capacitor://localhost", "Access-Control-Request-Method": "POST"})
+check("caixa: o app passa pelo preflight",
+      _r.status_code in (200, 204) and _r.headers.get("Access-Control-Allow-Origin") == "capacitor://localhost",
+      f"{_r.status_code} {_r.headers.get('Access-Control-Allow-Origin')}")
+
+# Antes de CAIXA_A_PARTIR nada e gravado: o app 1.8 pode chegar as lojas antes,
+# e o envio dele e automatico. 503 o app guarda e reenvia sozinho depois; e o
+# pedido recusado nao gasta o teto do dia.
+check("caixa: a data do portao e a do texto da Politica", _portao_cx.strftime("%d/%m/%Y") == A.CAIXA_A_PARTIR,
+      f"{_portao_cx} {A.CAIXA_A_PARTIR}")
+_cpt_cx, _cabpt_cx, _uidpt_cx = _conta_app_cx("caixa-portao")
+_lpt_cx = _lanc()
+_antes_cx = _contador_cx(_uidpt_cx)
+A.CAIXA_A_PARTIR_DATA = A.datetime.now(A.BR_TZ).date() + A.timedelta(days=1)
+try:
+    _r = _enviar_cx(_lpt_cx, cab=_cabpt_cx, cli=_cpt_cx)
+    check("caixa: antes da data da Politica devolve 503 indisponivel, sem gravar nem gastar o teto",
+          _r.status_code == 503 and _r.get_json() == {"erro": "indisponivel"} and _n_lanc_cx(_uidpt_cx) == 0
+          and _contador_cx(_uidpt_cx) == _antes_cx, f"{_r.status_code} {_r.get_json()} {_contador_cx(_uidpt_cx)}")
+    A.CAIXA_A_PARTIR_DATA = A.datetime.now(A.BR_TZ).date()
+    _r = _enviar_cx(_lpt_cx, cab=_cabpt_cx, cli=_cpt_cx)
+    check("caixa: no dia da data da Politica ja grava",
+          _r.status_code == 200 and _r.get_json()["aceitos"] == [_lpt_cx["id"]] and _n_lanc_cx(_uidpt_cx) == 1,
+          f"{_r.status_code} {_r.get_json()}")
+finally:
+    A.CAIXA_A_PARTIR_DATA = A.datetime(2000, 1, 1).date()
+
+_l1 = _lanc(obs="  posto da avenida  ", km="12,4")
+_r = _enviar_cx(_l1)
+check("caixa: com token devolve 200 e o id em aceitos",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_l1["id"]], "recusados": []},
+      f"{_r.status_code} {_r.get_json()}")
+_g = _linhas_cx().get(_l1["id"]) or {}
+check("caixa: grava em ingles, com o valor em reais (8600 centavos = 86,00)",
+      _g.get("kind") == "expense" and _g.get("category") == "combustivel" and _g.get("amount") == _DecCx("86.00")
+      and _g.get("currency") == "BRL" and str(_g.get("entry_date")) == _hoje_cx and _g.get("entry_time") == "15:10"
+      and _g.get("payment_method") == "Pix" and _g.get("source") == "manual" and _g.get("rid") is None
+      and _g.get("note") == "posto da avenida" and _g.get("distance_km") == _DecCx("12.4")
+      and _g.get("liters") == _DecCx("30.50") and _g.get("version") == 1 and _g.get("deleted_at") is None, str(_g))
+_r = _enviar_cx(_l1)
+check("caixa: reenvio identico volta em aceitos e nao duplica (uma linha)",
+      _r.status_code == 200 and _r.get_json()["aceitos"] == [_l1["id"]] and len(_linhas_cx()) == 1,
+      f"{_r.status_code} {len(_linhas_cx())}")
+
+_enviar_cx(dict(_l1, centavos=9000, versao=2))
+_g = _linhas_cx()[_l1["id"]]
+check("caixa: versao maior atualiza", _g["amount"] == _DecCx("90.00") and _g["version"] == 2, str(_g))
+# A edicao no app pode trocar qualquer campo e manda a versao + 1: o UPDATE do
+# upsert tem de copiar TODAS as colunas, senao a copia guarda o dado velho sob a
+# versao nova, em silencio. A linha editada tem de ficar igual a do mesmo v2
+# gravado direto (outro id, mesmo lote).
+_v1_ed_cx = _lanc(obs="posto", km="12,4")
+_v2_ed_cx = dict(tipo="receita", categoria="gorjeta", centavos=1500, moeda="USD",
+                 data=(_dia_cx - A.timedelta(days=1)).isoformat(), hora="09:00", forma="Dinheiro",
+                 origem="corrida", rid="0A1B2C3D4E5F60", obs="corrigido", km="3", litros=None, versao=2)
+_dir_ed_cx = _lanc(**_v2_ed_cx)
+_enviar_cx(_v1_ed_cx)
+_antes_ed_cx = _linha_crua_cx(_v1_ed_cx["id"])
+_r = _enviar_cx(dict(_v1_ed_cx, **_v2_ed_cx), _dir_ed_cx)
+_ed_cx, _dir_g_cx = _linha_crua_cx(_v1_ed_cx["id"]), _linha_crua_cx(_dir_ed_cx["id"])
+_iguais_cx = [k for k in _dir_g_cx if k not in {"driver_id", "id", "created_at", "updated_at", "deleted_at"}
+              and _antes_ed_cx.get(k) == _dir_g_cx[k]]
+check("caixa: a edicao do teste troca todas as colunas de dados (coluna nova? troque-a aqui tambem)",
+      bool(_dir_g_cx) and not _iguais_cx, str(_iguais_cx))
+_dif_ed_cx = {k: (_ed_cx.get(k), _dir_g_cx[k]) for k in _dir_g_cx
+              if k not in {"id", "created_at", "updated_at"} and _ed_cx.get(k) != _dir_g_cx[k]}
+check("caixa: versao maior troca todas as colunas (igual ao mesmo v2 gravado direto)",
+      _r.status_code == 200 and _ed_cx.get("version") == 2 and not _dif_ed_cx, str(_dif_ed_cx))
+_r = _enviar_cx(dict(_l1, centavos=100, versao=1))
+_g = _linhas_cx()[_l1["id"]]
+check("caixa: versao menor nao sobrescreve e volta em aceitos (o servidor ja tem algo mais novo)",
+      _r.status_code == 200 and _r.get_json()["aceitos"] == [_l1["id"]]
+      and _g["amount"] == _DecCx("90.00") and _g["version"] == 2, str(_g))
+
+_enviar_cx(dict(_l1, centavos=9000, versao=3, apagado=True))
+_g = _linhas_cx()[_l1["id"]]
+_apagado_em_cx = _g["deleted_at"]
+check("caixa: apagado=true vira tumulo (deleted_at), sem sumir a linha",
+      _apagado_em_cx is not None and _g["version"] == 3, str(_g))
+_enviar_cx(dict(_l1, centavos=9000, versao=3, apagado=True))
+check("caixa: reenviar o tumulo guarda a data da primeira vez (a limpeza conta dela)",
+      _linhas_cx()[_l1["id"]]["deleted_at"] == _apagado_em_cx)
+_enviar_cx(dict(_l1, versao=2, apagado=False))
+check("caixa: versao menor nao desapaga", _linhas_cx()[_l1["id"]]["deleted_at"] == _apagado_em_cx)
+_enviar_cx(dict(_l1, centavos=9100, versao=4, apagado=False))
+_g = _linhas_cx()[_l1["id"]]
+check("caixa: versao maior com apagado=false desapaga",
+      _g["deleted_at"] is None and _g["amount"] == _DecCx("91.00") and _g["version"] == 4, str(_g))
+_l2 = _lanc(apagado="true")
+_enviar_cx(_l2)
+check("caixa: so o booleano true apaga ('true' em texto nao)", _linhas_cx()[_l2["id"]]["deleted_at"] is None)
+
+# O tumulo nao leva texto livre: a observacao e a forma (onde cabe o nome ou o
+# telefone de alguem) nao ficam no servidor, nem as do lancamento que ja tinha
+# subido; e texto longo nao recusa a exclusao.
+_tu1_cx = _lanc(obs="emprestimo p/ Joao 45 99999-1234", forma="Pix")
+_enviar_cx(_tu1_cx)
+_tu2_cx = _lanc(obs="x" * 200, forma="y" * 60, versao=2, apagado=True)   # apagado antes de subir
+_r = _enviar_cx(dict(_tu1_cx, versao=2, apagado=True), _tu2_cx)
+_g = _linhas_cx()
+check("caixa: o tumulo chega sem observacao nem forma e limpa as do lancamento que ja tinha subido",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_tu1_cx["id"], _tu2_cx["id"]], "recusados": []}
+      and _g[_tu1_cx["id"]]["note"] == "" and _g[_tu1_cx["id"]]["payment_method"] == ""
+      and _g[_tu1_cx["id"]]["deleted_at"] is not None, f"{_r.status_code} {_r.get_json()} {_g.get(_tu1_cx['id'])}")
+check("caixa: observacao e forma longas nao recusam o tumulo e nao sao gravadas",
+      _tu2_cx["id"] in _g and _g[_tu2_cx["id"]]["note"] == "" and _g[_tu2_cx["id"]]["payment_method"] == ""
+      and _g[_tu2_cx["id"]]["deleted_at"] is not None, str(_g.get(_tu2_cx["id"])))
+_enviar_cx(_tu1_cx)
+_g = _linhas_cx()[_tu1_cx["id"]]
+check("caixa: a v1 atrasada nao traz a observacao de volta ao tumulo",
+      _g["note"] == "" and _g["version"] == 2 and _g["deleted_at"] is not None, str(_g))
+# O tumulo nao guarda o conteudo do lancamento, nem o de um que o servidor nunca
+# teve: antes da data do portao toda passada leva 503, e um fetch que cai deixa
+# o lote em "talvez"; apagado depois, o app manda o tumulo. Ficam so o id, o
+# tipo, a moeda, a origem e a versao, que barra a versao velha que chegar
+# depois. Coluna nova na tabela cai aqui ate dizer o que o tumulo guarda nela.
+_neutro_cx = {"category": "apagado", "amount": _DecCx("0.01"), "entry_date": A.datetime(2000, 1, 1).date(),
+              "entry_time": "", "payment_method": "", "note": "", "distance_km": None, "liters": None, "rid": None}
+_mantidas_cx = {"driver_id", "id", "kind", "currency", "source", "version", "deleted_at", "created_at", "updated_at"}
+_tu3_cx = _lanc(categoria="combustivel", centavos=15000, data=(_dia_cx - A.timedelta(days=3)).isoformat(),
+                hora="08:10", litros="40", km="12,5", forma="Pix", obs="posto do Joao", versao=2, apagado=True)
+_rid_tu4_cx = os.urandom(7).hex().upper()
+_tu4_cx = _lanc(id=f"r-{_rid_tu4_cx}", tipo="receita", categoria="corrida", centavos=4500, origem="recibo",
+                rid=_rid_tu4_cx, litros=None, km="8", versao=2, apagado=True)
+_r = _enviar_cx(_tu3_cx, _tu4_cx)
+_g3_cx, _g4_cx = _linha_crua_cx(_tu3_cx["id"]), _linha_crua_cx(_tu4_cx["id"])
+check("caixa: o tumulo de um id que o servidor nao tinha chega sem o conteudo (valor, categoria, data, hora, km, litros)",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_tu3_cx["id"], _tu4_cx["id"]], "recusados": []}
+      and set(_g3_cx) == set(_neutro_cx) | _mantidas_cx
+      and all(_g3_cx[k] == v for k, v in _neutro_cx.items()) and _g3_cx["deleted_at"] is not None
+      and (_g3_cx["kind"], _g3_cx["source"], _g3_cx["currency"], _g3_cx["version"]) == ("expense", "manual", "BRL", 2),
+      f"{_r.status_code} {_r.get_json()} {_g3_cx}")
+check("caixa: o tumulo do lancamento de um recibo tambem chega sem o conteudo (o id r-<rid> fica)",
+      bool(_g4_cx) and all(_g4_cx[k] == v for k, v in _neutro_cx.items()) and _g4_cx["deleted_at"] is not None
+      and (_g4_cx["kind"], _g4_cx["source"]) == ("income", "receipt"), str(_g4_cx))
+_g1_cx = _linha_crua_cx(_tu1_cx["id"])
+check("caixa: o tumulo de um lancamento que ja tinha subido tira o conteudo dele, e a v1 atrasada nao o devolve",
+      bool(_g1_cx) and all(_g1_cx[k] == v for k, v in _neutro_cx.items())
+      and _g1_cx["deleted_at"] is not None and _g1_cx["version"] == 2, str(_g1_cx))
+
+# Um caso por campo da tabela do contrato, todos no mesmo lote com um item bom:
+# o errado vai para recusados com o codigo dele e o bom segue.
+_casos_cx = [
+    ("tipo fora da lista", _lanc(tipo="ganho"), "tipo_invalido"),
+    ("tipo que nao e texto", _lanc(tipo=["receita"]), "tipo_invalido"),
+    ("categoria com maiuscula e acento", _lanc(categoria="Combustível"), "categoria_invalida"),
+    ("categoria com 31 caracteres", _lanc(categoria="a" * 31), "categoria_invalida"),
+    ("centavos zero", _lanc(centavos=0), "valor_invalido"),
+    ("centavos negativos", _lanc(centavos=-500), "valor_invalido"),
+    ("centavos true", _lanc(centavos=True), "valor_invalido"),
+    ("centavos 45.0 (float)", _lanc(centavos=45.0), "valor_invalido"),
+    ("centavos em texto", _lanc(centavos="4500"), "valor_invalido"),
+    ("data que nao existe", _lanc(data="2026-02-30"), "data_invalida"),
+    ("data no formato do Brasil", _lanc(data="26/11/2026"), "data_invalida"),
+    ("data antes de 2000", _lanc(data="1999-12-31"), "data_invalida"),
+    ("data alem de hoje + 2 dias", _lanc(data=(_dia_cx + A.timedelta(days=3)).isoformat()), "data_invalida"),
+    ("forma com 41 caracteres", _lanc(forma="x" * 41), "campo_longo"),
+    ("origem fora da lista", _lanc(origem="banco"), "origem_invalida"),
+    ("rid em minusculas", _lanc(rid="0a1b2c3d4e5f60"), "rid_invalido"),
+    ("recibo sem rid", _lanc(origem="recibo", rid=None), "rid_invalido"),
+    ("recibo com id diferente de r-<rid>", _lanc(origem="recibo", rid="0A1B2C3D4E5F60"), "rid_invalido"),
+    ("obs com 121 caracteres", _lanc(obs="x" * 121), "campo_longo"),
+    ("km que nao e numero", _lanc(km="uns 12"), "km_invalido"),
+    ("litros zero", _lanc(litros="0"), "litros_invalido"),
+    ("litros acima de 999,99", _lanc(litros="1000"), "litros_invalido"),
+    ("litros com 3 casas", _lanc(litros="30,555"), "litros_invalido"),
+    ("litros booleano", _lanc(litros=True), "litros_invalido"),
+    ("versao zero", _lanc(versao=0), "versao_invalida"),
+    ("versao em texto", _lanc(versao="1"), "versao_invalida"),
+    ("versao acima do integer do banco", _lanc(versao=2**31), "versao_invalida"),
+    # Os dois abaixo passariam na API com um "match" no lugar do "fullmatch", ou
+    # com a maiuscula aceita, e o check do banco derrubaria o lote inteiro (503).
+    ("categoria com maiuscula sem acento", _lanc(categoria="Corrida"), "categoria_invalida"),
+    ("rid com 15 caracteres", _lanc(rid="0A1B2C3D4E5F60A"), "rid_invalido"),
+]
+_bom_cx = _lanc()
+_r = _enviar_cx(*[c[1] for c in _casos_cx], _bom_cx)
+_resp_cx = _r.get_json() or {}
+_erros_cx = {x["id"]: x["erro"] for x in _resp_cx.get("recusados", [])}
+check("caixa: lote com itens errados responde 200 e grava so o certo",
+      _r.status_code == 200 and _resp_cx.get("aceitos") == [_bom_cx["id"]] and _bom_cx["id"] in _linhas_cx(),
+      f"{_r.status_code} {str(_resp_cx)[:200]}")
+for _nome_cx, _item_cx, _codigo_cx in _casos_cx:
+    check(f"caixa: {_nome_cx} -> {_codigo_cx}", _erros_cx.get(_item_cx["id"]) == _codigo_cx, _erros_cx.get(_item_cx["id"]))
+_gravados_cx = _linhas_cx()
+check("caixa: nada dos itens recusados foi gravado", not any(c[1]["id"] in _gravados_cx for c in _casos_cx))
+# NUL e surrogate solto passam pelo JSON e o Postgres recusa os dois: sem tira-los
+# antes, um item assim derrubava o lote inteiro (503), e o app reenviava o mesmo
+# lote para sempre. O NUL sai; o surrogate vira "?". (NUL colado na observacao
+# chega do app de verdade: o maxlength do campo nao o tira.)
+_nul_cx = [_lanc(obs="posto\u0000 da avenida"), _lanc(obs="cafe \ud83d"), _lanc(forma="Pix\u0000"), _lanc()]
+_r = _enviar_cx(*_nul_cx)
+_g = _linhas_cx()
+check("caixa: NUL e surrogate solto em obs e forma nao derrubam o lote e saem antes do banco",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_l["id"] for _l in _nul_cx], "recusados": []}
+      and (_g.get(_nul_cx[0]["id"]) or {}).get("note") == "posto da avenida"
+      and (_g.get(_nul_cx[1]["id"]) or {}).get("note") == "cafe ?"
+      and (_g.get(_nul_cx[2]["id"]) or {}).get("payment_method") == "Pix", f"{_r.status_code} {_r.get_json()}")
+
+_r = _enviar_cx("texto", [1], None, _lanc(id="tem espaço"), _lanc(id="x" * 50), _lanc(id=123), _lanc(id="abc\n"))
+_rec_cx = (_r.get_json() or {}).get("recusados", [])
+check("caixa: item que nao e objeto -> item_invalido, com id null",
+      _r.status_code == 200 and [x for x in _rec_cx if x["erro"] == "item_invalido"] == [{"id": None, "erro": "item_invalido"}] * 3,
+      str(_rec_cx))
+check("caixa: id fora do formato -> id_invalido, devolvendo o id cortado em 40",
+      {"id": "tem espaço", "erro": "id_invalido"} in _rec_cx and {"id": "x" * 40, "erro": "id_invalido"} in _rec_cx
+      and {"id": None, "erro": "id_invalido"} in _rec_cx and {"id": "abc\n", "erro": "id_invalido"} in _rec_cx, str(_rec_cx))
+
+# Teto por moeda, na menor unidade: o real tem 2 casas; o peso chileno, 0.
+_brl_teto, _brl_acima = _lanc(centavos=9999999), _lanc(centavos=10000000)
+_clp_teto, _clp_acima = _lanc(moeda="CLP", centavos=99999999), _lanc(moeda="CLP", centavos=100000000)
+_r = _enviar_cx(_brl_teto, _brl_acima, _clp_teto, _clp_acima)
+_resp_cx = _r.get_json() or {}
+_g = _linhas_cx()
+check("caixa: teto do real (99.999,99) aceito, um centavo acima recusado",
+      _brl_teto["id"] in _resp_cx.get("aceitos", []) and {"id": _brl_acima["id"], "erro": "valor_invalido"} in _resp_cx.get("recusados", [])
+      and _g[_brl_teto["id"]]["amount"] == _DecCx("99999.99"), str(_resp_cx)[:300])
+check("caixa: peso chileno tem 0 casas: 99.999.999 pesos aceitos, um acima recusado",
+      _clp_teto["id"] in _resp_cx.get("aceitos", []) and {"id": _clp_acima["id"], "erro": "valor_invalido"} in _resp_cx.get("recusados", [])
+      and _g[_clp_teto["id"]]["amount"] == _DecCx("99999999") and _g[_clp_teto["id"]]["currency"] == "CLP", str(_g.get(_clp_teto["id"])))
+_xyz_cx = _lanc(moeda="XYZ", centavos=1234)
+_enviar_cx(_xyz_cx)
+_g = _linhas_cx()[_xyz_cx["id"]]
+check("caixa: moeda fora da lista vale a do cadastro", _g["currency"] == "BRL" and _g["amount"] == _DecCx("12.34"), str(_g))
+# Com a conta em real nao da para saber se valeu o cadastro ou um BRL fixo: em
+# peso chileno (0 casas), 4500 tem de virar 4.500 pesos, e nao R$ 45,00.
+_cclp_cx, _cabclp_cx, _uidclp_cx = _conta_app_cx("caixa-clp", pais="CL", moeda="CLP")
+_clp_cx = [_lanc(moeda="XYZ", centavos=4500), _lanc(moeda="", centavos=4500), _lanc(centavos=4500)]
+del _clp_cx[2]["moeda"]
+_r = _enviar_cx(*_clp_cx, cab=_cabclp_cx, cli=_cclp_cx)
+_g = _linhas_cx(_uidclp_cx)
+check("caixa: moeda fora da lista, vazia ou ausente vale a do cadastro (peso chileno, 0 casas)",
+      (A.get_store().get_user_by_id(_uidclp_cx) or {}).get("currency") == "CLP" and _r.status_code == 200
+      and all((_g.get(_l["id"]) or {}).get("currency") == "CLP" and (_g.get(_l["id"]) or {}).get("amount") == _DecCx("4500")
+              for _l in _clp_cx), str({k: (v["currency"], v["amount"]) for k, v in _g.items()}))
+
+_varios_cx = [_lanc(hora="25:00"), _lanc(data=(_dia_cx + A.timedelta(days=2)).isoformat()), _lanc(data="2000-01-01"),
+              _lanc(km=12.4, litros=30.5), _lanc(forma=None, obs=None, km="", litros="")]
+_r = _enviar_cx(*_varios_cx)
+_g = _linhas_cx()
+check("caixa: hora invalida vira vazio, sem recusar o lancamento",
+      _r.status_code == 200 and len(_r.get_json()["aceitos"]) == 5 and _g[_varios_cx[0]["id"]]["entry_time"] == "",
+      f"{_r.status_code} {_r.get_json()}")
+check("caixa: data de hoje + 2 dias e 01/01/2000 sao aceitas",
+      _varios_cx[1]["id"] in _g and str(_g[_varios_cx[2]["id"]]["entry_date"]) == "2000-01-01")
+check("caixa: km e litros tambem como numero",
+      _g[_varios_cx[3]["id"]]["distance_km"] == _DecCx("12.4") and _g[_varios_cx[3]["id"]]["liters"] == _DecCx("30.50"))
+check("caixa: forma e obs nulas viram vazio; km e litros vazios ficam sem valor",
+      _g[_varios_cx[4]["id"]]["payment_method"] == "" and _g[_varios_cx[4]["id"]]["note"] == ""
+      and _g[_varios_cx[4]["id"]]["distance_km"] is None and _g[_varios_cx[4]["id"]]["liters"] is None)
+
+# O recibo de origem nao precisa existir no servidor (recusado por cota tambem vale).
+_rid_cx = os.urandom(7).hex().upper()
+_lr_cx = _lanc(id=f"r-{_rid_cx}", tipo="receita", categoria="corrida", centavos=4500, origem="recibo",
+               rid=_rid_cx, litros=None)
+_r = _enviar_cx(_lr_cx)
+_g = _linhas_cx().get(_lr_cx["id"]) or {}
+check("caixa: lancamento de recibo (r-<rid>) aceito sem o recibo existir no servidor",
+      _r.get_json() == {"aceitos": [_lr_cx["id"]], "recusados": []} and _g.get("source") == "receipt"
+      and _g.get("rid") == _rid_cx and _g.get("kind") == "income" and A.get_store().get_receipt(_rid_cx) is None, str(_g))
+# O lancamento do recibo leva a data do recibo, que o /api/recibos aceita sem
+# teto (corrida agendada e paga antes, dia errado no calendario). Com o teto de
+# hoje + 2 a copia era recusada, e o app nao reenvia o recusado nem quando a
+# data chega. O teto continua para o manual e a corrida; 2000 vale para todos.
+_dfut_cx = (_dia_cx + A.timedelta(days=30)).isoformat()
+_rid_fut_cx, _rid_1999_cx = os.urandom(7).hex().upper(), os.urandom(7).hex().upper()
+_lr_fut_cx = _lanc(id=f"r-{_rid_fut_cx}", tipo="receita", categoria="corrida", centavos=4500, origem="recibo",
+                   rid=_rid_fut_cx, litros=None, data=_dfut_cx)
+_lr_1999_cx = _lanc(id=f"r-{_rid_1999_cx}", tipo="receita", categoria="corrida", centavos=4500, origem="recibo",
+                    rid=_rid_1999_cx, litros=None, data="1999-12-31")
+_man_fut_cx, _cor_fut_cx = _lanc(data=_dfut_cx), _lanc(origem="corrida", data=_dfut_cx)
+_r = _enviar_cx(_lr_fut_cx, _lr_1999_cx, _man_fut_cx, _cor_fut_cx)
+_g = _linhas_cx().get(_lr_fut_cx["id"]) or {}
+check("caixa: lancamento de recibo com a data de hoje + 30 dias e aceito e grava a data do recibo",
+      _r.status_code == 200 and (_r.get_json() or {}).get("aceitos") == [_lr_fut_cx["id"]]
+      and str(_g.get("entry_date")) == _dfut_cx, f"{_r.status_code} {_r.get_json()} {_g}")
+check("caixa: recibo antes de 2000, manual e corrida com a mesma data adiante continuam data_invalida",
+      (_r.get_json() or {}).get("recusados") == [{"id": _l["id"], "erro": "data_invalida"}
+                                                 for _l in (_lr_1999_cx, _man_fut_cx, _cor_fut_cx)],
+      str(_r.get_json()))
+
+# Mesmo id duas vezes no lote: sem isto o upsert estourava (500) com
+# "cannot affect row a second time".
+_idr_cx = "l-" + os.urandom(8).hex()
+_r = _enviar_cx(_lanc(id=_idr_cx, centavos=100, versao=2), _lanc(id=_idr_cx, centavos=300, versao=3),
+                _lanc(id=_idr_cx, centavos=200, versao=1))
+_g = _linhas_cx().get(_idr_cx) or {}
+check("caixa: id repetido no lote fica o de maior versao, numa linha so e sem 500",
+      _r.status_code == 200 and _r.get_json() == {"aceitos": [_idr_cx], "recusados": []}
+      and _g.get("amount") == _DecCx("3.00") and _g.get("version") == 3, f"{_r.status_code} {_r.get_json()} {_g}")
+_ide_cx = "l-" + os.urandom(8).hex()
+_enviar_cx(_lanc(id=_ide_cx, centavos=100), _lanc(id=_ide_cx, centavos=200))
+check("caixa: no empate de versao fica o ultimo", _linhas_cx()[_ide_cx]["amount"] == _DecCx("2.00"))
+_idv_cx = "l-" + os.urandom(8).hex()
+_r = _enviar_cx(_lanc(id=_idv_cx, centavos=100, versao=2), _lanc(id=_idv_cx, centavos=True, versao=5))
+check("caixa: se o repetido que ficou (maior versao) e invalido, o id e recusado e nada e gravado",
+      _r.get_json() == {"aceitos": [], "recusados": [{"id": _idv_cx, "erro": "valor_invalido"}]}
+      and _idv_cx not in _linhas_cx(), str(_r.get_json()))
+
+_antes_cx = _contador_cx()
+for _nome_cx, _corpo_cx in (("lote vazio", {"lancamentos": []}), ("corpo sem a lista", {}),
+                            ("lancamentos que nao e lista", {"lancamentos": {"id": "x"}}),
+                            ("lote de 101 itens", {"lancamentos": [_lanc() for _ in range(101)]}),
+                            ("lista no lugar do objeto", [_lanc()])):
+    _r = _ccx.post("/api/lancamentos", headers=_cabx, json=_corpo_cx)
+    check(f"caixa: {_nome_cx} devolve 400 lote_invalido",
+          _r.status_code == 400 and _r.get_json() == {"erro": "lote_invalido", "maximo": A.LANCAMENTOS_POR_LOTE},
+          f"{_r.status_code} {_r.get_json()}")
+# Aninhado demais, o decodificador estoura com RecursionError (era 500).
+_r = _ccx.post("/api/lancamentos", headers=_cabx, data='{"lixo": ' + "[" * 50000 + "]" * 50000 + "}",
+               content_type="application/json")
+check("caixa: JSON aninhado demais devolve 400 lote_invalido, e nao 500",
+      _r.status_code == 400 and _r.get_json() == {"erro": "lote_invalido", "maximo": A.LANCAMENTOS_POR_LOTE},
+      f"{_r.status_code} {_r.content_type}")
+check("caixa: lote invalido nao gasta o teto do dia", _contador_cx() == _antes_cx, f"{_antes_cx} -> {_contador_cx()}")
+_r = _enviar_cx(*[_lanc() for _ in range(A.LANCAMENTOS_POR_LOTE)])
+check("caixa: lote de 100 cabe", _r.status_code == 200 and len(_r.get_json()["aceitos"]) == A.LANCAMENTOS_POR_LOTE,
+      _r.status_code)
+_antes_cx = _contador_cx()
+_enviar_cx(_lanc(), _lanc(tipo="x"), "lixo")
+check("caixa: o teto conta os itens do lote, antes de conferir", _contador_cx() == _antes_cx + 3,
+      f"{_antes_cx} -> {_contador_cx()}")
+_teto_cx = A.LANCAMENTOS_DIARIOS
+A.LANCAMENTOS_DIARIOS = _contador_cx() + 1   # cabe 1; o lote de 2 passa do teto
+try:
+    _lt1_cx, _lt2_cx = _lanc(), _lanc()
+    _r = _enviar_cx(_lt1_cx, _lt2_cx)
+    check("caixa: teto diario devolve 429 muitos_lancamentos e nada e gravado",
+          _r.status_code == 429 and _r.get_json() == {"erro": "muitos_lancamentos", "limite": A.LANCAMENTOS_DIARIOS}
+          and _lt1_cx["id"] not in _linhas_cx() and _lt2_cx["id"] not in _linhas_cx(), f"{_r.status_code} {_r.get_json()}")
+finally:
+    A.LANCAMENTOS_DIARIOS = _teto_cx
+
+# Isolamento: o driver_id vem do token, nunca do corpo.
+_ccx_b, _cabx_b, _uid_cx_b = _conta_app_cx("caixa-b")
+_r = _enviar_cx(dict(_l1, centavos=55500, versao=99, driver_id=_uid_cx), cab=_cabx_b, cli=_ccx_b)
+_ga_cx, _gb_cx = _linhas_cx()[_l1["id"]], _linhas_cx(_uid_cx_b).get(_l1["id"]) or {}
+check("caixa: o mesmo id de outro motorista vira outra linha, e o driver_id do corpo e ignorado",
+      _r.status_code == 200 and _gb_cx.get("amount") == _DecCx("555.00") and _gb_cx.get("version") == 99
+      and len(_linhas_cx(_uid_cx_b)) == 1, str(_gb_cx))
+check("caixa: o segundo motorista nao altera a linha do primeiro",
+      _ga_cx["amount"] == _DecCx("91.00") and _ga_cx["version"] == 4, str(_ga_cx))
+
+# O trajeto e o passageiro ficam no aparelho: nem coluna para eles existe.
+_lt_cx = _lanc(origem_texto="Rua das Flores, 10", destino="Aeroporto Internacional", rota="Centro → Aeroporto",
+               passageiro="Maria Teste")
+_r = _enviar_cx(_lt_cx)
+with A.get_store().pool.connection() as _conn:
+    _colunas_cx = {l["column_name"] for l in _conn.execute(
+        """select column_name from information_schema.columns
+            where table_schema = 'public' and table_name = 'ledger_entries'""").fetchall()}
+    _crua_cx = _conn.execute("select row_to_json(l)::text as t from public.ledger_entries l where driver_id = %s and id = %s",
+                             (_uid_cx, _lt_cx["id"])).fetchone()
+check("caixa: trajeto e passageiro a mais no item nao quebram o envio",
+      _r.status_code == 200 and _r.get_json()["aceitos"] == [_lt_cx["id"]], f"{_r.status_code} {_r.get_json()}")
+check("caixa: a tabela nao tem coluna de trajeto nem de passageiro",
+      _colunas_cx and not _colunas_cx & {"origin", "destination", "route", "rota", "origem", "destino", "passenger"},
+      str(_colunas_cx))
+# Toda coluna de dados que o servidor grava esta em "O que e guardado" (2.4).
+# A "de onde veio" (source) faltava ate a revisao de 28/11: coluna nova na
+# tabela sem a frase na Politica quebra aqui.
+_ini_guard_cx = _pol_cx.find("O que é guardado:")
+_guardado_cx = _pol_cx[_ini_guard_cx:_pol_cx.find("</li>", _ini_guard_cx)]
+_na_politica_cx = {
+    "kind": "o tipo (receita ou despesa)", "category": "a categoria", "amount": "o valor", "currency": "a moeda",
+    "entry_date": "a data", "entry_time": "a hora", "payment_method": "a forma de pagamento",
+    "note": "a observação que você escrever", "distance_km": "os km da corrida",
+    "liters": "os litros de combustível", "source": "de onde veio o lançamento (recibo, corrida ou lançado à mão)",
+    "rid": "o código do recibo",
+}
+# Sem dado do motorista: a chave, a versao, o tumulo e as datas de gravacao.
+_tecnicas_cx = {"driver_id", "id", "version", "deleted_at", "created_at", "updated_at"}
+check("politica 2.4: cada coluna de dados do Caixa no servidor esta em 'O que e guardado' (coluna nova? descreva na Politica)",
+      _ini_guard_cx > 0 and _colunas_cx == set(_na_politica_cx) | _tecnicas_cx
+      and all(f in _guardado_cx for f in _na_politica_cx.values()),
+      f"{sorted(_colunas_cx ^ (set(_na_politica_cx) | _tecnicas_cx))} "
+      f"{[f for f in _na_politica_cx.values() if f not in _guardado_cx]}")
+check("caixa: nada do trajeto nem do passageiro aparece na linha gravada",
+      _crua_cx is not None and not any(t in _crua_cx["t"] for t in ("Flores", "Aeroporto", "Maria")), str(_crua_cx))
+
+# Banco fora do ar: 503 e nada gravado; o log leva contagem e codigo, nunca
+# valor, observacao ou categoria (a mensagem do Postgres cita a linha).
+class _ColetorCx(_logging_cx.Handler):
+    def __init__(self):
+        super().__init__()
+        self.msgs = []
+
+    def emit(self, registro):
+        self.msgs.append(registro.getMessage())
+
+
+_coletor_cx = _ColetorCx()
+A.app.logger.addHandler(_coletor_cx)
+_upsert_real_cx = A.PostgresStore.upsert_ledger_entries
+
+
+def _upsert_quebrado_cx(self, driver_id, itens):
+    raise A.psycopg.errors.CheckViolation("Failing row contains (4321.00, aluguel_veiculo, obs-secreta-123)")
+
+
+A.PostgresStore.upsert_ledger_entries = _upsert_quebrado_cx
+try:
+    _r = _enviar_cx(_lanc(centavos=432100, obs="obs-secreta-123", categoria="aluguel_veiculo"), _lanc(tipo="x"))
+    _r2 = _enviar_cx(_lanc(tipo="x", obs="obs-secreta-456"))
+finally:
+    A.PostgresStore.upsert_ledger_entries = _upsert_real_cx
+    A.app.logger.removeHandler(_coletor_cx)
+_log_cx = " | ".join(_coletor_cx.msgs)
+check("caixa: banco fora do ar devolve 503 indisponivel", _r.status_code == 503 and _r.get_json() == {"erro": "indisponivel"},
+      f"{_r.status_code} {_r.get_json()}")
+check("caixa: o log do erro leva contagens e o codigo, nunca valor, observacao ou categoria",
+      "lote de 2" in _log_cx and "CheckViolation" in _log_cx and "tipo_invalido" in _log_cx
+      and not any(t in _log_cx for t in ("obs-secreta", "4321", "aluguel")), _log_cx)
+check("caixa: lote so com recusados responde 200 sem gravar", _r2.status_code == 200 and _r2.get_json()["aceitos"] == [])
+
+# A conexao cai no COMMIT: o Postgres pode ter gravado sem a confirmacao chegar.
+# "indisponivel" o app le como "nada gravado", e um lancamento apagado antes da
+# proxima passada ficaria vivo no servidor ate a conta ser excluida. A resposta e
+# outra, que o app le como "talvez" (e manda o tumulo). O erro antes do COMMIT,
+# no INSERT, desfaz tudo e continua "indisponivel". O pool falso faz o COMMIT da
+# saida do with, como o de verdade: o caso vale onde quer que o COMMIT esteja.
+import contextlib as _ctx_inc_cx
+from types import SimpleNamespace as _Ns_inc_cx
+
+
+class _ConexaoIncertaCx:
+    """Passa tudo a conexao de verdade, menos o que o caso quebra."""
+
+    def __init__(self, real, quebra):
+        self._real, self._quebra = real, quebra
+
+    def __getattr__(self, nome):
+        return getattr(self._real, nome)
+
+    def execute(self, sql, *args, **kwargs):
+        if self._quebra == "insert" and "insert into public.ledger_entries" in str(sql):
+            raise A.psycopg.OperationalError("SSL SYSCALL error: EOF detected")
+        return self._real.execute(sql, *args, **kwargs)
+
+    def commit(self):
+        self._real.commit()                # o banco grava...
+        if self._quebra == "commit":       # ...e a confirmacao se perde no caminho
+            raise A.psycopg.OperationalError("server closed the connection unexpectedly")
+
+
+class _PoolIncertoCx:
+    def __init__(self, real, quebra):
+        self._real, self._quebra = real, quebra
+
+    @_ctx_inc_cx.contextmanager
+    def connection(self, *args, **kwargs):
+        with self._real.connection(*args, **kwargs) as _conn:
+            _prox = _ConexaoIncertaCx(_conn, self._quebra)
+            yield _prox
+            _prox.commit()                 # a saida normal do with do pool
+
+
+def _com_banco_incerto_cx(quebra, *itens):
+    def _upsert_incerto(self, driver_id, linhas):
+        return _upsert_real_cx(_Ns_inc_cx(pool=_PoolIncertoCx(self.pool, quebra)), driver_id, linhas)
+
+    A.PostgresStore.upsert_ledger_entries = _upsert_incerto
+    try:
+        return _enviar_cx(*itens)
+    finally:
+        A.PostgresStore.upsert_ledger_entries = _upsert_real_cx
+
+
+_coletor_inc_cx = _ColetorCx()
+A.app.logger.addHandler(_coletor_inc_cx)
+try:
+    _inc_cx = _lanc(obs="obs-secreta-789", centavos=765400)
+    _r_inc_cx = _com_banco_incerto_cx("commit", _inc_cx)
+    _ins_cx = _lanc()
+    _r_ins_cx = _com_banco_incerto_cx("insert", _ins_cx)
+    _ok_inc_cx = _lanc()
+    _r_ok_inc_cx = _com_banco_incerto_cx("nada", _ok_inc_cx)
+finally:
+    A.app.logger.removeHandler(_coletor_inc_cx)
+_g_inc_cx = _linhas_cx()
+_log_inc_cx = " | ".join(_coletor_inc_cx.msgs)
+check("caixa: a conexao que cai no COMMIT responde 503 gravacao_incerta (o app le como talvez), e nao indisponivel",
+      _r_inc_cx.status_code == 503 and _r_inc_cx.get_json() == {"erro": "gravacao_incerta"} and _inc_cx["id"] in _g_inc_cx,
+      f"{_r_inc_cx.status_code} {_r_inc_cx.get_json()} {_inc_cx['id'] in _g_inc_cx}")
+check("caixa: erro no INSERT, antes do COMMIT, continua 503 indisponivel e nada e gravado",
+      _r_ins_cx.status_code == 503 and _r_ins_cx.get_json() == {"erro": "indisponivel"} and _ins_cx["id"] not in _g_inc_cx,
+      f"{_r_ins_cx.status_code} {_r_ins_cx.get_json()}")
+check("caixa: sem queda, o mesmo caminho grava e responde 200",
+      _r_ok_inc_cx.status_code == 200 and _r_ok_inc_cx.get_json()["aceitos"] == [_ok_inc_cx["id"]]
+      and _ok_inc_cx["id"] in _g_inc_cx, f"{_r_ok_inc_cx.status_code} {_r_ok_inc_cx.get_json()}")
+check("caixa: o log do COMMIT perdido leva contagens e o codigo, nunca valor nem observacao",
+      "sem a confirmação do COMMIT" in _log_inc_cx and "OperationalError" in _log_inc_cx
+      and not any(t in _log_inc_cx for t in ("obs-secreta", "7654", "combustivel")), _log_inc_cx)
+
+# Exclusao de conta: os tres caminhos deixam zero lancamentos (cascade).
+_email_site_cx = f"caixa-site-{_suf_cx}@teste.invalid"
+_cs_cx = novo_cliente(_email_site_cx)
+_uid_site_cx = A.get_store().get_user_by_email(_email_site_cx)["_id"]
+_r = _cs_cx.post("/api/lancamentos", json={"lancamentos": [_lanc(), _lanc(apagado=True)]})
+check("caixa: o cookie do site tambem passa", _r.status_code == 200 and len(_r.get_json()["aceitos"]) == 2,
+      f"{_r.status_code} {_r.get_json()}")
+_cs_cx.post("/excluir-conta", data={"senha": "senha12345", "confirmacao": "EXCLUIR"})
+check("caixa: excluir a conta pelo site apaga os lancamentos (o tumulo tambem)",
+      A.get_store().get_user_by_id(_uid_site_cx) is None and _n_lanc_cx(_uid_site_cx) == 0)
+_ca_cx, _caba_cx, _uida_cx = _conta_app_cx("caixa-api")
+_enviar_cx(_lanc(), _lanc(), cab=_caba_cx, cli=_ca_cx)
+_antes_exc_cx = _n_lanc_cx(_uida_cx)
+_r = _ca_cx.post("/api/excluir-conta", headers=_caba_cx, json={"senha": "senha12345"})
+check("caixa: excluir a conta pelo app apaga os lancamentos",
+      _antes_exc_cx == 2 and _r.status_code == 200 and _n_lanc_cx(_uida_cx) == 0, f"{_antes_exc_cx} {_r.status_code}")
+_email_adm_cx = f"admin-caixa-{_suf_cx}@teste.invalid"
+A.get_store().upsert_admin(_email_adm_cx, _gph("senha-da-suite-123"))
+_cadm_cx = A.app.test_client()
+_cadm_cx.post("/admin/login", data={"email": _email_adm_cx, "senha": "senha-da-suite-123"},
+              environ_base={"REMOTE_ADDR": "203.0.113.252"})
+with _cadm_cx.session_transaction() as _s_cx:
+    _csrf_cx = _s_cx.get("admin_csrf", "")
+_cv_cx, _cabv_cx, _uidv_cx = _conta_app_cx("caixa-painel-exc")
+_enviar_cx(_lanc(), cab=_cabv_cx, cli=_cv_cx)
+_antes_exc_cx = _n_lanc_cx(_uidv_cx)
+_r = _cadm_cx.post(f"/admin/motoristas/{_uidv_cx}/excluir", data={"csrf": _csrf_cx, "confirmacao": "EXCLUIR"})
+check("caixa: excluir o cadastro pelo painel apaga os lancamentos",
+      _antes_exc_cx == 1 and _r.status_code == 302 and A.get_store().get_user_by_id(_uidv_cx) is None
+      and _n_lanc_cx(_uidv_cx) == 0, f"{_antes_exc_cx} {_r.status_code}")
+
+# Painel: so contagens. A SQL do bloco roda so sobre as contas deste teste: a
+# suite pode rodar contra o banco de verdade, onde a contagem de todos muda
+# sozinha entre dois retratos. Uma conta lanca agora (um deles apagado); a
+# outra lancou ha 10 e ha 40 dias, para conferir as janelas de 7 e 30 dias.
+# Com a consulta apontando para uma tabela que nao existe (o mesmo erro da
+# migracao por aplicar), o bloco sai indisponivel.
+def _caixa_no_painel(ids):
+    _sql = A._SQL_ADMIN["caixa"]
+    A._SQL_ADMIN["caixa"] = _sql.replace(
+        "public.ledger_entries",
+        "(select * from public.ledger_entries where driver_id = any(%(ids_teste)s::uuid[])) as ledger_entries")
+    try:
+        _dd = {"_tempos": {}}
+        with A.get_store().pool.connection() as _conn:
+            A._executar_secoes(_conn, ["caixa"], dict(A._params_dashboard_admin(), ids_teste=ids), _dd)
+    finally:
+        A._SQL_ADMIN["caixa"] = _sql
+    return _dd["caixa"] or {}
+
+
+_cp_cx, _cabp_cx, _uidp_cx = _conta_app_cx("caixa-painel")
+_rid_p_cx = os.urandom(7).hex().upper()
+_enviar_cx(_lanc(), _lanc(tipo="receita", categoria="corrida", origem="corrida", litros=None),
+           _lanc(id=f"r-{_rid_p_cx}", tipo="receita", categoria="corrida", origem="recibo", rid=_rid_p_cx, litros=None),
+           _lanc(apagado=True), cab=_cabp_cx, cli=_cp_cx)
+_cpv_cx, _cabpv_cx, _uidpv_cx = _conta_app_cx("caixa-painel-antigo")
+_l40_cx, _l10_cx = _lanc(), _lanc()
+_enviar_cx(_l40_cx, _l10_cx, cab=_cabpv_cx, cli=_cpv_cx)
+with A.get_store().pool.connection() as _conn:
+    for _l_cx, _dias_cx in ((_l40_cx, 40), (_l10_cx, 10)):
+        _conn.execute("""update public.ledger_entries set created_at = now() - make_interval(days => %s)
+                          where driver_id = %s and id = %s""", (_dias_cx, _uidpv_cx, _l_cx["id"]))
+_p_cx = {k: int(v or 0) for k, v in _caixa_no_painel([_uidp_cx, _uidpv_cx]).items()}
+check("painel: contagens do Caixa nas janelas de 7 e 30 dias (apagado fica fora das contagens por tipo e origem)",
+      _p_cx == {"motoristas": 2, "motoristas_7d": 1, "total_30d": 4, "receitas_30d": 2, "despesas_30d": 2,
+                "recibo_30d": 1, "corrida_30d": 1, "manual_30d": 2}, str(_p_cx))
+_html_cx = _cadm_cx.get("/admin?atualizar=1").get_data(as_text=True)
+_bloco_cx = _html_cx[_html_cx.find("Caixa (app 1.8)"):]
+_bloco_cx = _bloco_cx[:_bloco_cx.find("Ressalva:")]
+check("painel: bloco do Caixa logo depois do Fazer corrida, com as contagens",
+      0 < _html_cx.find("Fazer corrida (app 1.2)") < _html_cx.find("Caixa (app 1.8)")
+      and "Motoristas que já lançaram" in _bloco_cx and "Lançamentos que chegaram em 30 d" in _bloco_cx
+      and "Por origem em 30 d" in _bloco_cx and "Seção indisponível" not in _bloco_cx, _bloco_cx[:300])
+check("painel: o bloco do Caixa nao mostra dinheiro nem lista motorista",
+      "R$" not in _bloco_cx and "/admin/motoristas/" not in _bloco_cx)
+_sql_caixa_cx = A._SQL_ADMIN["caixa"]
+A._SQL_ADMIN["caixa"] = _sql_caixa_cx.replace("public.ledger_entries", "public.ledger_entries_sem_migracao")
+try:
+    _html_sem_cx = _cadm_cx.get("/admin?atualizar=1").get_data(as_text=True)
+finally:
+    A._SQL_ADMIN["caixa"] = _sql_caixa_cx
+    A._ADMIN_CACHE.pop("dashboard", None)
+_bloco_sem_cx = _html_sem_cx[_html_sem_cx.find("Caixa (app 1.8)"):]
+_bloco_sem_cx = _bloco_sem_cx[:_bloco_sem_cx.find("Ressalva:")]
+check("painel: sem a tabela (migracao 0022 por aplicar), o bloco do Caixa sai indisponivel e o painel abre",
+      "Seção indisponível" in _bloco_sem_cx and "Motoristas que já lançaram" not in _bloco_sem_cx
+      and "Fazer corrida (app 1.2)" in _html_sem_cx, _bloco_sem_cx[:300])
+
+# Limpeza: o tumulo sai de vez em ate LANCAMENTO_APAGADO_DIAS; o recente e o
+# lancamento antigo que nunca foi apagado ficam. A limpeza roda uma vez por dia,
+# entao corta um dia antes: o tumulo que passou de 29 dias sai hoje, porque
+# amanha ja teria passado dos 30 que a Politica promete.
+_cl_cx, _cabl_cx, _uidl_cx = _conta_app_cx("caixa-limpeza")
+_velho_cx, _velho2_cx, _quase_cx, _recente_cx, _vivo_cx = (
+    _lanc(apagado=True), _lanc(apagado=True), _lanc(apagado=True), _lanc(apagado=True), _lanc())
+_enviar_cx(_velho_cx, _velho2_cx, _quase_cx, _recente_cx, _vivo_cx, cab=_cabl_cx, cli=_cl_cx)
+with A.get_store().pool.connection() as _conn:
+    for _id_cx, _idade_cx in ((_velho_cx["id"], f"{A.LANCAMENTO_APAGADO_DIAS + 1} days"),
+                              (_velho2_cx["id"], f"{A.LANCAMENTO_APAGADO_DIAS + 1} days"),
+                              (_quase_cx["id"], f"{A.LANCAMENTO_APAGADO_DIAS - 1} days 1 hour"),
+                              (_recente_cx["id"], f"{A.LANCAMENTO_APAGADO_DIAS - 2} days")):
+        _conn.execute("""update public.ledger_entries set deleted_at = now() - %s::interval
+                          where driver_id = %s and id = %s""", (_idade_cx, _uidl_cx, _id_cx))
+    _conn.execute("""update public.ledger_entries set created_at = now() - interval '400 days'
+                      where driver_id = %s and id = %s""", (_uidl_cx, _vivo_cx["id"]))
+_corte_cx = A.to_utc_iso(A.datetime.now(A.timezone.utc) - A.timedelta(days=A.LANCAMENTO_APAGADO_DIAS))
+_n_purga_cx, _mais_cx = A.get_store().purge_deleted_ledger_before(_corte_cx, 1)
+check("limpeza do caixa: apaga em lotes e avisa que sobrou", _n_purga_cx == 1 and _mais_cx is True,
+      f"{_n_purga_cx} {_mais_cx}")
+os.environ["CRON_SECRET"] = "segredo-de-teste"
+try:
+    _r = c0.get("/tarefas/limpeza", headers={"Authorization": "Bearer segredo-de-teste"})
+finally:
+    os.environ.pop("CRON_SECRET", None)
+_d_cx = _r.get_json() or {}
+_ficou_cx = _linhas_cx(_uidl_cx)
+check("limpeza: apaga de vez o lancamento apagado ha mais de 30 dias e informa a contagem",
+      _r.status_code == 200 and _velho_cx["id"] not in _ficou_cx and _velho2_cx["id"] not in _ficou_cx
+      and _d_cx.get("lancamentos_removidos", 0) >= 1, str(_d_cx))
+check("limpeza: o tumulo que passou de 29 dias sai hoje (na limpeza de amanha passaria dos 30)",
+      _quase_cx["id"] not in _ficou_cx, str(list(_ficou_cx)))
+check("limpeza: mantem o apagado ha 28 dias e o antigo que nao foi apagado",
+      _recente_cx["id"] in _ficou_cx and _vivo_cx["id"] in _ficou_cx, str(list(_ficou_cx)))
+
+# Com mais vencidos que o lote, o mais velho sai primeiro; senao o tumulo mais
+# antigo podia ficar para outro dia, alem do prazo. Sem o "order by", a ordem
+# seria a do plano: o indice parcial devolve por data, mas a varredura da
+# tabela (que o Postgres escolhe quando ha muitos vencidos) devolve na ordem do
+# disco. Aqui a varredura e forcada nesta conexao, e os tumulos (100 a 104 dias,
+# mais velhos que qualquer um de verdade) sao gravados do mais novo para o mais velho.
+import contextlib as _contextlib_cx
+from types import SimpleNamespace as _NsCx
+
+
+class _PoolVarreduraCx:
+    @_contextlib_cx.contextmanager
+    def connection(self):
+        with A.get_store().pool.connection() as _conn:
+            _conn.execute("set local enable_indexscan = off")
+            _conn.execute("set local enable_bitmapscan = off")
+            yield _conn
+
+
+_ordem_cx = [_lanc(apagado=True) for _ in range(5)]
+_enviar_cx(*_ordem_cx, cab=_cabl_cx, cli=_cl_cx)
+with A.get_store().pool.connection() as _conn:
+    for _i_cx, _l_cx in enumerate(_ordem_cx):
+        _conn.execute("""update public.ledger_entries set deleted_at = now() - make_interval(days => %s)
+                          where driver_id = %s and id = %s""", (100 + _i_cx, _uidl_cx, _l_cx["id"]))
+_corte_cx = A.to_utc_iso(A.datetime.now(A.timezone.utc) - A.timedelta(days=99))
+_saiu_cx = []
+for _ in _ordem_cx:
+    _antes_ids_cx = set(_linhas_cx(_uidl_cx))
+    A.PostgresStore.purge_deleted_ledger_before(_NsCx(pool=_PoolVarreduraCx()), _corte_cx, 1)
+    _saiu_cx += sorted(_antes_ids_cx - set(_linhas_cx(_uidl_cx)))
+check("limpeza do caixa: com mais vencidos que o lote, sai primeiro o mais velho (tambem varrendo a tabela)",
+      _saiu_cx == [_l["id"] for _l in reversed(_ordem_cx)], f"{_saiu_cx} {[_l['id'] for _l in _ordem_cx]}")
+
+# Sem a tabela do Caixa (0022 por aplicar; a Vercel publica no merge), a limpeza
+# segue: o Pro pre-pago vencido ainda expira e o aviso de renovacao ainda sai.
+_purga_real_cx, _expirar_real_cx = A.PostgresStore.purge_deleted_ledger_before, A.expirar_pro_prepago
+_expirou_cx = []
+
+
+def _purga_sem_tabela_cx(self, cutoff_iso, limit):
+    raise A.psycopg.errors.UndefinedTable('relation "public.ledger_entries" does not exist')
+
+
+def _expirar_espiao_cx():
+    _expirou_cx.append(1)
+    return 0
+
+
+A.PostgresStore.purge_deleted_ledger_before = _purga_sem_tabela_cx
+A.expirar_pro_prepago = _expirar_espiao_cx
+os.environ["CRON_SECRET"] = "segredo-de-teste"
+try:
+    _r = c0.get("/tarefas/limpeza", headers={"Authorization": "Bearer segredo-de-teste"})
+finally:
+    A.PostgresStore.purge_deleted_ledger_before = _purga_real_cx
+    A.expirar_pro_prepago = _expirar_real_cx
+    os.environ.pop("CRON_SECRET", None)
+check("limpeza: sem a tabela do Caixa (0022 por aplicar) segue e ainda expira o Pro pre-pago",
+      _r.status_code == 200 and (_r.get_json() or {}).get("lancamentos_removidos") == 0 and _expirou_cx == [1],
+      f"{_r.status_code} {_r.get_json()} {_expirou_cx}")
+A.CAIXA_A_PARTIR_DATA = _portao_cx
+
+# -- Programa de afiliados (migracao 0023) -----------------------------------
+# Regras do Anderson (2026-12-01): comissao so sobre assinatura do Pro com
+# pagamento confirmado; valor fixo, uma vez por indicado (anual ou mensal);
+# estorno desfaz; autoindicacao nao vale; afiliado e quem o painel marca;
+# libera em 30 dias, minimo para pagar; os valores nao aparecem no app.
+print("\n-- Programa de afiliados --")
+_suf_af = os.urandom(3).hex()
+_send_af, _stripe_af_orig, _seg_af = A.send_email, A.get_stripe, os.environ.get("REVENUECAT_WEBHOOK_SECRET")
+with store.pool.connection() as _conn:
+    _cfg_af_antes = dict(_conn.execute(
+        "select annual_cents, monthly_cents, min_payout_cents, release_days, updated_by from public.affiliate_settings where id").fetchone())
+
+
+class _StripeAf:
+    """Stripe de mentira: aceita a assinatura do webhook, e o corpo segue como JSON."""
+    class Webhook:
+        @staticmethod
+        def construct_event(payload, sig, secret):
+            return None
+
+    class Subscription:
+        @staticmethod
+        def modify(*a, **k):
+            return None
+
+
+A.send_email = lambda *a, **k: True
+A.get_stripe = lambda: _StripeAf
+os.environ["REVENUECAT_WEBHOOK_SECRET"] = "segredo-de-teste-123"
+try:
+    _n_af = [0]
+
+    def _conta_af(nome, codigo="", mesma_pessoa=False, completo=""):
+        """Conta nova; por padrao com CPF e WhatsApp proprios (o novo_cliente da a todos os mesmos).
+        Os indicados levam um nome que nao existe em mais nada, para a pagina do afiliado ser conferida."""
+        _n_af[0] += 1
+        email = f"af-{nome}-{_suf_af}@teste.invalid"
+        c = A.app.test_client()
+        c.post("/cadastro", data={"nome_completo": completo or f"Zulmira{nome.capitalize()} Indicada", "email": email,
+                                  "senha": "senha12345", "whatsapp": "11999998888", "cpf": "11144477735",
+                                  "uf": "SP", "cidade": "São Paulo", "placa": "abc1d23", "indicacao": codigo})
+        u = store.get_user_by_email(email)
+        if not mesma_pessoa:
+            store.update_user(u["_id"], {"cpf": f"9000000{_n_af[0]:04d}", "whatsapp": f"219{_n_af[0]:08d}"})
+        return c, store.get_user_by_email(email)
+
+    def _rc_af(tipo, did, **extra):
+        evento = {"type": tipo, "id": f"teste-suite-af-{_suf_af}-{os.urandom(3).hex()}", "app_user_id": did,
+                  "store": "APP_STORE", "environment": "PRODUCTION",
+                  "product_id": "br.com.recibotaxi.app.pro.mensal", "price_in_purchased_currency": 9.9,
+                  "currency": "BRL", "purchased_at_ms": int(time.time() * 1000), **extra}
+        r = A.app.test_client().post("/webhook/revenuecat", headers={"Authorization": "Bearer segredo-de-teste-123"},
+                                     json={"event": evento})
+        return (r.get_json() or {}).get("resultado", ""), evento
+
+    def _stripe_af(tipo, obj, livemode=True):
+        corpo = {"id": f"teste-suite-af-{_suf_af}-{os.urandom(3).hex()}", "type": tipo, "livemode": livemode,
+                 "created": int(time.time()), "data": {"object": obj}}
+        return A.app.test_client().post("/webhook/stripe", data=json.dumps(corpo), content_type="application/json",
+                                        headers={"Stripe-Signature": "t=1,v1=x"}).status_code
+
+    def _comissoes_af(afiliado_id):
+        with store.pool.connection() as conn:
+            return [dict(l) for l in conn.execute(
+                "select * from public.affiliate_commissions where affiliate_id = %s order by created_at",
+                (afiliado_id,)).fetchall()]
+
+    def _comissao_de(indicado_id):
+        with store.pool.connection() as conn:
+            l = conn.execute("select * from public.affiliate_commissions where referred_id = %s", (indicado_id,)).fetchone()
+        return dict(l) if l else None
+
+    def _ultimo_resultado(did):
+        with store.pool.connection() as conn:
+            l = conn.execute("select outcome from public.billing_events where driver_id = %s order by received_at desc limit 1",
+                             (did,)).fetchone()
+        return l["outcome"] if l else ""
+
+    # O futuro afiliado: conta comum, com o CPF e o WhatsApp padrao da suite.
+    _caf, _af = _conta_af("parceiro", mesma_pessoa=True, completo="Paulo Parceiro")
+    _caf.get("/indicar")
+    _cod_af = store.get_user_by_email(_af["email"])["referral_code"]
+    check("afiliados: quem nao e afiliado recebe 404 em /afiliado", _caf.get("/afiliado").status_code == 404)
+    check("afiliados: sem login, /afiliado manda entrar",
+          A.app.test_client().get("/afiliado").status_code == 302)
+    check("afiliados: o painel de quem nao e afiliado nao fala do programa",
+          "Programa de afiliados" not in _caf.get("/dashboard").get_data(as_text=True))
+
+    # Indicado de quem (ainda) nao e afiliado: paga e nao nasce comissao.
+    _, _r0 = _conta_af("antes", _cod_af)
+    check("afiliados: o cadastro com o codigo liga o indicado a quem indicou", _r0["referred_by"] == _af["_id"])
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r0["_id"])
+    check("afiliados: indicado de quem nao e afiliado nao gera comissao",
+          _res == "pro" and not _comissoes_af(_af["_id"]), _res)
+
+    # O painel marca o afiliado.
+    _email_adm_af = f"admin-af-{_suf_af}@teste.invalid"
+    store.upsert_admin(_email_adm_af, _gph("senha-da-suite-123"))
+    _cadm_af = A.app.test_client()
+    _cadm_af.post("/admin/login", data={"email": _email_adm_af, "senha": "senha-da-suite-123"},
+                  environ_base={"REMOTE_ADDR": "203.0.113.253"})
+    with _cadm_af.session_transaction() as _s_af:
+        _csrf_af = _s_af.get("admin_csrf", "")
+    check("afiliados: marcar sem csrf da 400",
+          _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"afiliado": "1"}).status_code == 400
+          and A.afiliado_desde(_af["_id"]) is None)
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    _desde_af = A.afiliado_desde(_af["_id"])
+    _ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
+    check("afiliados: o painel marca o afiliado e a ficha mostra",
+          r.status_code == 302 and _desde_af is not None and "Desmarcar afiliado" in _ficha_af, r.status_code)
+    _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    check("afiliados: marcar de novo nao muda a data", A.afiliado_desde(_af["_id"]) == _desde_af)
+    # A Stripe carimba o evento em segundos inteiros, e a suite marca e "paga"
+    # dentro do mesmo segundo: a marca recua um pouco para o pagamento vir depois.
+    with store.pool.connection() as _conn:
+        _conn.execute("update public.drivers set affiliate_since = affiliate_since - interval '5 seconds' where id = %s",
+                      (_af["_id"],))
+    check("afiliados: a ficha de quem nao e afiliado oferece marcar",
+          "Marcar como afiliado" in _cadm_af.get(f"/admin/motoristas/{_r0['_id']}").get_data(as_text=True))
+    check("afiliados: o afiliado abre /afiliado e o painel dele ganha o atalho",
+          _caf.get("/afiliado").status_code == 200
+          and "Programa de afiliados" in _caf.get("/dashboard").get_data(as_text=True))
+
+    # Quem ja pagava antes de o indicador virar afiliado: a renovacao nao conta.
+    _res, _ = _rc_af("RENEWAL", _r0["_id"])
+    check("afiliados: renovacao de quem ja pagava antes nao gera comissao (nao e o primeiro pagamento)",
+          "não é o primeiro pagamento" in _res and not _comissoes_af(_af["_id"]), _res)
+    # Evento que chega atrasado, de uma compra feita antes da marca.
+    _, _r0b = _conta_af("atrasado", _cod_af)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r0b["_id"], purchased_at_ms=int((time.time() - 2 * 86400) * 1000))
+    check("afiliados: pagamento anterior a marca de afiliado nao gera comissao",
+          "virou afiliado depois do pagamento" in _res and not _comissoes_af(_af["_id"]), _res)
+
+    # Mensal pela loja: R$ 5, uma vez so.
+    _cr1, _r1 = _conta_af("mensal", _cod_af)
+    _res, _ev1 = _rc_af("INITIAL_PURCHASE", _r1["_id"], original_transaction_id=f"otx-{_suf_af}-1")
+    _c1 = _comissao_de(_r1["_id"]) or {}
+    check("afiliados: assinatura mensal paga gera R$ 5,00, pendente, para o afiliado",
+          _c1.get("amount_cents") == 500 and _c1.get("cycle") == "mensal" and _c1.get("status") == "pendente"
+          and str(_c1.get("affiliate_id")) == _af["_id"] and _c1.get("source") == "revenuecat"
+          and "comissão de afiliado: R$ 5,00" in _res, f"{_res} {_c1}")
+    check("afiliados: a comissao libera 30 dias depois do pagamento",
+          _c1 and abs((_c1["release_at"] - _c1["payment_at"]).total_seconds() - 30 * 86400) < 5
+          and A.estado_da_comissao(_c1) == "a_liberar", str(_c1.get("release_at")))
+    A.app.test_client().post("/webhook/revenuecat", headers={"Authorization": "Bearer segredo-de-teste-123"},
+                             json={"event": _ev1})
+    _res, _ = _rc_af("RENEWAL", _r1["_id"], original_transaction_id=f"otx-{_suf_af}-1")
+    check("afiliados: webhook repetido e renovacao nao criam outra comissao (uma por indicado)",
+          len(_comissoes_af(_af["_id"])) == 1 and "comissão de afiliado" not in _res, _res)
+
+    # O que nao e pagamento: periodo de teste, valor zero, sandbox, produto de outro app.
+    _, _r1b = _conta_af("gratis", _cod_af)
+    for _extra, _rot in (({"period_type": "TRIAL"}, "periodo de teste"), ({"price_in_purchased_currency": 0}, "valor zero"),
+                         ({"product_id": "com.outroapp.pro"}, "produto de outro app")):
+        _rc_af("INITIAL_PURCHASE", _r1b["_id"], **_extra)
+        check(f"afiliados: {_rot} nao gera comissao", _comissao_de(_r1b["_id"]) is None)
+
+    # Anual pela Stripe (assinatura): R$ 9.
+    _, _r2 = _conta_af("anual", _cod_af)
+    _obj2 = {"id": f"cs_af2_{_suf_af}", "customer": f"cus_af2_{_suf_af}", "subscription": f"sub_af2_{_suf_af}",
+             "payment_status": "paid", "amount_total": 5990, "currency": "brl",
+             "metadata": {"user_id": _r2["_id"], "plan": "pro", "ciclo": "anual"}}
+    check("afiliados: evento da Stripe em modo de teste nao gera comissao",
+          _stripe_af("checkout.session.completed", _obj2, livemode=False) == 200 and _comissao_de(_r2["_id"]) is None)
+    store.update_user(_r2["_id"], {"plan": "free", "stripe_subscription_id": None, "subscription_status": "inactive"})
+    _st = _stripe_af("checkout.session.completed", _obj2)
+    _c2 = _comissao_de(_r2["_id"]) or {}
+    check("afiliados: assinatura anual paga na Stripe gera R$ 9,00",
+          _st == 200 and _c2.get("amount_cents") == 900 and _c2.get("cycle") == "anual" and _c2.get("source") == "stripe"
+          and "comissão de afiliado: R$ 9,00" in _ultimo_resultado(_r2["_id"]), f"{_st} {_c2}")
+    _, _r2b = _conta_af("cupomcem", _cod_af)
+    _stripe_af("checkout.session.completed", dict(_obj2, id=f"cs_af2b_{_suf_af}", customer=f"cus_af2b_{_suf_af}",
+                                                  subscription=f"sub_af2b_{_suf_af}", amount_total=0,
+                                                  metadata={"user_id": _r2b["_id"], "plan": "pro", "ciclo": "anual"}))
+    check("afiliados: checkout de valor zero na Stripe nao gera comissao", _comissao_de(_r2b["_id"]) is None)
+
+    # Anual pago uma vez (Pix ou cartao): tambem R$ 9, e so na passagem que libera o Pro.
+    _, _r3 = _conta_af("pix", _cod_af)
+    _obj3 = {"id": f"cs_af3_{_suf_af}", "customer": f"cus_af3_{_suf_af}", "mode": "payment", "payment_status": "paid",
+             "payment_intent": f"pi_af3_{_suf_af}", "amount_total": 5990, "currency": "brl",
+             "metadata": {"user_id": _r3["_id"], "modo": "prepago", "plan": "pro_anual_pix"}}
+    _stripe_af("checkout.session.completed", dict(_obj3, payment_status="unpaid"))
+    check("afiliados: Pix ainda nao pago nao gera comissao", _comissao_de(_r3["_id"]) is None)
+    _stripe_af("checkout.session.async_payment_succeeded", _obj3)
+    _stripe_af("checkout.session.completed", _obj3)
+    _c3 = _comissao_de(_r3["_id"]) or {}
+    check("afiliados: anual pago uma vez gera R$ 9,00, uma comissao so, com a referencia do pagamento",
+          _c3.get("amount_cents") == 900 and _c3.get("payment_ref") == f"pi_af3_{_suf_af}"
+          and sum(1 for c in _comissoes_af(_af["_id"]) if str(c["referred_id"]) == _r3["_id"]) == 1, str(_c3))
+
+    # Autoindicacao e conta interna.
+    _, _r4 = _conta_af("euproprio", _cod_af, mesma_pessoa=True)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r4["_id"])
+    check("afiliados: indicado com o CPF do afiliado e autoindicacao e nao gera comissao",
+          "autoindicação" in _res and _comissao_de(_r4["_id"]) is None, _res)
+    _base_mp = {"_id": "a", "cpf": "111.444.777-35", "email": "A@x.com", "whatsapp": "(11) 99999-8888"}
+    check("afiliados: mesma pessoa por CPF, e-mail ou WhatsApp (com ou sem 55), e so por eles",
+          A.mesma_pessoa(_base_mp, {"_id": "b", "cpf": "11144477735"})
+          and A.mesma_pessoa(_base_mp, {"_id": "b", "email": " a@X.com "})
+          and A.mesma_pessoa(_base_mp, {"_id": "b", "whatsapp": "+55 11 99999-8888"})
+          and A.mesma_pessoa(_base_mp, dict(_base_mp))
+          and not A.mesma_pessoa(_base_mp, {"_id": "b", "cpf": "52998224725", "email": "b@x.com", "whatsapp": "11988887777"})
+          and not A.mesma_pessoa({"_id": "a"}, {"_id": "b"}))
+    _, _r5 = _conta_af("interna", _cod_af)
+    A.auth_marcar_conta_interna(_r5["_id"], True)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r5["_id"])
+    check("afiliados: conta interna nao gera comissao", "conta interna" in _res and _comissao_de(_r5["_id"]) is None, _res)
+
+    # Estorno ANTES de pagar: reembolso na loja desfaz; cancelamento comum e
+    # reembolso de uma renovacao (outra cobranca) nao.
+    _, _r6 = _conta_af("fica", _cod_af)
+    _rc_af("INITIAL_PURCHASE", _r6["_id"])
+    _res, _ = _rc_af("CANCELLATION", _r6["_id"], cancel_reason="UNSUBSCRIBE")
+    _res2, _ = _rc_af("CANCELLATION", _r6["_id"], cancel_reason="CUSTOMER_SUPPORT",
+                      purchased_at_ms=int((time.time() + 40 * 86400) * 1000))
+    check("afiliados: cancelamento comum e reembolso de uma renovacao nao desfazem a comissao",
+          (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente" and "estornada" not in _res + _res2, _res + _res2)
+    _res, _ = _rc_af("CANCELLATION", _r1["_id"], cancel_reason="CUSTOMER_SUPPORT",
+                     purchased_at_ms=_ev1["purchased_at_ms"])
+    _c1 = _comissao_de(_r1["_id"]) or {}
+    check("afiliados: reembolso do pagamento de origem na loja estorna a comissao",
+          _c1.get("status") == "estornada" and _c1.get("paid_at") is None and A.estado_da_comissao(_c1) == "estornada"
+          and "comissão de afiliado estornada" in _res, _res)
+
+    # Liberacao, minimo e pagamento.
+    _tot = A.somar_comissoes(A.comissoes_do_afiliado(_af["_id"]))
+    check("afiliados: os totais separam a liberar, liberado, pago e estornadas",
+          _tot == {"assinaturas": 3, "a_liberar": 2300, "liberado": 0, "pago": 0, "estornadas": 1, "estornado_pago": 0},
+          str(_tot))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel lista o afiliado, os valores e nao oferece pagar sem nada liberado",
+          _af["email"] in _pg_adm and "Valores do programa" in _pg_adm and 'value="9,00"' in _pg_adm
+          and "Marcar como pago" not in _pg_adm and 'href="/admin/afiliados"' in _pg_adm)
+    with store.pool.connection() as _conn:
+        _conn.execute("""update public.affiliate_commissions set release_at = now() - interval '1 minute'
+                          where referred_id = any(%s::uuid[])""", ([_r2["_id"], _r3["_id"]],))
+    check("afiliados: depois do prazo a comissao fica liberada",
+          A.estado_da_comissao(_comissao_de(_r2["_id"])) == "liberada"
+          and A.somar_comissoes(A.comissoes_do_afiliado(_af["_id"]))["liberado"] == 1800)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "1800"},
+                      follow_redirects=True)
+    check("afiliados: abaixo do minimo de R$ 50,00 o painel nao marca como pago",
+          "não chegou ao mínimo" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente"
+          and "Marcar como pago" not in r.get_data(as_text=True) and "para o mínimo" in r.get_data(as_text=True))
+    check("afiliados: mudar os valores sem csrf da 400",
+          _cadm_af.post("/admin/afiliados/config", data={"anual": "12", "mensal": "5", "minimo": "15", "dias": "30"}).status_code == 400)
+    r = _cadm_af.post("/admin/afiliados/config", data={"csrf": _csrf_af, "anual": "abc", "mensal": "5", "minimo": "15", "dias": "30"},
+                      follow_redirects=True)
+    check("afiliados: valor que nao e numero nao muda nada",
+          "Nada foi alterado" in r.get_data(as_text=True) and A.config_de_afiliados()["annual_cents"] == _cfg_af_antes["annual_cents"])
+    _cadm_af.post("/admin/afiliados/config", data={"csrf": _csrf_af, "anual": "12,00", "mensal": "6,50", "minimo": "15", "dias": "45"})
+    _cfg_novo = A.config_de_afiliados()
+    check("afiliados: o painel muda os valores do programa e guarda quem mudou",
+          (_cfg_novo["annual_cents"], _cfg_novo["monthly_cents"], _cfg_novo["min_payout_cents"], _cfg_novo["release_days"])
+          == (1200, 650, 1500, 45) and _cfg_novo["updated_by"] == _email_adm_af, str(_cfg_novo))
+    check("afiliados: comissao que ja existia guarda o valor do dia em que nasceu",
+          (_comissao_de(_r2["_id"]) or {}).get("amount_cents") == 900)
+    _, _r7 = _conta_af("valornovo", _cod_af)
+    _stripe_af("checkout.session.completed", dict(_obj2, id=f"cs_af7_{_suf_af}", customer=f"cus_af7_{_suf_af}",
+                                                  subscription=f"sub_af7_{_suf_af}",
+                                                  metadata={"user_id": _r7["_id"], "plan": "pro", "ciclo": "anual"}))
+    _c7 = _comissao_de(_r7["_id"]) or {}
+    check("afiliados: comissao nova nasce com o valor e o prazo novos",
+          _c7.get("amount_cents") == 1200
+          and abs((_c7["release_at"] - _c7["payment_at"]).total_seconds() - 45 * 86400) < 5, str(_c7))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: com o liberado no minimo, o painel oferece marcar como pago",
+          "Marcar como pago" in _pg_adm and 'name="total" value="1800"' in _pg_adm and "Já fiz o Pix de R$ 18,00" in _pg_adm)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "total": "1800"}, follow_redirects=True)
+    check("afiliados: sem confirmar o Pix, nada e marcado",
+          "Marque a caixa" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente")
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "900"},
+                      follow_redirects=True)
+    check("afiliados: se o valor liberado mudou desde a tela, nada e marcado",
+          "mudou desde que a página abriu" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente")
+    check("afiliados: marcar como pago sem csrf da 400",
+          _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"confirmo": "1", "total": "1800"}).status_code == 400)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "1800"},
+                      follow_redirects=True)
+    _c2, _c3 = _comissao_de(_r2["_id"]) or {}, _comissao_de(_r3["_id"]) or {}
+    check("afiliados: marcar como pago paga as liberadas, grava quem e quando, e deixa as outras",
+          _c2.get("status") == _c3.get("status") == "paga" and _c2.get("paid_by") == _email_adm_af and _c2.get("paid_at")
+          and (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente"
+          and "2 comissão(ões) marcada(s) como paga(s): R$ 18,00" in r.get_data(as_text=True), r.get_data(as_text=True)[:200])
+
+    # Estorno DEPOIS de pagar: fica registrado a parte.
+    _ch2 = {"id": f"ch_af2_{_suf_af}", "customer": f"cus_af2_{_suf_af}", "amount": 5990, "amount_refunded": 2000,
+            "refunded": False, "created": int(time.time())}
+    _stripe_af("charge.refunded", _ch2)
+    check("afiliados: estorno parcial na Stripe nao desfaz a comissao", (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True), livemode=False)
+    check("afiliados: estorno em modo de teste nao desfaz a comissao", (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True, created=int(time.time()) - 60 * 86400))
+    check("afiliados: estorno de outra cobranca do mesmo cliente nao desfaz a comissao",
+          (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True))
+    _c2 = _comissao_de(_r2["_id"]) or {}
+    check("afiliados: estorno total do pagamento de origem, depois de pago, vira estornada-depois-de-paga",
+          _c2.get("status") == "estornada" and _c2.get("paid_at") and A.estado_da_comissao(_c2) == "estornada_paga"
+          and "comissão de afiliado estornada" in _ultimo_resultado(_r2["_id"]), str(_c2))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel avisa o que foi estornado depois de pago",
+          "estornada depois de paga" in _pg_adm and "R$ 9,00 em comissão estornada depois de paga" in _pg_adm)
+    # Estorno pela referencia do pagamento, com a conta do indicado ja excluida.
+    with store.pool.connection() as _conn:
+        _conn.execute("update public.affiliate_commissions set referred_id = null where id = %s", (_c3["id"],))
+    _stripe_af("charge.refunded", {"id": f"ch_af3_{_suf_af}", "payment_intent": f"pi_af3_{_suf_af}", "amount": 5990,
+                                   "amount_refunded": 5990, "refunded": True, "created": int(time.time())})
+    with store.pool.connection() as _conn:
+        _c3 = dict(_conn.execute("select * from public.affiliate_commissions where id = %s", (_c3["id"],)).fetchone())
+    check("afiliados: o estorno acha a comissao pela referencia do pagamento quando o indicado ja nao existe",
+          _c3["status"] == "estornada" and _c3["reversed_reason"] == "estorno na Stripe", str(_c3))
+    # Estorno a mao, pelo painel.
+    _c6 = _comissao_de(_r6["_id"])
+    r = _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"csrf": _csrf_af}, follow_redirects=True)
+    check("afiliados: estornar pelo painel pede confirmacao",
+          "Marque a caixa" in r.get_data(as_text=True) and (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente")
+    check("afiliados: estornar pelo painel sem csrf da 400",
+          _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"confirmo": "1"}).status_code == 400)
+    r = _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"csrf": _csrf_af, "confirmo": "1"},
+                      follow_redirects=True)
+    _c6 = _comissao_de(_r6["_id"]) or {}
+    check("afiliados: o painel estorna a comissao a mao e grava quem estornou",
+          _c6.get("status") == "estornada" and _email_adm_af in _c6.get("reversed_reason", "")
+          and "estornada" in r.get_data(as_text=True))
+
+    # A pagina do afiliado: valores de hoje, numeros, e nada do indicado.
+    _pg_af = _caf.get("/afiliado").get_data(as_text=True)
+    check("afiliados: a pagina mostra o codigo, o link, os valores de hoje e as regras",
+          f'value="{_cod_af}"' in _pg_af and f"/i/{_cod_af}" in _pg_af and "R$ 12,00" in _pg_af and "R$ 6,50" in _pg_af
+          and "R$ 15,00" in _pg_af and "45 dias" in _pg_af and "Como funciona" in _pg_af and "wa.me/?text=" in _pg_af)
+    check("afiliados: a pagina mostra as comissoes com data, plano, valor e situacao",
+          "Suas comissões" in _pg_af and "Anual" in _pg_af and "Mensal" in _pg_af and "libera em" in _pg_af
+          and "cancelada (pagamento estornado)" in _pg_af)
+    _dados_indicados = [v for u in (_r0, _r0b, _r1, _r1b, _r2, _r2b, _r3, _r4, _r5, _r6, _r7)
+                        for v in (u["email"], u["_id"], u["cpf"], u["whatsapp"])] + ["Zulmira", "Indicada"]
+    check("afiliados: a pagina do afiliado nao mostra nome, e-mail, id, CPF nem WhatsApp de nenhum indicado",
+          not [v for v in _dados_indicados if v and v != _af["cpf"] and v != _af["whatsapp"] and v in _pg_af],
+          str([v for v in _dados_indicados if v and v in _pg_af][:3]))
+    check("afiliados: a pagina do afiliado nao vai para a busca e o script leva nonce",
+          'content="noindex, nofollow"' in _pg_af and "<script nonce=" in _pg_af)
+    with A.app.test_request_context(base_url="https://www.recibotaxi.com.br"):
+        _msg_af = A.mensagem_de_afiliado(_af, _cod_af)
+    check("afiliados: a mensagem pronta diz que e parceria e nao promete mes de Pro",
+          "sou parceiro do app" in _msg_af and "mês de Pro" not in _msg_af and f"/i/{_cod_af}" in _msg_af, _msg_af)
+
+    # Os valores nao aparecem no app: nem na sessao que ele le, nem no codigo dele.
+    _sess_af = json.dumps(_caf.get("/api/sessao").get_json() or {}, ensure_ascii=False).lower()
+    check("afiliados: a sessao do app nao traz nada do programa",
+          "afiliad" not in _sess_af and "comiss" not in _sess_af and "affiliate" not in _sess_af, _sess_af[:120])
+    _app_af = "".join(io.open(f"mobile/www/{_f}", encoding="utf-8").read().lower()
+                      for _f in ("app.js", "index.html", "caixa.js", "config.js"))
+    check("afiliados: o codigo do app nao fala em afiliado nem em comissao",
+          "afiliad" not in _app_af and "comiss" not in _app_af)
+
+    # Regras de 01/12/2026: o PAINEL nao exclui conta de afiliado; o proprio
+    # afiliado pode excluir a dele (teste mais abaixo, com outra conta).
+    _pg_ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
+    check("afiliados: a ficha do afiliado nao oferece o formulario de exclusao",
+          'id="formExcluirMotorista"' not in _pg_ficha_af and "conta de afiliado não é excluída" in _pg_ficha_af)
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
+                      follow_redirects=True)
+    check("afiliados: o painel recusa excluir a conta de um afiliado",
+          store.get_user_by_id(_af["_id"]) is not None and "conta de afiliado não é excluída" in r.get_data(as_text=True))
+    _pg_regras_af = _caf.get("/afiliado").get_data(as_text=True)
+    check("afiliados: a pagina diz que a comissao vem no lugar do mes de Pro e o que acontece ao excluir a conta",
+          "e não o mês de Pro por colega indicado" in _pg_regras_af
+          and "as comissões que ainda não foram pagas são canceladas" in _pg_regras_af)
+
+    # Afiliado nao ganha o mes de Pro por colega ativo: so a comissao, quando o
+    # indicado assina. O primeiro recibo do indicado nao muda o plano dele.
+    _c10, _r10 = _conta_af("ativo", _cod_af)
+    _c10.post("/recibo", data={"passageiro": "P", "data": "2026-12-01", "origem": "A", "destino": "B", "valor": "10,00"})
+    with store.pool.connection() as _conn:
+        _ref10 = _conn.execute("select activated_at, reward from public.referrals where referred_id = %s",
+                               (_r10["_id"],)).fetchone()
+    _af_depois = store.get_user_by_id(_af["_id"])
+    check("afiliados: o primeiro recibo do indicado nao da mes de Pro ao afiliado",
+          _ref10 is not None and _ref10["activated_at"] is not None and _ref10["reward"] == "afiliado_sem_mes_pro"
+          and _af_depois["plan"] == "free" and not _af_depois.get("pro_until"),
+          f"{_ref10} {_af_depois.get('plan')} {_af_depois.get('pro_until')}")
+    r = _caf.get("/indicar")
+    check("afiliados: /indicar (que promete o mes de Pro) leva o afiliado para a pagina dele",
+          r.status_code == 302 and r.headers.get("Location", "").endswith("/afiliado"), r.headers.get("Location"))
+
+    # O proprio afiliado pode excluir a conta dele. A equipe recebe antes um
+    # aviso com os totais, porque as comissoes saem junto com a conta.
+    _caf2, _af2 = _conta_af("parceiro2")
+    _caf2.get("/indicar")
+    _cod_af2 = store.get_user_by_email(_af2["email"])["referral_code"]
+    _cadm_af.post(f"/admin/motoristas/{_af2['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    _, _r11 = _conta_af("dele", _cod_af2)
+    _rc_af("INITIAL_PURCHASE", _r11["_id"])
+    _avisos_af, _send_antes, _destino_antes = [], A.send_email, A.destino_dos_avisos
+    A.send_email = lambda destino, assunto, corpo, **k: _avisos_af.append((destino, assunto, corpo)) or True
+    A.destino_dos_avisos = lambda email: "equipe@teste.invalid"
+    try:
+        r = A.app.test_client().post("/api/login", json={"email": _af2["email"], "senha": "senha12345"})
+        _cab_af2 = {"Authorization": f"Bearer {(r.get_json() or {}).get('access_token', '')}"}
+        r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af2, json={"senha": "senha12345"})
+    finally:
+        A.send_email, A.destino_dos_avisos = _send_antes, _destino_antes
+    check("afiliados: o proprio afiliado exclui a conta pelo app",
+          r.status_code == 200 and (r.get_json() or {}).get("excluida") is True
+          and store.get_user_by_id(_af2["_id"]) is None, f"{r.status_code} {r.get_data(as_text=True)[:120]}")
+    check("afiliados: a equipe e avisada da exclusao, com os totais das comissoes",
+          len(_avisos_af) == 1 and _avisos_af[0][0] == "equipe@teste.invalid" and "excluiu a própria conta" in _avisos_af[0][2]
+          and "Assinaturas que geraram comissão: 1" in _avisos_af[0][2] and _cod_af2 in _avisos_af[0][2],
+          str(_avisos_af)[:300])
+    check("afiliados: o indicado do afiliado excluido continua com a conta",
+          store.get_user_by_id(_r11["_id"]) is not None)
+
+    # Desmarcar: ele deixa de ver a pagina; o painel continua mostrando o que ficou.
+    _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "0"})
+    check("afiliados: desmarcado, o motorista perde a pagina e os indicados novos nao geram comissao",
+          A.afiliado_desde(_af["_id"]) is None and _caf.get("/afiliado").status_code == 404)
+    _, _r8 = _conta_af("depois", _cod_af)
+    _rc_af("INITIAL_PURCHASE", _r8["_id"])
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel continua listando o desmarcado com as comissoes dele",
+          _comissao_de(_r8["_id"]) is None and _af["email"] in _pg_adm and "(desmarcado)" in _pg_adm)
+    # Desmarcado, mas com comissoes registradas: o painel continua sem excluir
+    # (apagaria o historico do que foi pago).
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
+                      follow_redirects=True)
+    check("afiliados: ex-afiliado com comissoes registradas tambem nao sai pelo painel",
+          A.comissoes_registradas(_af["_id"]) > 0 and store.get_user_by_id(_af["_id"]) is not None
+          and "comissões de afiliado registradas" in r.get_data(as_text=True))
+    # Quem nunca foi afiliado segue podendo ser excluido pelo painel.
+    _, _r9 = _conta_af("comum")
+    r = _cadm_af.post(f"/admin/motoristas/{_r9['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"})
+    check("afiliados: motorista comum continua podendo ser excluido pelo painel",
+          store.get_user_by_id(_r9["_id"]) is None, str(r.status_code))
+finally:
+    A.send_email, A.get_stripe = _send_af, _stripe_af_orig
+    if _seg_af is None:
+        os.environ.pop("REVENUECAT_WEBHOOK_SECRET", None)
+    else:
+        os.environ["REVENUECAT_WEBHOOK_SECRET"] = _seg_af
+    with store.pool.connection() as _conn:
+        _conn.execute("""update public.affiliate_settings set annual_cents = %(annual_cents)s,
+                           monthly_cents = %(monthly_cents)s, min_payout_cents = %(min_payout_cents)s,
+                           release_days = %(release_days)s, updated_by = %(updated_by)s where id""", _cfg_af_antes)
+check("afiliados: os valores do programa voltaram ao que eram antes da suite",
+      {k: A.config_de_afiliados()[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")}
+      == {k: _cfg_af_antes[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")})
+
+# -- Logo do motorista no recibo e denuncia de recibo (migracao 0024) --------
+# Regras: so no Pro; cada logo passa por analise antes de aparecer; o logo e
+# decidido na EMISSAO e fica no recibo; quando o Pro acaba, os recibos novos
+# voltam a marca do Recibo Taxi e os antigos ficam; a retirada alcanca os ja
+# emitidos; todo recibo tem "Denunciar este recibo".
+print("\n-- Logo do motorista no recibo --")
+import base64 as _b64_lg
+from PIL import Image as _Img_lg, ImageDraw as _Draw_lg
+
+_suf_lg = os.urandom(3).hex()
+_send_lg, _avisos_lg = A.send_email, []
+A.send_email = lambda destino, assunto, corpo, **k: _avisos_lg.append((destino, assunto, corpo)) or True
+
+
+def _imagem_lg(largura=600, altura=200, modo="RGB", formato="PNG", margem=0, cor=(27, 79, 168), fundo=(255, 255, 255), **salvar):
+    """Um "logo" de teste: um bloco colorido com uma faixa, sobre um fundo liso (ou transparente)."""
+    img = _Img_lg.new("RGBA" if modo == "RGBA" else "RGB", (largura, altura), (0, 0, 0, 0) if modo == "RGBA" else fundo)
+    d = _Draw_lg.Draw(img)
+    d.rectangle([margem, margem, largura - 1 - margem, altura - 1 - margem], fill=cor)
+    d.rectangle([margem + 8, margem + 8, margem + (largura - 2 * margem) // 3, altura - 9 - margem], fill=(242, 140, 40))
+    if modo not in ("RGB", "RGBA"):
+        img = img.convert(modo)
+    saida = io.BytesIO()
+    img.save(saida, formato, **salvar)
+    return saida.getvalue()
+
+
+def _logos_lg(did):
+    with store.pool.connection() as conn:
+        return [dict(l) for l in conn.execute(
+            """select id, status, is_current, width, height, reason, removed_by,
+                      png is not null as tem_png, jpeg is not null as tem_jpeg, og_jpeg is not null as tem_og
+                 from public.driver_logos where driver_id = %s order by created_at""", (did,)).fetchall()]
+
+
+def _logo_do_recibo_lg(rid):
+    with store.pool.connection() as conn:
+        l = conn.execute("select logo_id from public.receipts where rid = %s", (rid,)).fetchone()
+    return str(l["logo_id"]) if l and l["logo_id"] else None
+
+
+def _emitir_lg(cliente, **extra):
+    """Emite pelo site e devolve o codigo do recibo."""
+    r = cliente.post("/recibo", data={"passageiro": "P", "data": "2026-12-01", "origem": "A", "destino": "B",
+                                      "valor": "10,00", **extra})
+    return r.headers.get("Location", "").rsplit("/", 1)[-1].split("?")[0]
+
+
+def _enviar_lg(cliente, dados, aceite=True, nome="logo.png"):
+    campos = {"arquivo": (io.BytesIO(dados), nome)}
+    if aceite:
+        campos["aceite"] = "1"
+    return cliente.post("/perfil/logo", data=campos, content_type="multipart/form-data", follow_redirects=True)
+
+
+try:
+    # -- O tratamento da imagem, sem banco --
+    _ok_lg = A.preparar_logo(_imagem_lg(900, 300, modo="RGBA", margem=60))
+    _png_lg = _Img_lg.open(io.BytesIO(_ok_lg["png"]))
+    _jpg_lg = _Img_lg.open(io.BytesIO(_ok_lg["jpeg"]))
+    _og_lg = _Img_lg.open(io.BytesIO(_ok_lg["og"]))
+    check("logo: a margem vazia sai e a imagem cabe na caixa de 660 x 192, sem deformar",
+          _png_lg.size == (_ok_lg["largura"], _ok_lg["altura"]) and _png_lg.width <= 660 and _png_lg.height <= 192
+          and abs(_png_lg.width / _png_lg.height - 780 / 180) < 0.05, str(_png_lg.size))
+    check("logo: a pagina recebe PNG, o PDF recebe JPEG RGB sem ser progressivo, e a previa do link tem 1200 x 630",
+          _png_lg.format == "PNG" and _jpg_lg.format == "JPEG" and _jpg_lg.mode == "RGB"
+          and not _jpg_lg.info.get("progressive") and _og_lg.size == (1200, 630) and _og_lg.mode == "RGB",
+          f"{_png_lg.format} {_jpg_lg.format} {_jpg_lg.mode} {_og_lg.size}")
+    _branco_lg = A.preparar_logo(_imagem_lg(900, 300, margem=60))
+    _azul_lg = A.preparar_logo(_imagem_lg(600, 200))
+    check("logo: a margem branca de um print sai; o fundo colorido que vai ate a borda faz parte do desenho e fica",
+          abs(_branco_lg["largura"] / _branco_lg["altura"] - 780 / 180) < 0.05
+          and (_azul_lg["largura"], _azul_lg["altura"]) == (576, 192),
+          f"{_branco_lg['largura']}x{_branco_lg['altura']} {_azul_lg['largura']}x{_azul_lg['altura']}")
+    _cmyk_lg = A.preparar_logo(_imagem_lg(600, 200, modo="CMYK", formato="JPEG"))
+    _cinza_lg = A.preparar_logo(_imagem_lg(600, 200, modo="L", formato="PNG"))
+    check("logo: JPEG em CMYK e PNG em tons de cinza viram RGB (o PDF do app so entende RGB)",
+          _Img_lg.open(io.BytesIO(_cmyk_lg["jpeg"])).mode == "RGB" and _Img_lg.open(io.BytesIO(_cinza_lg["jpeg"])).mode == "RGB")
+    # EXIF fora: a foto de celular leva GPS e modelo do aparelho.
+    _exif_lg = _Img_lg.Exif()
+    _exif_lg[0x010F] = "Fabricante de teste"
+    _com_exif_lg = A.preparar_logo(_imagem_lg(600, 200, formato="JPEG", exif=_exif_lg))
+    check("logo: o EXIF do arquivo nao segue para as imagens guardadas",
+          not _Img_lg.open(io.BytesIO(_com_exif_lg["jpeg"])).getexif() and b"Fabricante de teste" not in _com_exif_lg["png"]
+          and b"Fabricante de teste" not in _com_exif_lg["jpeg"])
+
+    def _recusa_lg(dados):
+        try:
+            A.preparar_logo(dados)
+        except A.LogoInvalido as exc:
+            return str(exc)
+        return ""
+
+    _quadros_lg = io.BytesIO()
+    _Img_lg.new("RGB", (300, 150), (200, 0, 0)).save(_quadros_lg, "PNG", save_all=True,
+                                                     append_images=[_Img_lg.new("RGB", (300, 150), (0, 0, 200))])
+    for _nome_lg, _dados_lg, _trecho_lg in [
+            ("arquivo que nao e imagem", b"isto nao e uma imagem" * 50, "PNG ou JPG"),
+            ("GIF (formato fora da lista)", _imagem_lg(600, 200, formato="GIF"), "PNG ou JPG"),
+            ("arquivo vazio", b"", "Escolha o arquivo"),
+            ("mais de 2 MB", b"\x89PNG\r\n\x1a\n" + os.urandom(A.LOGO_ARQUIVO_MAX), "passa de 2 MB"),
+            ("comprido demais (7:1)", _imagem_lg(1400, 200), "comprido demais"),
+            ("alto demais (1:4)", _imagem_lg(150, 600), "alto demais"),
+            ("pequeno demais", _imagem_lg(90, 60), "pequena demais"),
+            ("de uma cor so", _b64_lg.b64decode(_b64_lg.b64encode(
+                (lambda b: (_Img_lg.new("RGB", (400, 200), (255, 255, 255)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO()))),
+             "uma cor só"),
+            ("toda transparente", (lambda b: (_Img_lg.new("RGBA", (400, 200), (0, 0, 0, 0)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO()),
+             "transparente"),
+            ("animada", _quadros_lg.getvalue(), "animada")]:
+        _frase_lg = _recusa_lg(_dados_lg)
+        check(f"logo recusado: {_nome_lg}", _trecho_lg in _frase_lg, _frase_lg)
+
+    # -- Contas: um Pro, um Gratis e o painel --
+    def _conta_lg(nome, pro=False):
+        email = f"logo-{nome}-{_suf_lg}@teste.invalid"
+        c = novo_cliente(email)
+        u = store.get_user_by_email(email)
+        if pro:
+            store.update_user(u["_id"], {"plan": "pro", "subscription_status": "cortesia"})
+        return c, store.get_user_by_email(email)
+
+    _cpro, _pro = _conta_lg("pro", pro=True)
+    _cgr, _gr = _conta_lg("gratis")
+    _email_adm_lg = f"admin-logo-{_suf_lg}@teste.invalid"
+    store.upsert_admin(_email_adm_lg, _gph("senha-da-suite-123"))
+    _cadm_lg = A.app.test_client()
+    _cadm_lg.post("/admin/login", data={"email": _email_adm_lg, "senha": "senha-da-suite-123"},
+                  environ_base={"REMOTE_ADDR": "203.0.113.252"})
+    with _cadm_lg.session_transaction() as _s_lg:
+        _csrf_lg = _s_lg.get("admin_csrf", "")
+
+    # -- Gratis nao envia --
+    r = _cgr.post("/perfil/logo", data={"arquivo": (io.BytesIO(_imagem_lg()), "logo.png"), "aceite": "1"},
+                  content_type="multipart/form-data")
+    check("logo: o Gratis nao envia pelo site (vai para os planos) e nada fica guardado",
+          r.status_code == 302 and r.headers.get("Location", "").endswith("/planos") and not _logos_lg(_gr["_id"]))
+    r = _cgr.post("/api/logo", json={"imagem_base64": _b64_lg.b64encode(_imagem_lg()).decode(), "aceite": True})
+    check("logo: o Gratis nao envia pela API (402 so_no_pro)",
+          r.status_code == 402 and (r.get_json() or {}).get("erro") == "so_no_pro" and not _logos_lg(_gr["_id"]))
+    _pg_gr = _cgr.get("/perfil").get_data(as_text=True)
+    check("logo: no Gratis o bloco aparece travado, com o caminho para os planos, e sem o formulario de envio",
+          "Seu logo no recibo" in _pg_gr and "Só no Pro" in _pg_gr and "Ver o plano Pro" in _pg_gr
+          and 'id="formLogo"' not in _pg_gr)
+
+    # -- Pro: recusas na porta --
+    r = _enviar_lg(_cpro, _imagem_lg(), aceite=False)
+    check("logo: sem a caixa de aceite o envio e recusado", "direito de usar esta marca" in r.get_data(as_text=True)
+          and not _logos_lg(_pro["_id"]))
+    r = _enviar_lg(_cpro, b"nada de imagem aqui" * 40)
+    check("logo: arquivo que nao e imagem e recusado com a frase em portugues",
+          "PNG ou JPG" in r.get_data(as_text=True) and not _logos_lg(_pro["_id"]))
+    r = _cpro.post("/api/logo", json={"imagem_base64": _b64_lg.b64encode(_imagem_lg(1400, 200)).decode(), "aceite": True})
+    check("logo: pela API, logo comprido demais responde 400 logo_invalido com a frase",
+          r.status_code == 400 and (r.get_json() or {}).get("erro") == "logo_invalido"
+          and "comprido demais" in (r.get_json() or {}).get("mensagem", ""))
+    r = _cpro.post("/api/logo", data=b"x" * (A.LOGO_CORPO_MAX + 10), content_type="application/json")
+    check("logo: corpo acima do limite da rota responde 413 em portugues, em JSON",
+          r.status_code == 413 and "2 MB" in (r.get_json() or {}).get("mensagem", ""), f"{r.status_code} {r.get_data(as_text=True)[:80]}")
+    r = _cpro.post("/api/recibos", data=b"x" * (1024 * 1024 + 10), content_type="application/json")
+    check("logo: o limite maior vale so para o envio do logo; as outras rotas seguem em 1 MB",
+          r.status_code == 413 and (r.get_json() or {}).get("erro") == "grande_demais", f"{r.status_code} {r.get_data(as_text=True)[:80]}")
+    for _verbo_lg in ("put", "delete", "patch"):
+        r = getattr(_cpro, _verbo_lg)("/api/logo")
+        check(f"logo: a API nao aceita {_verbo_lg.upper()} (o CORS do app so libera GET e POST)", r.status_code == 405, r.status_code)
+    r = _cpro.options("/api/logo/remover", headers={"Origin": "capacitor://localhost", "Access-Control-Request-Method": "POST"})
+    check("logo: o preflight do app para remover libera POST",
+          "POST" in r.headers.get("Access-Control-Allow-Methods", "") and r.headers.get("Access-Control-Allow-Origin") == "capacitor://localhost",
+          str(dict(r.headers))[:200])
+
+    # -- Envio valido: fica em analise e nao aparece em lugar nenhum --
+    _rid_antes = _emitir_lg(_cpro)
+    r = _enviar_lg(_cpro, _imagem_lg(900, 300, modo="RGBA", margem=60))
+    _l1 = (_logos_lg(_pro["_id"]) or [{}])[-1]
+    check("logo: o envio valido fica em analise, com as tres imagens guardadas",
+          "passa por uma análise" in r.get_data(as_text=True) and _l1.get("status") == "em_analise"
+          and not _l1.get("is_current") and _l1.get("tem_png") and _l1.get("tem_jpeg") and _l1.get("tem_og"), str(_l1))
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("logo: o perfil mostra Em análise e a previa com a imagem enviada",
+          "Em análise" in _pg_pro and f"/perfil/logo/{_l1['id']}.png" in _pg_pro and "a marca do Recibo Táxi" in _pg_pro)
+    check("logo: em analise, a imagem publica responde 404, e o dono ve a dele",
+          A.app.test_client().get(f"/logo/{_l1['id']}/logo.png").status_code == 404
+          and _cpro.get(f"/perfil/logo/{_l1['id']}.png").status_code == 200
+          and _cgr.get(f"/perfil/logo/{_l1['id']}.png").status_code == 404
+          and A.app.test_client().get(f"/perfil/logo/{_l1['id']}.png").status_code == 302)
+    _rid_em_analise = _emitir_lg(_cpro)
+    _pg_r = A.app.test_client().get(f"/recibo/{_rid_em_analise}").get_data(as_text=True)
+    check("logo: recibo emitido com o logo em analise sai com a marca do Recibo Taxi",
+          _logo_do_recibo_lg(_rid_em_analise) is None and "recibo-marca.png" in _pg_r and "via Recibo Táxi" in _pg_r
+          and "Logotipo enviado pelo motorista" not in _pg_r)
+    check("logo: conta de teste nao dispara o aviso de logo novo para a equipe",
+          not any("Logo novo" in a[1] for a in _avisos_lg))
+
+    # -- O painel analisa --
+    _pg_fila = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel: a fila mostra o logo pendente, com a imagem e o motorista",
+          f'id="l-{_l1["id"]}"' in _pg_fila and f"/admin/logos/{_l1['id']}.png" in _pg_fila and _pro["email"] in _pg_fila
+          and "Para analisar" in _pg_fila)
+    check("painel: a imagem da fila so abre com a sessao do painel",
+          _cadm_lg.get(f"/admin/logos/{_l1['id']}.png").status_code == 200
+          and A.app.test_client().get(f"/admin/logos/{_l1['id']}.png").status_code in (302, 401, 403))
+    check("painel: o menu avisa quantos logos esperam", 'class="admin-nav-conta">1<' in _pg_fila)
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={})
+    check("painel: aprovar sem CSRF da 400 e nada muda", r.status_code == 400 and _logos_lg(_pro["_id"])[-1]["status"] == "em_analise")
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/recusar", data={"csrf": _csrf_lg, "motivo": "x"}, follow_redirects=True)
+    check("painel: recusar sem motivo de verdade nao recusa",
+          "Escreva o motivo" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "em_analise")
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={"csrf": _csrf_lg}, follow_redirects=True)
+    _l1 = _logos_lg(_pro["_id"])[-1]
+    check("painel: aprovado, o logo vira o atual do motorista", _l1["status"] == "aprovado" and _l1["is_current"]
+          and "aprovado" in r.get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={"csrf": _csrf_lg}, follow_redirects=True)
+    check("painel: aprovar de novo o que ja foi decidido nao muda nada", "Nada mudou" in r.get_data(as_text=True))
+
+    # -- Aprovado: aparece so nos recibos emitidos depois --
+    _rid_com = _emitir_lg(_cpro)
+    _pg_com = A.app.test_client().get(f"/recibo/{_rid_com}").get_data(as_text=True)
+    check("logo: recibo emitido depois da aprovacao mostra o logo do motorista no topo",
+          _logo_do_recibo_lg(_rid_com) == str(_l1["id"]) and f"/logo/{_l1['id']}/logo.png" in _pg_com
+          and "receipt-doc-logo-motorista" in _pg_com and "recibo-marca.png" not in _pg_com
+          and "Recibo de corrida</span>" in _pg_com)
+    check("logo: com o logo, o rodape troca a propaganda pelas linhas legais",
+          "Este recibo não é documento fiscal." in _pg_com and "Logotipo enviado pelo motorista." in _pg_com
+          and "via Recibo Táxi" not in _pg_com
+          and _re.search(r"Documento gerado em \d{2}/\d{2}/\d{4}</span>", _pg_com) is not None)
+    check("logo: a previa do link (og:image) passa a ser o logo, e o texto alternativo diz de quem e",
+          f'property="og:image" content="{A.SITE_URL}/logo/{_l1["id"]}/previa.jpg"' in _pg_com
+          and 'alt="Logotipo de Ana Souza"' in _pg_com)
+    check("logo: os recibos emitidos antes da aprovacao continuam com a marca do Recibo Taxi",
+          "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_antes}").get_data(as_text=True)
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_em_analise}").get_data(as_text=True))
+    r = A.app.test_client().get(f"/logo/{_l1['id']}/logo.png")
+    check("logo: a imagem publica sai sem cache imutavel e com ETag",
+          r.status_code == 200 and r.mimetype == "image/png" and r.headers.get("Cache-Control") == "public, no-cache"
+          and "immutable" not in r.headers.get("Cache-Control", "") and r.headers.get("ETag"), str(dict(r.headers))[:200])
+    check("logo: com o ETag que o navegador ja tem, a resposta e 304 sem corpo",
+          A.app.test_client().get(f"/logo/{_l1['id']}/logo.png", headers={"If-None-Match": r.headers.get("ETag", "")}).status_code == 304)
+    r = A.app.test_client().get(f"/logo/{_l1['id']}/previa.jpg")
+    check("logo: a previa do link e um JPEG de 1200 x 630",
+          r.status_code == 200 and r.mimetype == "image/jpeg" and _Img_lg.open(io.BytesIO(r.data)).size == (1200, 630))
+    check("logo: endereco de logo que nao existe ou malformado responde 404",
+          A.app.test_client().get("/logo/00000000-0000-0000-0000-000000000000/logo.png").status_code == 404
+          and A.app.test_client().get("/logo/nao-e-uuid/logo.png").status_code == 404
+          and A.app.test_client().get(f"/logo/{_l1['id']}/outra.png").status_code == 404)
+
+    # -- A API do app --
+    _api_lg = _cpro.get("/api/logo").get_json()
+    _jpeg_api = _Img_lg.open(io.BytesIO(_b64_lg.b64decode(_api_lg["atual"]["jpeg_base64"])))
+    check("API: GET /api/logo devolve o atual com o JPEG RGB para o PDF, e diz que ele sai nos recibos",
+          _api_lg["disponivel"] and _api_lg["pode_enviar"] and _api_lg["sai_nos_recibos"]
+          and _api_lg["atual"]["id"] == str(_l1["id"]) and _jpeg_api.format == "JPEG" and _jpeg_api.mode == "RGB"
+          and _jpeg_api.size == (_api_lg["atual"]["largura"], _api_lg["atual"]["altura"])
+          and _api_lg["pendente"] is None and _api_lg["limites"]["bytes"] == A.LOGO_ARQUIVO_MAX, str(_api_lg)[:200])
+    check("API: ?imagem=0 devolve so o estado, sem a imagem",
+          "jpeg_base64" not in _cpro.get("/api/logo?imagem=0").get_json()["atual"])
+    check("API: a sessao do app leva o id e as medidas do logo dos recibos novos",
+          (_cpro.get("/api/sessao").get_json().get("logo") or {}).get("id") == str(_l1["id"])
+          and _cgr.get("/api/sessao").get_json().get("logo") is None)
+    check("API: sem login, /api/logo responde 401", A.app.test_client().get("/api/logo").status_code == 401)
+
+    def _api_recibo_lg(cliente, **extra):
+        rid = os.urandom(7).hex().upper()
+        cliente.post("/api/recibos", json={"rid": rid, "passageiro": "P", "data": "2026-12-01", "origem": "A",
+                                           "destino": "B", "valor": "30,00", **extra})
+        return rid
+
+    check("app ate a 1.8 (nao manda logo_id): o recibo ganha o logo atual, pela regra do site",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro)) == str(_l1["id"]))
+    check("app novo que imprimiu SEM logo (logo_id vazio): o recibo fica sem logo",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=None)) is None)
+    check("app novo que imprimiu o logo: vale o id que ele mandou",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=str(_l1["id"]))) == str(_l1["id"]))
+    check("app: logo de OUTRO motorista, id inventado ou lixo nao entram no recibo",
+          _logo_do_recibo_lg(_api_recibo_lg(_cgr, logo_id=str(_l1["id"]))) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="00000000-0000-0000-0000-000000000000")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="' or 1=1 --")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=["x"])) is None)
+    _rid_reenvio = _api_recibo_lg(_cpro, logo_id="")
+    _cpro.post("/api/recibos", json={"rid": _rid_reenvio, "passageiro": "P", "data": "2026-12-01", "origem": "A",
+                                     "destino": "B", "valor": "30,00", "logo_id": str(_l1["id"])})
+    check("app: o reenvio do mesmo recibo nao troca o logo decidido na primeira vez",
+          _logo_do_recibo_lg(_rid_reenvio) is None)
+
+    # -- Troca: o novo espera a analise, e o atual continua valendo --
+    r = _cpro.post("/api/logo", json={"imagem_base64": "data:image/png;base64," + _b64_lg.b64encode(
+        _imagem_lg(500, 250, cor=(20, 120, 60))).decode(), "aceite": True})
+    _dois = _logos_lg(_pro["_id"])
+    _l2 = _dois[-1]
+    check("logo: pela API (base64 do FileReader) o envio responde 201, e o novo fica em analise sem tirar o atual",
+          r.status_code == 201 and (r.get_json() or {}).get("pendente", {}).get("id") == str(_l2["id"])
+          and (r.get_json() or {}).get("atual", {}).get("id") == str(_l1["id"])
+          and [x["status"] for x in _dois] == ["aprovado", "em_analise"] and _dois[0]["is_current"], str(_dois)[:300])
+    check("logo: enquanto o novo espera, o recibo novo ainda sai com o logo aprovado",
+          _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l1["id"]))
+    r = _enviar_lg(_cpro, _imagem_lg(500, 250, cor=(120, 20, 120)))
+    _dois = _logos_lg(_pro["_id"])
+    check("logo: enviar outro com um em analise substitui o que esperava (so um na fila por motorista)",
+          [x["status"] for x in _dois] == ["aprovado", "em_analise"] and str(_dois[-1]["id"]) != str(_l2["id"]), str(_dois)[:300])
+    _l2 = _dois[-1]
+    _cadm_lg.post(f"/admin/logos/{_l2['id']}/aprovar", data={"csrf": _csrf_lg})
+    _dois = _logos_lg(_pro["_id"])
+    _rid_dois = _emitir_lg(_cpro)
+    check("logo: aprovado o novo, ele vira o atual, o antigo continua aprovado e os recibos antigos ficam com o antigo",
+          [(x["status"], x["is_current"]) for x in _dois] == [("aprovado", False), ("aprovado", True)]
+          and _logo_do_recibo_lg(_rid_dois) == str(_l2["id"]) and _logo_do_recibo_lg(_rid_com) == str(_l1["id"])
+          and f"/logo/{_l1['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_com}").get_data(as_text=True))
+
+    # -- Recusa: com motivo, e a imagem some --
+    _enviar_lg(_cpro, _imagem_lg(500, 250, cor=(0, 0, 0)))
+    _l3 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l3['id']}/recusar", data={"csrf": _csrf_lg, "motivo": "Parece a marca de outra empresa."})
+    _l3 = next(x for x in _logos_lg(_pro["_id"]) if str(x["id"]) == str(_l3["id"]))
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("painel: recusado, a imagem e apagada, o motivo fica guardado e o atual continua",
+          _l3["status"] == "recusado" and not _l3["tem_png"] and not _l3["tem_jpeg"] and not _l3["tem_og"]
+          and _l3["reason"] == "Parece a marca de outra empresa."
+          and _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l2["id"]), str(_l3))
+    check("logo: o perfil conta que o ultimo envio foi recusado e por que",
+          "não foi aprovado: Parece a marca de outra empresa." in _pg_pro and "Aprovado" in _pg_pro)
+    check("API: a recusa chega ao app com o motivo",
+          (_cpro.get("/api/logo?imagem=0").get_json().get("recusado") or {}).get("motivo") == "Parece a marca de outra empresa.")
+    _aviso_ok = A.avisar_motorista_do_logo({"_id": "x", "email": "motorista@exemplo.test", "full_name": "Rogério Lima"},
+                                           "Seu logo não foi aprovado", ["Motivo: teste"])
+    check("logo: o motorista e avisado por e-mail da decisao (menos conta de teste)",
+          _aviso_ok and _avisos_lg[-1][0] == "motorista@exemplo.test" and "Olá, Rogério." in _avisos_lg[-1][2]
+          and not A.avisar_motorista_do_logo(_pro, "x", ["y"]))
+
+    # -- O Pro acaba: os novos voltam a marca, os antigos ficam, o logo fica guardado --
+    store.update_user(_pro["_id"], {"plan": "free", "subscription_status": ""})
+    _rid_sem_pro = _emitir_lg(_cpro)
+    _api_lg = _cpro.get("/api/logo?imagem=0").get_json()
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("fim do Pro: o recibo novo volta a marca do Recibo Taxi, e os ja emitidos continuam com o logo",
+          _logo_do_recibo_lg(_rid_sem_pro) is None and _logo_do_recibo_lg(_api_recibo_lg(_cpro)) is None
+          and f"/logo/{_l2['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True))
+    check("fim do Pro: o logo fica guardado (a API e o perfil dizem), e nao da para enviar outro",
+          _api_lg["atual"]["id"] == str(_l2["id"]) and not _api_lg["sai_nos_recibos"] and not _api_lg["pode_enviar"]
+          and "Seu logo está guardado" in _pg_pro and 'id="formLogo"' not in _pg_pro
+          and _cpro.get("/api/sessao").get_json().get("logo") is None)
+    check("fim do Pro: o app novo que imprimiu o logo sem sinal, antes de o plano acabar, ainda leva o logo na pagina",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=str(_l2["id"]))) == str(_l2["id"]))
+    store.update_user(_pro["_id"], {"plan": "pro", "subscription_status": "cortesia"})
+    check("volta ao Pro: o logo guardado volta a sair nos recibos novos",
+          _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l2["id"]))
+
+    # -- O motorista remove --
+    r = _cpro.post("/perfil/logo/remover", data={}, follow_redirects=True)
+    check("logo: remover (so dos proximos) tira dos recibos novos e deixa os ja emitidos como sairam",
+          "removido dos próximos recibos" in r.get_data(as_text=True) and _logo_do_recibo_lg(_emitir_lg(_cpro)) is None
+          and not any(x["is_current"] for x in _logos_lg(_pro["_id"]))
+          and f"/logo/{_l2['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True))
+    r = _cpro.post("/api/logo/remover", json={"tambem_dos_emitidos": True})
+    _depois = _logos_lg(_pro["_id"])
+    _pg_dois = A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True)
+    check("logo: remover tambem dos emitidos apaga as imagens e os recibos antigos voltam a marca do Recibo Taxi",
+          r.status_code == 200 and (r.get_json() or {}).get("removido", {}).get("retirados") == 2
+          and all(x["status"] in ("removido", "recusado") and not x["tem_png"] for x in _depois)
+          and all(x["removed_by"] == "motorista" for x in _depois if x["status"] == "removido")
+          and "recibo-marca.png" in _pg_dois and "via Recibo Táxi" in _pg_dois and "Logotipo enviado" not in _pg_dois
+          and "og-recibo-taxi.png" in _pg_dois, str(_depois)[:300])
+    check("logo: retirado, a imagem publica e a previa do link respondem 404",
+          A.app.test_client().get(f"/logo/{_l2['id']}/logo.png").status_code == 404
+          and A.app.test_client().get(f"/logo/{_l1['id']}/previa.jpg").status_code == 404)
+    check("logo: remover sem ter logo responde sem erro",
+          "Não havia logo" in _cpro.post("/perfil/logo/remover", data={}, follow_redirects=True).get_data(as_text=True))
+
+    # -- A equipe retira (moderacao): alcanca os recibos ja emitidos --
+    _enviar_lg(_cpro, _imagem_lg(640, 160, cor=(180, 30, 30)))
+    _l4 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l4['id']}/aprovar", data={"csrf": _csrf_lg})
+    _rid_l4 = _emitir_lg(_cpro)
+    check("logo: novo logo aprovado depois de remover tudo volta a sair",
+          f"/logo/{_l4['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_l4}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l4['id']}/remover", data={"csrf": _csrf_lg, "motivo": ""}, follow_redirects=True)
+    check("painel: retirar sem motivo nao retira",
+          "Escreva o motivo" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "aprovado")
+    r = _cadm_lg.post(f"/admin/logos/{_l4['id']}/remover", data={"csrf": _csrf_lg, "motivo": "Denúncia procedente: marca de terceiro."},
+                      follow_redirects=True)
+    _l4 = _logos_lg(_pro["_id"])[-1]
+    _pg_l4 = A.app.test_client().get(f"/recibo/{_rid_l4}").get_data(as_text=True)
+    check("painel: a retirada tira o logo do recibo ja emitido, apaga a imagem e guarda quem e por que",
+          _l4["status"] == "removido" and not _l4["tem_png"] and _l4["removed_by"] == _email_adm_lg
+          and "marca de terceiro" in _l4["reason"] and "recibo-marca.png" in _pg_l4 and "Logotipo enviado" not in _pg_l4
+          and A.app.test_client().get(f"/logo/{_l4['id']}/logo.png").status_code == 404
+          and _logo_do_recibo_lg(_emitir_lg(_cpro)) is None, str(_l4))
+    _pg_fila = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel: a pagina lista o retirado com o motivo, sem a imagem",
+          "marca de terceiro" in _pg_fila and f"/admin/logos/{_l4['id']}.png" not in _pg_fila)
+    _ficha_lg = _cadm_lg.get(f"/admin/motoristas/{_pro['_id']}").get_data(as_text=True)
+    check("painel: a ficha do motorista tem a linha do logo", "Logo no recibo" in _ficha_lg)
+
+    # -- Teto de envios por dia --
+    for _ in range(A.LOGO_ENVIOS_POR_DIA):
+        store.bump_counter(f"logo:{_pro['_id']}:{A.today_br()}")
+    r = _enviar_lg(_cpro, _imagem_lg(640, 160))
+    check("logo: passou do teto de envios do dia, o envio e recusado com a frase",
+          "Tente de novo amanhã" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "removido")
+
+    # -- Limpeza: logo trocado, velho e sem recibo sai; o que tem recibo fica --
+    with store.pool.connection() as conn:
+        _velho_sem_uso = conn.execute(
+            """insert into public.driver_logos (driver_id, status, is_current, width, height, terms_accepted_at, created_at)
+               values (%s, 'aprovado', false, 10, 10, now(), now() - interval '200 days') returning id""", (_pro["_id"],)).fetchone()["id"]
+        conn.execute("update public.driver_logos set created_at = now() - interval '200 days' where id = %s", (_l4["id"],))
+    _n_limpos = A.limpar_logos_sem_uso()
+    _ids_lg = [str(x["id"]) for x in _logos_lg(_pro["_id"])]
+    check("limpeza: logo antigo que nenhum recibo usa sai; o que ainda esta em recibo fica",
+          _n_limpos >= 1 and str(_velho_sem_uso) not in _ids_lg and str(_l4["id"]) in _ids_lg, f"{_n_limpos} {_ids_lg}")
+
+    # -- Denuncia de recibo --
+    print("\n-- Denúncia de recibo --")
+    check("denuncia: todo recibo tem o link, com logo ou sem",
+          f'/recibo/{_rid_antes}/denunciar' in A.app.test_client().get(f"/recibo/{_rid_antes}").get_data(as_text=True)
+          and f'/recibo/{_rid_com}/denunciar' in _pg_com and "Denunciar este recibo" in _pg_com)
+    _cden = A.app.test_client()
+    _ip_den = {"REMOTE_ADDR": f"198.51.100.{int(_suf_lg[:2], 16) % 200 + 20}"}
+    r = _cden.get(f"/recibo/{_rid_com}/denunciar", environ_base=_ip_den)
+    check("denuncia: a pagina abre sem login, com os quatro motivos, e nao vai para a busca",
+          r.status_code == 200 and r.get_data(as_text=True).count('name="motivo"') == 4 and "noindex" in r.get_data(as_text=True))
+    check("denuncia: recibo que nao existe ou codigo malformado responde 404",
+          _cden.get("/recibo/00000000000000/denunciar").status_code == 404 and _cden.get("/recibo/xyz/denunciar").status_code == 404)
+
+    def _n_denuncias(rid):
+        with store.pool.connection() as conn:
+            return conn.execute("select count(*) as n from public.receipt_reports where rid = %s", (rid,)).fetchone()["n"]
+
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "inventado", "texto": "x"}, environ_base=_ip_den)
+    check("denuncia: motivo fora da lista e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "outro", "texto": "curto"}, environ_base=_ip_den)
+    check("denuncia: 'outro motivo' sem explicacao e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "logo_indevido", "texto": "t" * (A.DENUNCIA_TEXTO_MAX + 1)},
+                   environ_base=_ip_den)
+    check("denuncia: texto acima do limite e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    # O recibo _rid_l4 ja perdeu o logo; denuncia de um que ainda tem: emite outro com logo aprovado.
+    store.reset_counter(f"logo:{_pro['_id']}:{A.today_br()}")
+    _enviar_lg(_cpro, _imagem_lg(640, 160, cor=(10, 90, 160)))
+    _l5 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l5['id']}/aprovar", data={"csrf": _csrf_lg})
+    _rid_den = _emitir_lg(_cpro)
+    r = _cden.post(f"/recibo/{_rid_den}/denunciar", environ_base=_ip_den,
+                   data={"motivo": "logo_indevido", "texto": "Esta é a marca da minha empresa.", "contato": "dono@exemplo.test"})
+    with store.pool.connection() as conn:
+        _den = conn.execute("select * from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("denuncia: a valida fica gravada, com o logo que o recibo mostrava e sem o IP em claro",
+          r.status_code == 200 and "Denúncia recebida" in r.get_data(as_text=True) and _den is not None
+          and _den["reason"] == "logo_indevido" and str(_den["logo_id"]) == str(_l5["id"]) and _den["status"] == "aberta"
+          and str(_den["driver_id"]) == _pro["_id"] and _den["contact"] == "dono@exemplo.test"
+          and len(_den["ip_hash"]) == 32 and _ip_den["REMOTE_ADDR"] not in json.dumps({k: str(v) for k, v in _den.items()}))
+    check("denuncia: a equipe e avisada por e-mail, sem os dados de quem denunciou",
+          any(a[1] == "Denúncia de recibo" and _rid_den in a[2] and "dono@exemplo.test" not in a[2] for a in _avisos_lg))
+    for _ in range(A.DENUNCIAS_POR_IP_DIA - 1):
+        _cden.post(f"/recibo/{_rid_den}/denunciar", data={"motivo": "recibo_falso"}, environ_base=_ip_den)
+    r = _cden.post(f"/recibo/{_rid_den}/denunciar", data={"motivo": "recibo_falso"}, environ_base=_ip_den)
+    check("denuncia: passou do teto do dia por endereco, responde 429 e nao grava",
+          r.status_code == 429 and _n_denuncias(_rid_den) == A.DENUNCIAS_POR_IP_DIA, f"{r.status_code} {_n_denuncias(_rid_den)}")
+    _pg_den = _cadm_lg.get("/admin/denuncias").get_data(as_text=True)
+    check("painel: a fila de denuncias mostra a aberta, o contato e o atalho para retirar o logo",
+          f'id="q-{_den["id"]}"' in _pg_den and "dono@exemplo.test" in _pg_den and "Retirar o logo" in _pg_den
+          and f"/admin/logos/{_l5['id']}/remover" in _pg_den and "marca da minha empresa" in _pg_den)
+    check("painel: o menu avisa quantas denuncias estao abertas",
+          _re.search(r'Denúncias <span class="admin-nav-conta">\d+</span>', _pg_den) is not None)
+    r = _cadm_lg.post(f"/admin/denuncias/{_den['id']}/resolver", data={"nota": "Logo retirado."})
+    check("painel: resolver sem CSRF da 400", r.status_code == 400)
+    r = _cadm_lg.post(f"/admin/logos/{_l5['id']}/remover", follow_redirects=False,
+                      data={"csrf": _csrf_lg, "motivo": "Denúncia procedente.", "voltar": "/admin/denuncias"})
+    check("painel: o atalho da denuncia retira o logo e volta para a fila de denuncias",
+          r.headers.get("Location", "").endswith("/admin/denuncias") and _logos_lg(_pro["_id"])[-1]["status"] == "removido"
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_den}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l5['id']}/remover", follow_redirects=False,
+                      data={"csrf": _csrf_lg, "motivo": "Denúncia procedente.", "voltar": "https://outro.exemplo/x"})
+    check("painel: o campo de retorno so aceita caminho do proprio painel",
+          r.headers.get("Location", "").endswith("/admin/logos"))
+    r = _cadm_lg.post(f"/admin/denuncias/{_den['id']}/resolver", data={"csrf": _csrf_lg, "nota": "Logo retirado."},
+                      follow_redirects=True)
+    with store.pool.connection() as conn:
+        _den = conn.execute("select status, resolved_by, resolution from public.receipt_reports where id = %s", (_den["id"],)).fetchone()
+    check("painel: resolvida, a denuncia guarda quem resolveu e o que foi feito",
+          _den["status"] == "resolvida" and _den["resolved_by"] == _email_adm_lg and _den["resolution"] == "Logo retirado."
+          and "marcada como resolvida" in r.get_data(as_text=True))
+
+    # -- Textos legais e exclusao de conta --
+    _ter_lg = A.app.test_client().get("/termos").get_data(as_text=True)
+    _pol_lg = A.app.test_client().get("/privacidade").get_data(as_text=True)
+    check("termos: tem as regras do logo (licenca, o que e proibido, analise, retirada e denuncia), com a ancora do aceite",
+          'id="logo-no-recibo"' in _ter_lg and "Denunciar este recibo" in _ter_lg and "análise" in _ter_lg)
+    check("politica: fala do logotipo guardado, de quando ele e apagado e da denuncia",
+          "logotipo" in _pol_lg.lower() and "Denunciar este recibo" in _pol_lg)
+    check("exclusao de conta: a pagina publica diz que o logo sai junto",
+          "logotipo" in A.app.test_client().get("/excluir-conta").get_data(as_text=True).lower())
+    _n_antes_exc = len(_logos_lg(_pro["_id"]))
+    A.auth_excluir_usuario(_pro["_id"])
+    with store.pool.connection() as conn:
+        _den_orfas = conn.execute("select count(*) filter (where driver_id is null) as sem, count(*) as n"
+                                  " from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("exclusao de conta: os logos do motorista saem junto, e a denuncia fica, sem apontar para a conta",
+          _n_antes_exc > 0 and not _logos_lg(_pro["_id"]) and _den_orfas["n"] == A.DENUNCIAS_POR_IP_DIA
+          and _den_orfas["sem"] == _den_orfas["n"], str(dict(_den_orfas)))
+    check("politica 6: a denuncia de recibo nao entra na lista do que fica DO MOTORISTA depois da exclusao",
+          "são de quem denunciou, não do motorista" in _pol_lg and "perde a ligação com a conta" in _pol_lg)
+finally:
+    A.send_email = _send_lg
 
 print("\n-- Data API fechada --")
 with A.get_store().pool.connection() as _conn:

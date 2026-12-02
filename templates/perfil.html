@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_pais_moeda.html" as pm with context %}
+{% import "_recibo_topo.html" as recibo_topo %}
 {% block title %}Meu cadastro{% endblock %}
 
 {% block content %}
@@ -12,6 +13,87 @@
           <i class="bi bi-arrow-left me-1"></i>Voltar ao painel
         </a>
       </div>
+
+      {# Logo do motorista no recibo (so no Pro). Bloco proprio, FORA do
+         formulario dos dados: tem o seu envio e nao pede a senha, porque nada
+         aparece em recibo nenhum antes de a equipe aprovar. #}
+      {% set lg = logo_no_perfil() %}
+      {% if lg.disponivel %}
+      {% set mostrado = lg.pendente or lg.atual %}
+      <div class="db-card mb-4" id="logo">
+        <div class="db-card-header">
+          <h2 class="db-card-title"><i class="bi bi-image-fill me-2"></i>Seu logo no recibo</h2>
+          <span class="logo-selo{% if not lg.pro %} logo-selo-travado{% endif %}">{{ 'Pro' if lg.pro else 'Só no Pro' }}</span>
+        </div>
+
+        <div class="logo-previa" id="logoPrevia">
+          {% if mostrado %}
+          {{ recibo_topo.topo('A7C2E9B41D05F3', mostrado.previa, 'Seu logotipo') }}
+          {% else %}
+          <div class="receipt-doc-header">
+            <div class="logo-vazio">Seu logo aqui</div>
+            <div class="receipt-doc-id-wrap">
+              <span class="receipt-doc-id-label">Recibo de corrida</span>
+              <span class="receipt-doc-id">#A7C2E9B41D05F3</span>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+        <p class="logo-legenda">É assim que o topo do recibo aparece para o passageiro.</p>
+
+        {% if lg.pendente %}
+        <p class="logo-estado"><span class="logo-chip logo-chip-analise">Em análise</span></p>
+        <p class="danger-text">Conferimos cada logo antes de ele aparecer nos recibos. Costuma levar 1 dia útil, e a gente avisa por e-mail.
+          Até lá, os recibos saem com {{ 'o seu logo atual' if (lg.atual and lg.pro) else 'a marca do Recibo Táxi' }}.</p>
+        {% elif lg.atual and lg.pro %}
+        <p class="logo-estado"><span class="logo-chip logo-chip-ok"><i class="bi bi-check-lg me-1"></i>Aprovado</span></p>
+        <p class="danger-text">Sai nos recibos novos. Os já emitidos continuam como saíram.</p>
+        {% elif lg.atual %}
+        <p class="danger-text"><strong>Seu logo está guardado.</strong> Volte ao Pro para ele sair nos recibos novos.</p>
+        {% endif %}
+        {% if lg.recusado %}
+        <p class="logo-recusa"><i class="bi bi-x-circle-fill me-1"></i>Seu último envio não foi aprovado{% if lg.recusado.motivo %}: {{ lg.recusado.motivo }}{% else %}.{% endif %}
+          {% if lg.pro %}Você pode enviar outro.{% endif %}</p>
+        {% endif %}
+
+        {% if lg.pro %}
+        <form action="{{ url_for('perfil_logo') }}" method="post" enctype="multipart/form-data" id="formLogo">
+          <label class="form-label-db" for="arquivo">{{ 'Trocar a imagem' if mostrado else 'Escolha a imagem do seu logotipo' }}</label>
+          <input type="file" id="arquivo" name="arquivo" accept="image/png,image/jpeg" required
+                 class="form-control form-control-db" data-max-bytes="{{ lg.arquivo_max_mb * 1024 * 1024 }}">
+          <p class="logo-legenda mt-2">PNG ou JPG, até {{ lg.arquivo_max_mb }} MB, de preferência na horizontal. Sai colorido.</p>
+          <p class="logo-recusa" id="logoErro" role="alert" hidden></p>
+          <div class="form-check logo-aceite">
+            <input class="form-check-input" type="checkbox" id="aceite" name="aceite" value="1" required>
+            <label class="form-check-label" for="aceite">
+              Tenho o direito de usar esta marca e li as regras do logo nos
+              <a href="{{ url_for('termos') }}#logo-no-recibo" target="_blank" rel="noopener">Termos de Uso</a>.
+            </label>
+          </div>
+          <button type="submit" class="btn btn-generate w-100">
+            <i class="bi bi-upload me-2"></i>Enviar para análise
+          </button>
+        </form>
+        {% else %}
+        <p class="danger-text mb-3">No Pro, o seu logotipo sai no lugar do nosso na página do recibo, a que o passageiro abre pelo link ou pelo QR.</p>
+        <a href="{{ url_for('planos') }}" class="btn btn-generate w-100"><i class="bi bi-star-fill me-2"></i>Ver o plano Pro</a>
+        {% endif %}
+
+        {% if mostrado %}
+        <form action="{{ url_for('perfil_logo_remover') }}" method="post" class="logo-remover">
+          {% if lg.atual %}
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="tambem_dos_emitidos" name="tambem_dos_emitidos" value="1">
+            <label class="form-check-label" for="tambem_dos_emitidos">Tirar também dos recibos já emitidos</label>
+          </div>
+          {% endif %}
+          <button type="submit" class="btn btn-logo-remover">
+            <i class="bi bi-trash3 me-1"></i>{{ 'Remover logo' if lg.atual else 'Cancelar envio' }}
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      {% endif %}
 
       <div class="db-card">
         <div class="db-card-header">
@@ -140,4 +222,39 @@
 </div>
 {% endblock %}
 
-{% block scripts %}{{ pm.script() }}{% endblock %}
+{% block scripts %}{{ pm.script() }}
+<script nonce="{{ csp_nonce }}">
+  // Logo: confere o tamanho antes de enviar e mostra o arquivo escolhido no
+  // topo do recibo de exemplo. FileReader (data:), e nao blob:, que a CSP barra.
+  (function () {
+    var campo = document.getElementById('arquivo');
+    var previa = document.getElementById('logoPrevia');
+    var erro = document.getElementById('logoErro');
+    if (!campo || !previa) return;
+    campo.addEventListener('change', function () {
+      var arquivo = campo.files && campo.files[0];
+      erro.hidden = true;
+      if (!arquivo) return;
+      if (arquivo.size > Number(campo.dataset.maxBytes)) {
+        erro.textContent = 'O arquivo passa de 2 MB. Escolha uma imagem menor.';
+        erro.hidden = false;
+        campo.value = '';
+        return;
+      }
+      var leitor = new FileReader();
+      leitor.onload = function () {
+        var onde = previa.querySelector('.receipt-doc-logo, .logo-vazio');
+        if (!onde) return;
+        var img = document.createElement('img');
+        img.alt = 'Arquivo escolhido';
+        img.src = leitor.result;
+        var caixa = document.createElement('div');
+        caixa.className = 'receipt-doc-logo receipt-doc-logo-motorista';
+        caixa.appendChild(img);
+        onde.replaceWith(caixa);
+      };
+      leitor.readAsDataURL(arquivo);
+    });
+  })();
+</script>
+{% endblock %}

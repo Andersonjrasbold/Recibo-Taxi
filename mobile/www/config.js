@@ -12,3 +12,14 @@ window.RC_CHAVES = {
   ios: 'appl_rvDzWnllpOOmfaHAKcbpDVYetps',
   android: 'goog_VckMEzIGFTMkTrkmKdxCaRIXPBs',
 };
+
+/* Quando a cópia do Caixa no servidor começa: 15/12/2026, 0h de Brasília. É a
+ * CAIXA_A_PARTIR do servidor (app.py), a data que a Política anuncia. Antes
+ * dela o app nem manda os lançamentos (ver o passarCaixa no app.js): guarda
+ * tudo no aparelho e, a partir da data, manda o que estiver no Caixa. Se a data
+ * do servidor mudar, esta muda junto.
+ *
+ * O "||" é só para o teste (mobile/testes), que põe outra data antes deste
+ * arquivo para conferir o envio em qualquer dia.
+ */
+window.CAIXA_A_PARTIR = window.CAIXA_A_PARTIR || '2026-12-15T00:00:00-03:00';

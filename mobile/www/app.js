@@ -3431,10 +3431,15 @@ function limparBlocoDoLogo() {
   avisoLogo('');
 }
 
+// O botao e um <label> do campo de arquivo: o proprio toque abre o seletor do
+// sistema. Aqui so se limpa a escolha anterior (escolher o mesmo arquivo de
+// novo tambem tem de avisar) e se atende o teclado.
 $('btn-logo-escolher').addEventListener('click', () => {
   vibrar('LIGHT');
-  $('logo-arquivo').value = '';       // escolher o mesmo arquivo de novo tambem avisa
-  $('logo-arquivo').click();
+  $('logo-arquivo').value = '';
+});
+$('btn-logo-escolher').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); $('logo-arquivo').value = ''; $('logo-arquivo').click(); }
 });
 
 $('logo-arquivo').addEventListener('change', async () => {

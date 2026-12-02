@@ -3360,6 +3360,10 @@ window.addEventListener('load', async () => {
          visivel('logo-bloco') && textoDe('logo-selo') === 'Só no Pro' && visivel('btn-logo-assinar')
          && textoDe('btn-logo-escolher') === 'Ver como fica com o meu logo' && !visivel('btn-logo-enviar') && !visivel('logo-aceite-linha')
          && textoDe('logo-texto').includes('No Pro, o seu logotipo sai no lugar do nosso'), q('logo-bloco').innerText);
+      ok('o botao de escolher e um rotulo do campo de arquivo (o toque abre o seletor do sistema)',
+         q('btn-logo-escolher').tagName === 'LABEL' && q('btn-logo-escolher').htmlFor === 'logo-arquivo'
+         && getComputedStyle(q('logo-arquivo')).display !== 'none' && q('logo-arquivo').accept === 'image/png,image/jpeg'
+         && q('btn-logo-escolher').getBoundingClientRect().height >= 44, String(q('btn-logo-escolher').getBoundingClientRect().height));
       ok('o bloco fica fora do formulario dos dados', !q('form-perfil').contains(q('logo-bloco'))
          && !!(q('logo-bloco').compareDocumentPosition(q('form-perfil')) & Node.DOCUMENT_POSITION_FOLLOWING));
       ok('o bloco nao tem link para comprar fora do app', [...q('logo-bloco').querySelectorAll('a')].every((a) => /\/termos#logo-no-recibo$/.test(a.getAttribute('href'))));
@@ -3534,6 +3538,12 @@ window.addEventListener('load', async () => {
          !!caixaDoLogo && Number(caixaDoLogo[1]) <= 200.01 && Number(caixaDoLogo[2]) <= 60.01
          && Math.abs(Number(caixaDoLogo[3]) + Number(caixaDoLogo[1]) - 539) < 0.02
          && Math.abs(Number(caixaDoLogo[1]) / Number(caixaDoLogo[2]) - lidoL1.largura / lidoL1.altura) < 0.02, JSON.stringify(caixaDoLogo && caixaDoLogo.slice(1)));
+      // Logo quadrado: quem manda na caixa e a altura (60 pt), nao a largura.
+      const quadrado = desenho(240, 240, '#157A4B', '').toDataURL('image/jpeg', 0.9).split(',')[1];
+      const caixaQuadrada = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im1 Do Q/.exec(atob(pdfDoRecibo(comLogo, { link, logo: { base64: quadrado } })));
+      ok('no PDF, logo quadrado fica com 60 x 60 pt, centrado na altura da caixa',
+         !!caixaQuadrada && Math.abs(Number(caixaQuadrada[1]) - 60) < 0.02 && Math.abs(Number(caixaQuadrada[2]) - 60) < 0.02
+         && Math.abs(Number(caixaQuadrada[3]) - 479) < 0.02 && Math.abs(Number(caixaQuadrada[4]) - 752) < 0.02, JSON.stringify(caixaQuadrada && caixaQuadrada.slice(1)));
       ok('com logo, o PDF diz de quem e a imagem e como denunciar',
          pdfLogo.includes('(Este recibo não é documento fiscal. Logotipo enviado pelo motorista.)') && pdfLogo.includes(`(Para denunciar este recibo: ${link}/denunciar)`));
       ok('o PDF novo traz a saida e a chegada com a hora, a distancia e a duracao',
@@ -3566,6 +3576,24 @@ window.addEventListener('load', async () => {
       mostrar('tela-recibo'); mostrarRecibo(comLogo); await espera(400);
       ok('recibo aberto antes de o logo ser lido do aparelho: desenha com a marca e troca pelo logo',
          !antes && !!q('recibo').querySelector('img.recibo-logo'));
+
+      // O plano guardado caiu para o Gratis e a sessao que avisaria do logo ainda
+      // nao veio: mesmo com o logo guardado, o recibo novo sai sem ele.
+      Guardado.set('plano', 'free');
+      ok('plano Gratis no aparelho: nao emite com logo, mesmo com o logo guardado', (await logoParaEmitir()) === '' && (Guardado.get('logo_atual') || {}).id === 'L1');
+      Guardado.set('plano', 'pro');
+      ok('de volta ao Pro, o logo guardado volta a sair', (await logoParaEmitir()) === 'L1');
+
+      // Logo aprovado que ainda nao chegou ao aparelho (a sessao avisou, a imagem
+      // nao veio): o recibo sai sem logo, para a pagina ficar igual ao PDF.
+      window.__sessao = sessao('pro', { id: 'L9', largura: 660, altura: 172 });
+      window.__logo = null;      // o /api/logo fora do ar
+      await atualizarSessao(); await espera(500);
+      ok('logo aprovado sem a imagem no aparelho: o recibo sai sem logo',
+         (Guardado.get('logo_atual') || {}).id === 'L9' && (await logoParaEmitir()) === '' && !(await lerLogo('L9')));
+      window.__sessao = sessao('pro', { id: 'L1', largura: 660, altura: 172 });
+      window.__logo = aprovado('L1', L1, 660, 172);
+      await atualizarSessao(); await espera(400);
 
       // ── 5. O Pro acaba: recibos novos sem logo, os antigos continuam ─────
       window.__sessao = sessao('free', null);

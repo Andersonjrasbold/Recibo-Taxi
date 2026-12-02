@@ -723,8 +723,13 @@
     <p id="logo-recusa" class="erro" role="status" hidden></p>
     <p id="logo-texto" class="logo-texto" hidden></p>
 
-    <input type="file" id="logo-arquivo" accept="image/png,image/jpeg" hidden>
-    <button type="button" id="btn-logo-escolher" class="secundario">Escolher imagem</button>
+    <!-- Um <label> para o campo de arquivo, e nao um botao com click() por
+         script: o toque abre o seletor do sistema direto, como gesto do
+         motorista (o WebView do iPhone e o do Android exigem isso). O campo
+         fica invisivel, mas nao com display:none, que em WebView antigo nao
+         abre o seletor. -->
+    <input type="file" id="logo-arquivo" class="logo-arquivo" accept="image/png,image/jpeg" tabindex="-1" aria-hidden="true">
+    <label for="logo-arquivo" id="btn-logo-escolher" class="secundario como-botao" role="button" tabindex="0">Escolher imagem</label>
     <label id="logo-aceite-linha" class="logo-caixa" hidden>
       <input type="checkbox" id="logo-aceite">
       <span>Tenho o direito de usar esta marca e li as regras do logo nos

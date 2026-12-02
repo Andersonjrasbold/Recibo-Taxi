@@ -267,6 +267,9 @@ button:disabled { opacity:.5; }
 .logo-estado .logo-chip { display:table; }
 .logo-bloco .erro { margin:.85rem 0 0; color:var(--coral-texto); }
 .logo-texto { margin:.85rem 0 0; font-size:.9rem; }
+/* O campo de arquivo existe so para o <label> abrir o seletor do sistema. */
+.logo-arquivo { position:absolute; width:1px; min-height:0; height:1px; padding:0; border:0; opacity:0; pointer-events:none; }
+.logo-bloco label.secundario { margin:.9rem 0 0; font-size:1rem; cursor:pointer; }
 .logo-bloco .secundario { margin-top:.9rem; }
 .logo-bloco .primario { margin-top:.7rem; }
 .logo-caixa { display:flex; align-items:flex-start; gap:.7rem; min-height:44px; margin:.9rem 0 0; font-size:.86rem; font-weight:600; }

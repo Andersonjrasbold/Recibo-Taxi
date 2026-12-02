@@ -6184,6 +6184,509 @@ check("afiliados: os valores do programa voltaram ao que eram antes da suite",
       {k: A.config_de_afiliados()[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")}
       == {k: _cfg_af_antes[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")})
 
+# -- Logo do motorista no recibo e denuncia de recibo (migracao 0024) --------
+# Regras: so no Pro; cada logo passa por analise antes de aparecer; o logo e
+# decidido na EMISSAO e fica no recibo; quando o Pro acaba, os recibos novos
+# voltam a marca do Recibo Taxi e os antigos ficam; a retirada alcanca os ja
+# emitidos; todo recibo tem "Denunciar este recibo".
+print("\n-- Logo do motorista no recibo --")
+import base64 as _b64_lg
+from PIL import Image as _Img_lg, ImageDraw as _Draw_lg
+
+_suf_lg = os.urandom(3).hex()
+_send_lg, _avisos_lg = A.send_email, []
+A.send_email = lambda destino, assunto, corpo, **k: _avisos_lg.append((destino, assunto, corpo)) or True
+
+
+def _imagem_lg(largura=600, altura=200, modo="RGB", formato="PNG", margem=0, cor=(27, 79, 168), fundo=(255, 255, 255), **salvar):
+    """Um "logo" de teste: um bloco colorido com uma faixa, sobre um fundo liso (ou transparente)."""
+    img = _Img_lg.new("RGBA" if modo == "RGBA" else "RGB", (largura, altura), (0, 0, 0, 0) if modo == "RGBA" else fundo)
+    d = _Draw_lg.Draw(img)
+    d.rectangle([margem, margem, largura - 1 - margem, altura - 1 - margem], fill=cor)
+    d.rectangle([margem + 8, margem + 8, margem + (largura - 2 * margem) // 3, altura - 9 - margem], fill=(242, 140, 40))
+    if modo not in ("RGB", "RGBA"):
+        img = img.convert(modo)
+    saida = io.BytesIO()
+    img.save(saida, formato, **salvar)
+    return saida.getvalue()
+
+
+def _logos_lg(did):
+    with store.pool.connection() as conn:
+        return [dict(l) for l in conn.execute(
+            """select id, status, is_current, width, height, reason, removed_by,
+                      png is not null as tem_png, jpeg is not null as tem_jpeg, og_jpeg is not null as tem_og
+                 from public.driver_logos where driver_id = %s order by created_at""", (did,)).fetchall()]
+
+
+def _logo_do_recibo_lg(rid):
+    with store.pool.connection() as conn:
+        l = conn.execute("select logo_id from public.receipts where rid = %s", (rid,)).fetchone()
+    return str(l["logo_id"]) if l and l["logo_id"] else None
+
+
+def _emitir_lg(cliente, **extra):
+    """Emite pelo site e devolve o codigo do recibo."""
+    r = cliente.post("/recibo", data={"passageiro": "P", "data": "2026-12-01", "origem": "A", "destino": "B",
+                                      "valor": "10,00", **extra})
+    return r.headers.get("Location", "").rsplit("/", 1)[-1].split("?")[0]
+
+
+def _enviar_lg(cliente, dados, aceite=True, nome="logo.png"):
+    campos = {"arquivo": (io.BytesIO(dados), nome)}
+    if aceite:
+        campos["aceite"] = "1"
+    return cliente.post("/perfil/logo", data=campos, content_type="multipart/form-data", follow_redirects=True)
+
+
+try:
+    # -- O tratamento da imagem, sem banco --
+    _ok_lg = A.preparar_logo(_imagem_lg(900, 300, modo="RGBA", margem=60))
+    _png_lg = _Img_lg.open(io.BytesIO(_ok_lg["png"]))
+    _jpg_lg = _Img_lg.open(io.BytesIO(_ok_lg["jpeg"]))
+    _og_lg = _Img_lg.open(io.BytesIO(_ok_lg["og"]))
+    check("logo: a margem vazia sai e a imagem cabe na caixa de 660 x 192, sem deformar",
+          _png_lg.size == (_ok_lg["largura"], _ok_lg["altura"]) and _png_lg.width <= 660 and _png_lg.height <= 192
+          and abs(_png_lg.width / _png_lg.height - 780 / 180) < 0.05, str(_png_lg.size))
+    check("logo: a pagina recebe PNG, o PDF recebe JPEG RGB sem ser progressivo, e a previa do link tem 1200 x 630",
+          _png_lg.format == "PNG" and _jpg_lg.format == "JPEG" and _jpg_lg.mode == "RGB"
+          and not _jpg_lg.info.get("progressive") and _og_lg.size == (1200, 630) and _og_lg.mode == "RGB",
+          f"{_png_lg.format} {_jpg_lg.format} {_jpg_lg.mode} {_og_lg.size}")
+    _branco_lg = A.preparar_logo(_imagem_lg(900, 300, margem=60))
+    _azul_lg = A.preparar_logo(_imagem_lg(600, 200))
+    check("logo: a margem branca de um print sai; o fundo colorido que vai ate a borda faz parte do desenho e fica",
+          abs(_branco_lg["largura"] / _branco_lg["altura"] - 780 / 180) < 0.05
+          and (_azul_lg["largura"], _azul_lg["altura"]) == (576, 192),
+          f"{_branco_lg['largura']}x{_branco_lg['altura']} {_azul_lg['largura']}x{_azul_lg['altura']}")
+    _cmyk_lg = A.preparar_logo(_imagem_lg(600, 200, modo="CMYK", formato="JPEG"))
+    _cinza_lg = A.preparar_logo(_imagem_lg(600, 200, modo="L", formato="PNG"))
+    check("logo: JPEG em CMYK e PNG em tons de cinza viram RGB (o PDF do app so entende RGB)",
+          _Img_lg.open(io.BytesIO(_cmyk_lg["jpeg"])).mode == "RGB" and _Img_lg.open(io.BytesIO(_cinza_lg["jpeg"])).mode == "RGB")
+    # EXIF fora: a foto de celular leva GPS e modelo do aparelho.
+    _exif_lg = _Img_lg.Exif()
+    _exif_lg[0x010F] = "Fabricante de teste"
+    _com_exif_lg = A.preparar_logo(_imagem_lg(600, 200, formato="JPEG", exif=_exif_lg))
+    check("logo: o EXIF do arquivo nao segue para as imagens guardadas",
+          not _Img_lg.open(io.BytesIO(_com_exif_lg["jpeg"])).getexif() and b"Fabricante de teste" not in _com_exif_lg["png"]
+          and b"Fabricante de teste" not in _com_exif_lg["jpeg"])
+
+    def _recusa_lg(dados):
+        try:
+            A.preparar_logo(dados)
+        except A.LogoInvalido as exc:
+            return str(exc)
+        return ""
+
+    _quadros_lg = io.BytesIO()
+    _Img_lg.new("RGB", (300, 150), (200, 0, 0)).save(_quadros_lg, "PNG", save_all=True,
+                                                     append_images=[_Img_lg.new("RGB", (300, 150), (0, 0, 200))])
+    for _nome_lg, _dados_lg, _trecho_lg in [
+            ("arquivo que nao e imagem", b"isto nao e uma imagem" * 50, "PNG ou JPG"),
+            ("GIF (formato fora da lista)", _imagem_lg(600, 200, formato="GIF"), "PNG ou JPG"),
+            ("arquivo vazio", b"", "Escolha o arquivo"),
+            ("mais de 2 MB", b"\x89PNG\r\n\x1a\n" + os.urandom(A.LOGO_ARQUIVO_MAX), "passa de 2 MB"),
+            ("comprido demais (7:1)", _imagem_lg(1400, 200), "comprido demais"),
+            ("alto demais (1:4)", _imagem_lg(150, 600), "alto demais"),
+            ("pequeno demais", _imagem_lg(90, 60), "pequena demais"),
+            ("de uma cor so", _b64_lg.b64decode(_b64_lg.b64encode(
+                (lambda b: (_Img_lg.new("RGB", (400, 200), (255, 255, 255)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO()))),
+             "uma cor só"),
+            ("toda transparente", (lambda b: (_Img_lg.new("RGBA", (400, 200), (0, 0, 0, 0)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO()),
+             "transparente"),
+            ("animada", _quadros_lg.getvalue(), "animada")]:
+        _frase_lg = _recusa_lg(_dados_lg)
+        check(f"logo recusado: {_nome_lg}", _trecho_lg in _frase_lg, _frase_lg)
+
+    # -- Contas: um Pro, um Gratis e o painel --
+    def _conta_lg(nome, pro=False):
+        email = f"logo-{nome}-{_suf_lg}@teste.invalid"
+        c = novo_cliente(email)
+        u = store.get_user_by_email(email)
+        if pro:
+            store.update_user(u["_id"], {"plan": "pro", "subscription_status": "cortesia"})
+        return c, store.get_user_by_email(email)
+
+    _cpro, _pro = _conta_lg("pro", pro=True)
+    _cgr, _gr = _conta_lg("gratis")
+    _email_adm_lg = f"admin-logo-{_suf_lg}@teste.invalid"
+    store.upsert_admin(_email_adm_lg, _gph("senha-da-suite-123"))
+    _cadm_lg = A.app.test_client()
+    _cadm_lg.post("/admin/login", data={"email": _email_adm_lg, "senha": "senha-da-suite-123"},
+                  environ_base={"REMOTE_ADDR": "203.0.113.252"})
+    with _cadm_lg.session_transaction() as _s_lg:
+        _csrf_lg = _s_lg.get("admin_csrf", "")
+
+    # -- Gratis nao envia --
+    r = _cgr.post("/perfil/logo", data={"arquivo": (io.BytesIO(_imagem_lg()), "logo.png"), "aceite": "1"},
+                  content_type="multipart/form-data")
+    check("logo: o Gratis nao envia pelo site (vai para os planos) e nada fica guardado",
+          r.status_code == 302 and r.headers.get("Location", "").endswith("/planos") and not _logos_lg(_gr["_id"]))
+    r = _cgr.post("/api/logo", json={"imagem_base64": _b64_lg.b64encode(_imagem_lg()).decode(), "aceite": True})
+    check("logo: o Gratis nao envia pela API (402 so_no_pro)",
+          r.status_code == 402 and (r.get_json() or {}).get("erro") == "so_no_pro" and not _logos_lg(_gr["_id"]))
+    _pg_gr = _cgr.get("/perfil").get_data(as_text=True)
+    check("logo: no Gratis o bloco aparece travado, com o caminho para os planos, e sem o formulario de envio",
+          "Seu logo no recibo" in _pg_gr and "Só no Pro" in _pg_gr and "Ver o plano Pro" in _pg_gr
+          and 'id="formLogo"' not in _pg_gr)
+
+    # -- Pro: recusas na porta --
+    r = _enviar_lg(_cpro, _imagem_lg(), aceite=False)
+    check("logo: sem a caixa de aceite o envio e recusado", "direito de usar esta marca" in r.get_data(as_text=True)
+          and not _logos_lg(_pro["_id"]))
+    r = _enviar_lg(_cpro, b"nada de imagem aqui" * 40)
+    check("logo: arquivo que nao e imagem e recusado com a frase em portugues",
+          "PNG ou JPG" in r.get_data(as_text=True) and not _logos_lg(_pro["_id"]))
+    r = _cpro.post("/api/logo", json={"imagem_base64": _b64_lg.b64encode(_imagem_lg(1400, 200)).decode(), "aceite": True})
+    check("logo: pela API, logo comprido demais responde 400 logo_invalido com a frase",
+          r.status_code == 400 and (r.get_json() or {}).get("erro") == "logo_invalido"
+          and "comprido demais" in (r.get_json() or {}).get("mensagem", ""))
+    r = _cpro.post("/api/logo", data=b"x" * (A.LOGO_CORPO_MAX + 10), content_type="application/json")
+    check("logo: corpo acima do limite da rota responde 413 em portugues, em JSON",
+          r.status_code == 413 and "2 MB" in (r.get_json() or {}).get("mensagem", ""), f"{r.status_code} {r.get_data(as_text=True)[:80]}")
+    r = _cpro.post("/api/recibos", data=b"x" * (1024 * 1024 + 10), content_type="application/json")
+    check("logo: o limite maior vale so para o envio do logo; as outras rotas seguem em 1 MB",
+          r.status_code == 413 and (r.get_json() or {}).get("erro") == "grande_demais", f"{r.status_code} {r.get_data(as_text=True)[:80]}")
+    for _verbo_lg in ("put", "delete", "patch"):
+        r = getattr(_cpro, _verbo_lg)("/api/logo")
+        check(f"logo: a API nao aceita {_verbo_lg.upper()} (o CORS do app so libera GET e POST)", r.status_code == 405, r.status_code)
+    r = _cpro.options("/api/logo/remover", headers={"Origin": "capacitor://localhost", "Access-Control-Request-Method": "POST"})
+    check("logo: o preflight do app para remover libera POST",
+          "POST" in r.headers.get("Access-Control-Allow-Methods", "") and r.headers.get("Access-Control-Allow-Origin") == "capacitor://localhost",
+          str(dict(r.headers))[:200])
+
+    # -- Envio valido: fica em analise e nao aparece em lugar nenhum --
+    _rid_antes = _emitir_lg(_cpro)
+    r = _enviar_lg(_cpro, _imagem_lg(900, 300, modo="RGBA", margem=60))
+    _l1 = (_logos_lg(_pro["_id"]) or [{}])[-1]
+    check("logo: o envio valido fica em analise, com as tres imagens guardadas",
+          "passa por uma análise" in r.get_data(as_text=True) and _l1.get("status") == "em_analise"
+          and not _l1.get("is_current") and _l1.get("tem_png") and _l1.get("tem_jpeg") and _l1.get("tem_og"), str(_l1))
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("logo: o perfil mostra Em análise e a previa com a imagem enviada",
+          "Em análise" in _pg_pro and f"/perfil/logo/{_l1['id']}.png" in _pg_pro and "a marca do Recibo Táxi" in _pg_pro)
+    check("logo: em analise, a imagem publica responde 404, e o dono ve a dele",
+          A.app.test_client().get(f"/logo/{_l1['id']}/logo.png").status_code == 404
+          and _cpro.get(f"/perfil/logo/{_l1['id']}.png").status_code == 200
+          and _cgr.get(f"/perfil/logo/{_l1['id']}.png").status_code == 404
+          and A.app.test_client().get(f"/perfil/logo/{_l1['id']}.png").status_code == 302)
+    _rid_em_analise = _emitir_lg(_cpro)
+    _pg_r = A.app.test_client().get(f"/recibo/{_rid_em_analise}").get_data(as_text=True)
+    check("logo: recibo emitido com o logo em analise sai com a marca do Recibo Taxi",
+          _logo_do_recibo_lg(_rid_em_analise) is None and "recibo-marca.png" in _pg_r and "via Recibo Táxi" in _pg_r
+          and "Logotipo enviado pelo motorista" not in _pg_r)
+    check("logo: conta de teste nao dispara o aviso de logo novo para a equipe",
+          not any("Logo novo" in a[1] for a in _avisos_lg))
+
+    # -- O painel analisa --
+    _pg_fila = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel: a fila mostra o logo pendente, com a imagem e o motorista",
+          f'id="l-{_l1["id"]}"' in _pg_fila and f"/admin/logos/{_l1['id']}.png" in _pg_fila and _pro["email"] in _pg_fila
+          and "Para analisar" in _pg_fila)
+    check("painel: a imagem da fila so abre com a sessao do painel",
+          _cadm_lg.get(f"/admin/logos/{_l1['id']}.png").status_code == 200
+          and A.app.test_client().get(f"/admin/logos/{_l1['id']}.png").status_code in (302, 401, 403))
+    check("painel: o menu avisa quantos logos esperam", 'class="admin-nav-conta">1<' in _pg_fila)
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={})
+    check("painel: aprovar sem CSRF da 400 e nada muda", r.status_code == 400 and _logos_lg(_pro["_id"])[-1]["status"] == "em_analise")
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/recusar", data={"csrf": _csrf_lg, "motivo": "x"}, follow_redirects=True)
+    check("painel: recusar sem motivo de verdade nao recusa",
+          "Escreva o motivo" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "em_analise")
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={"csrf": _csrf_lg}, follow_redirects=True)
+    _l1 = _logos_lg(_pro["_id"])[-1]
+    check("painel: aprovado, o logo vira o atual do motorista", _l1["status"] == "aprovado" and _l1["is_current"]
+          and "aprovado" in r.get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={"csrf": _csrf_lg}, follow_redirects=True)
+    check("painel: aprovar de novo o que ja foi decidido nao muda nada", "Nada mudou" in r.get_data(as_text=True))
+
+    # -- Aprovado: aparece so nos recibos emitidos depois --
+    _rid_com = _emitir_lg(_cpro)
+    _pg_com = A.app.test_client().get(f"/recibo/{_rid_com}").get_data(as_text=True)
+    check("logo: recibo emitido depois da aprovacao mostra o logo do motorista no topo",
+          _logo_do_recibo_lg(_rid_com) == str(_l1["id"]) and f"/logo/{_l1['id']}/logo.png" in _pg_com
+          and "receipt-doc-logo-motorista" in _pg_com and "recibo-marca.png" not in _pg_com
+          and "Recibo de corrida</span>" in _pg_com)
+    check("logo: com o logo, o rodape troca a propaganda pelas linhas legais",
+          "Este recibo não é documento fiscal." in _pg_com and "Logotipo enviado pelo motorista." in _pg_com
+          and "via Recibo Táxi" not in _pg_com
+          and _re.search(r"Documento gerado em \d{2}/\d{2}/\d{4}</span>", _pg_com) is not None)
+    check("logo: a previa do link (og:image) passa a ser o logo, e o texto alternativo diz de quem e",
+          f'property="og:image" content="{A.SITE_URL}/logo/{_l1["id"]}/previa.jpg"' in _pg_com
+          and 'alt="Logotipo de Ana Souza"' in _pg_com)
+    check("logo: os recibos emitidos antes da aprovacao continuam com a marca do Recibo Taxi",
+          "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_antes}").get_data(as_text=True)
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_em_analise}").get_data(as_text=True))
+    r = A.app.test_client().get(f"/logo/{_l1['id']}/logo.png")
+    check("logo: a imagem publica sai sem cache imutavel e com ETag",
+          r.status_code == 200 and r.mimetype == "image/png" and r.headers.get("Cache-Control") == "public, no-cache"
+          and "immutable" not in r.headers.get("Cache-Control", "") and r.headers.get("ETag"), str(dict(r.headers))[:200])
+    check("logo: com o ETag que o navegador ja tem, a resposta e 304 sem corpo",
+          A.app.test_client().get(f"/logo/{_l1['id']}/logo.png", headers={"If-None-Match": r.headers.get("ETag", "")}).status_code == 304)
+    r = A.app.test_client().get(f"/logo/{_l1['id']}/previa.jpg")
+    check("logo: a previa do link e um JPEG de 1200 x 630",
+          r.status_code == 200 and r.mimetype == "image/jpeg" and _Img_lg.open(io.BytesIO(r.data)).size == (1200, 630))
+    check("logo: endereco de logo que nao existe ou malformado responde 404",
+          A.app.test_client().get("/logo/00000000-0000-0000-0000-000000000000/logo.png").status_code == 404
+          and A.app.test_client().get("/logo/nao-e-uuid/logo.png").status_code == 404
+          and A.app.test_client().get(f"/logo/{_l1['id']}/outra.png").status_code == 404)
+
+    # -- A API do app --
+    _api_lg = _cpro.get("/api/logo").get_json()
+    _jpeg_api = _Img_lg.open(io.BytesIO(_b64_lg.b64decode(_api_lg["atual"]["jpeg_base64"])))
+    check("API: GET /api/logo devolve o atual com o JPEG RGB para o PDF, e diz que ele sai nos recibos",
+          _api_lg["disponivel"] and _api_lg["pode_enviar"] and _api_lg["sai_nos_recibos"]
+          and _api_lg["atual"]["id"] == str(_l1["id"]) and _jpeg_api.format == "JPEG" and _jpeg_api.mode == "RGB"
+          and _jpeg_api.size == (_api_lg["atual"]["largura"], _api_lg["atual"]["altura"])
+          and _api_lg["pendente"] is None and _api_lg["limites"]["bytes"] == A.LOGO_ARQUIVO_MAX, str(_api_lg)[:200])
+    check("API: ?imagem=0 devolve so o estado, sem a imagem",
+          "jpeg_base64" not in _cpro.get("/api/logo?imagem=0").get_json()["atual"])
+    check("API: a sessao do app leva o id e as medidas do logo dos recibos novos",
+          (_cpro.get("/api/sessao").get_json().get("logo") or {}).get("id") == str(_l1["id"])
+          and _cgr.get("/api/sessao").get_json().get("logo") is None)
+    check("API: sem login, /api/logo responde 401", A.app.test_client().get("/api/logo").status_code == 401)
+
+    def _api_recibo_lg(cliente, **extra):
+        rid = os.urandom(7).hex().upper()
+        cliente.post("/api/recibos", json={"rid": rid, "passageiro": "P", "data": "2026-12-01", "origem": "A",
+                                           "destino": "B", "valor": "30,00", **extra})
+        return rid
+
+    check("app ate a 1.8 (nao manda logo_id): o recibo ganha o logo atual, pela regra do site",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro)) == str(_l1["id"]))
+    check("app novo que imprimiu SEM logo (logo_id vazio): o recibo fica sem logo",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=None)) is None)
+    check("app novo que imprimiu o logo: vale o id que ele mandou",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=str(_l1["id"]))) == str(_l1["id"]))
+    check("app: logo de OUTRO motorista, id inventado ou lixo nao entram no recibo",
+          _logo_do_recibo_lg(_api_recibo_lg(_cgr, logo_id=str(_l1["id"]))) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="00000000-0000-0000-0000-000000000000")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="' or 1=1 --")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=["x"])) is None)
+    _rid_reenvio = _api_recibo_lg(_cpro, logo_id="")
+    _cpro.post("/api/recibos", json={"rid": _rid_reenvio, "passageiro": "P", "data": "2026-12-01", "origem": "A",
+                                     "destino": "B", "valor": "30,00", "logo_id": str(_l1["id"])})
+    check("app: o reenvio do mesmo recibo nao troca o logo decidido na primeira vez",
+          _logo_do_recibo_lg(_rid_reenvio) is None)
+
+    # -- Troca: o novo espera a analise, e o atual continua valendo --
+    r = _cpro.post("/api/logo", json={"imagem_base64": "data:image/png;base64," + _b64_lg.b64encode(
+        _imagem_lg(500, 250, cor=(20, 120, 60))).decode(), "aceite": True})
+    _dois = _logos_lg(_pro["_id"])
+    _l2 = _dois[-1]
+    check("logo: pela API (base64 do FileReader) o envio responde 201, e o novo fica em analise sem tirar o atual",
+          r.status_code == 201 and (r.get_json() or {}).get("pendente", {}).get("id") == str(_l2["id"])
+          and (r.get_json() or {}).get("atual", {}).get("id") == str(_l1["id"])
+          and [x["status"] for x in _dois] == ["aprovado", "em_analise"] and _dois[0]["is_current"], str(_dois)[:300])
+    check("logo: enquanto o novo espera, o recibo novo ainda sai com o logo aprovado",
+          _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l1["id"]))
+    r = _enviar_lg(_cpro, _imagem_lg(500, 250, cor=(120, 20, 120)))
+    _dois = _logos_lg(_pro["_id"])
+    check("logo: enviar outro com um em analise substitui o que esperava (so um na fila por motorista)",
+          [x["status"] for x in _dois] == ["aprovado", "em_analise"] and str(_dois[-1]["id"]) != str(_l2["id"]), str(_dois)[:300])
+    _l2 = _dois[-1]
+    _cadm_lg.post(f"/admin/logos/{_l2['id']}/aprovar", data={"csrf": _csrf_lg})
+    _dois = _logos_lg(_pro["_id"])
+    _rid_dois = _emitir_lg(_cpro)
+    check("logo: aprovado o novo, ele vira o atual, o antigo continua aprovado e os recibos antigos ficam com o antigo",
+          [(x["status"], x["is_current"]) for x in _dois] == [("aprovado", False), ("aprovado", True)]
+          and _logo_do_recibo_lg(_rid_dois) == str(_l2["id"]) and _logo_do_recibo_lg(_rid_com) == str(_l1["id"])
+          and f"/logo/{_l1['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_com}").get_data(as_text=True))
+
+    # -- Recusa: com motivo, e a imagem some --
+    _enviar_lg(_cpro, _imagem_lg(500, 250, cor=(0, 0, 0)))
+    _l3 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l3['id']}/recusar", data={"csrf": _csrf_lg, "motivo": "Parece a marca de outra empresa."})
+    _l3 = next(x for x in _logos_lg(_pro["_id"]) if str(x["id"]) == str(_l3["id"]))
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("painel: recusado, a imagem e apagada, o motivo fica guardado e o atual continua",
+          _l3["status"] == "recusado" and not _l3["tem_png"] and not _l3["tem_jpeg"] and not _l3["tem_og"]
+          and _l3["reason"] == "Parece a marca de outra empresa."
+          and _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l2["id"]), str(_l3))
+    check("logo: o perfil conta que o ultimo envio foi recusado e por que",
+          "não foi aprovado: Parece a marca de outra empresa." in _pg_pro and "Aprovado" in _pg_pro)
+    check("API: a recusa chega ao app com o motivo",
+          (_cpro.get("/api/logo?imagem=0").get_json().get("recusado") or {}).get("motivo") == "Parece a marca de outra empresa.")
+    _aviso_ok = A.avisar_motorista_do_logo({"_id": "x", "email": "motorista@exemplo.test", "full_name": "Rogério Lima"},
+                                           "Seu logo não foi aprovado", ["Motivo: teste"])
+    check("logo: o motorista e avisado por e-mail da decisao (menos conta de teste)",
+          _aviso_ok and _avisos_lg[-1][0] == "motorista@exemplo.test" and "Olá, Rogério." in _avisos_lg[-1][2]
+          and not A.avisar_motorista_do_logo(_pro, "x", ["y"]))
+
+    # -- O Pro acaba: os novos voltam a marca, os antigos ficam, o logo fica guardado --
+    store.update_user(_pro["_id"], {"plan": "free", "subscription_status": ""})
+    _rid_sem_pro = _emitir_lg(_cpro)
+    _api_lg = _cpro.get("/api/logo?imagem=0").get_json()
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("fim do Pro: o recibo novo volta a marca do Recibo Taxi, e os ja emitidos continuam com o logo",
+          _logo_do_recibo_lg(_rid_sem_pro) is None and _logo_do_recibo_lg(_api_recibo_lg(_cpro)) is None
+          and f"/logo/{_l2['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True))
+    check("fim do Pro: o logo fica guardado (a API e o perfil dizem), e nao da para enviar outro",
+          _api_lg["atual"]["id"] == str(_l2["id"]) and not _api_lg["sai_nos_recibos"] and not _api_lg["pode_enviar"]
+          and "Seu logo está guardado" in _pg_pro and 'id="formLogo"' not in _pg_pro
+          and _cpro.get("/api/sessao").get_json().get("logo") is None)
+    check("fim do Pro: o app novo que imprimiu o logo sem sinal, antes de o plano acabar, ainda leva o logo na pagina",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=str(_l2["id"]))) == str(_l2["id"]))
+    store.update_user(_pro["_id"], {"plan": "pro", "subscription_status": "cortesia"})
+    check("volta ao Pro: o logo guardado volta a sair nos recibos novos",
+          _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l2["id"]))
+
+    # -- O motorista remove --
+    r = _cpro.post("/perfil/logo/remover", data={}, follow_redirects=True)
+    check("logo: remover (so dos proximos) tira dos recibos novos e deixa os ja emitidos como sairam",
+          "removido dos próximos recibos" in r.get_data(as_text=True) and _logo_do_recibo_lg(_emitir_lg(_cpro)) is None
+          and not any(x["is_current"] for x in _logos_lg(_pro["_id"]))
+          and f"/logo/{_l2['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True))
+    r = _cpro.post("/api/logo/remover", json={"tambem_dos_emitidos": True})
+    _depois = _logos_lg(_pro["_id"])
+    _pg_dois = A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True)
+    check("logo: remover tambem dos emitidos apaga as imagens e os recibos antigos voltam a marca do Recibo Taxi",
+          r.status_code == 200 and (r.get_json() or {}).get("removido", {}).get("retirados") == 2
+          and all(x["status"] in ("removido", "recusado") and not x["tem_png"] for x in _depois)
+          and all(x["removed_by"] == "motorista" for x in _depois if x["status"] == "removido")
+          and "recibo-marca.png" in _pg_dois and "via Recibo Táxi" in _pg_dois and "Logotipo enviado" not in _pg_dois
+          and "og-recibo-taxi.png" in _pg_dois, str(_depois)[:300])
+    check("logo: retirado, a imagem publica e a previa do link respondem 404",
+          A.app.test_client().get(f"/logo/{_l2['id']}/logo.png").status_code == 404
+          and A.app.test_client().get(f"/logo/{_l1['id']}/previa.jpg").status_code == 404)
+    check("logo: remover sem ter logo responde sem erro",
+          "Não havia logo" in _cpro.post("/perfil/logo/remover", data={}, follow_redirects=True).get_data(as_text=True))
+
+    # -- A equipe retira (moderacao): alcanca os recibos ja emitidos --
+    _enviar_lg(_cpro, _imagem_lg(640, 160, cor=(180, 30, 30)))
+    _l4 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l4['id']}/aprovar", data={"csrf": _csrf_lg})
+    _rid_l4 = _emitir_lg(_cpro)
+    check("logo: novo logo aprovado depois de remover tudo volta a sair",
+          f"/logo/{_l4['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_l4}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l4['id']}/remover", data={"csrf": _csrf_lg, "motivo": ""}, follow_redirects=True)
+    check("painel: retirar sem motivo nao retira",
+          "Escreva o motivo" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "aprovado")
+    r = _cadm_lg.post(f"/admin/logos/{_l4['id']}/remover", data={"csrf": _csrf_lg, "motivo": "Denúncia procedente: marca de terceiro."},
+                      follow_redirects=True)
+    _l4 = _logos_lg(_pro["_id"])[-1]
+    _pg_l4 = A.app.test_client().get(f"/recibo/{_rid_l4}").get_data(as_text=True)
+    check("painel: a retirada tira o logo do recibo ja emitido, apaga a imagem e guarda quem e por que",
+          _l4["status"] == "removido" and not _l4["tem_png"] and _l4["removed_by"] == _email_adm_lg
+          and "marca de terceiro" in _l4["reason"] and "recibo-marca.png" in _pg_l4 and "Logotipo enviado" not in _pg_l4
+          and A.app.test_client().get(f"/logo/{_l4['id']}/logo.png").status_code == 404
+          and _logo_do_recibo_lg(_emitir_lg(_cpro)) is None, str(_l4))
+    _pg_fila = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel: a pagina lista o retirado com o motivo, sem a imagem",
+          "marca de terceiro" in _pg_fila and f"/admin/logos/{_l4['id']}.png" not in _pg_fila)
+    _ficha_lg = _cadm_lg.get(f"/admin/motoristas/{_pro['_id']}").get_data(as_text=True)
+    check("painel: a ficha do motorista tem a linha do logo", "Logo no recibo" in _ficha_lg)
+
+    # -- Teto de envios por dia --
+    for _ in range(A.LOGO_ENVIOS_POR_DIA):
+        store.bump_counter(f"logo:{_pro['_id']}:{A.today_br()}")
+    r = _enviar_lg(_cpro, _imagem_lg(640, 160))
+    check("logo: passou do teto de envios do dia, o envio e recusado com a frase",
+          "Tente de novo amanhã" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "removido")
+
+    # -- Limpeza: logo trocado, velho e sem recibo sai; o que tem recibo fica --
+    with store.pool.connection() as conn:
+        _velho_sem_uso = conn.execute(
+            """insert into public.driver_logos (driver_id, status, is_current, width, height, terms_accepted_at, created_at)
+               values (%s, 'aprovado', false, 10, 10, now(), now() - interval '200 days') returning id""", (_pro["_id"],)).fetchone()["id"]
+        conn.execute("update public.driver_logos set created_at = now() - interval '200 days' where id = %s", (_l4["id"],))
+    _n_limpos = A.limpar_logos_sem_uso()
+    _ids_lg = [str(x["id"]) for x in _logos_lg(_pro["_id"])]
+    check("limpeza: logo antigo que nenhum recibo usa sai; o que ainda esta em recibo fica",
+          _n_limpos >= 1 and str(_velho_sem_uso) not in _ids_lg and str(_l4["id"]) in _ids_lg, f"{_n_limpos} {_ids_lg}")
+
+    # -- Denuncia de recibo --
+    print("\n-- Denúncia de recibo --")
+    check("denuncia: todo recibo tem o link, com logo ou sem",
+          f'/recibo/{_rid_antes}/denunciar' in A.app.test_client().get(f"/recibo/{_rid_antes}").get_data(as_text=True)
+          and f'/recibo/{_rid_com}/denunciar' in _pg_com and "Denunciar este recibo" in _pg_com)
+    _cden = A.app.test_client()
+    _ip_den = {"REMOTE_ADDR": f"198.51.100.{int(_suf_lg[:2], 16) % 200 + 20}"}
+    r = _cden.get(f"/recibo/{_rid_com}/denunciar", environ_base=_ip_den)
+    check("denuncia: a pagina abre sem login, com os quatro motivos, e nao vai para a busca",
+          r.status_code == 200 and r.get_data(as_text=True).count('name="motivo"') == 4 and "noindex" in r.get_data(as_text=True))
+    check("denuncia: recibo que nao existe ou codigo malformado responde 404",
+          _cden.get("/recibo/00000000000000/denunciar").status_code == 404 and _cden.get("/recibo/xyz/denunciar").status_code == 404)
+
+    def _n_denuncias(rid):
+        with store.pool.connection() as conn:
+            return conn.execute("select count(*) as n from public.receipt_reports where rid = %s", (rid,)).fetchone()["n"]
+
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "inventado", "texto": "x"}, environ_base=_ip_den)
+    check("denuncia: motivo fora da lista e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "outro", "texto": "curto"}, environ_base=_ip_den)
+    check("denuncia: 'outro motivo' sem explicacao e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "logo_indevido", "texto": "t" * (A.DENUNCIA_TEXTO_MAX + 1)},
+                   environ_base=_ip_den)
+    check("denuncia: texto acima do limite e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    # O recibo _rid_l4 ja perdeu o logo; denuncia de um que ainda tem: emite outro com logo aprovado.
+    store.reset_counter(f"logo:{_pro['_id']}:{A.today_br()}")
+    _enviar_lg(_cpro, _imagem_lg(640, 160, cor=(10, 90, 160)))
+    _l5 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l5['id']}/aprovar", data={"csrf": _csrf_lg})
+    _rid_den = _emitir_lg(_cpro)
+    r = _cden.post(f"/recibo/{_rid_den}/denunciar", environ_base=_ip_den,
+                   data={"motivo": "logo_indevido", "texto": "Esta é a marca da minha empresa.", "contato": "dono@exemplo.test"})
+    with store.pool.connection() as conn:
+        _den = conn.execute("select * from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("denuncia: a valida fica gravada, com o logo que o recibo mostrava e sem o IP em claro",
+          r.status_code == 200 and "Denúncia recebida" in r.get_data(as_text=True) and _den is not None
+          and _den["reason"] == "logo_indevido" and str(_den["logo_id"]) == str(_l5["id"]) and _den["status"] == "aberta"
+          and str(_den["driver_id"]) == _pro["_id"] and _den["contact"] == "dono@exemplo.test"
+          and len(_den["ip_hash"]) == 32 and _ip_den["REMOTE_ADDR"] not in json.dumps({k: str(v) for k, v in _den.items()}))
+    check("denuncia: a equipe e avisada por e-mail, sem os dados de quem denunciou",
+          any(a[1] == "Denúncia de recibo" and _rid_den in a[2] and "dono@exemplo.test" not in a[2] for a in _avisos_lg))
+    for _ in range(A.DENUNCIAS_POR_IP_DIA - 1):
+        _cden.post(f"/recibo/{_rid_den}/denunciar", data={"motivo": "recibo_falso"}, environ_base=_ip_den)
+    r = _cden.post(f"/recibo/{_rid_den}/denunciar", data={"motivo": "recibo_falso"}, environ_base=_ip_den)
+    check("denuncia: passou do teto do dia por endereco, responde 429 e nao grava",
+          r.status_code == 429 and _n_denuncias(_rid_den) == A.DENUNCIAS_POR_IP_DIA, f"{r.status_code} {_n_denuncias(_rid_den)}")
+    _pg_den = _cadm_lg.get("/admin/denuncias").get_data(as_text=True)
+    check("painel: a fila de denuncias mostra a aberta, o contato e o atalho para retirar o logo",
+          f'id="q-{_den["id"]}"' in _pg_den and "dono@exemplo.test" in _pg_den and "Retirar o logo" in _pg_den
+          and f"/admin/logos/{_l5['id']}/remover" in _pg_den and "marca da minha empresa" in _pg_den)
+    check("painel: o menu avisa quantas denuncias estao abertas",
+          _re.search(r'Denúncias <span class="admin-nav-conta">\d+</span>', _pg_den) is not None)
+    r = _cadm_lg.post(f"/admin/denuncias/{_den['id']}/resolver", data={"nota": "Logo retirado."})
+    check("painel: resolver sem CSRF da 400", r.status_code == 400)
+    r = _cadm_lg.post(f"/admin/logos/{_l5['id']}/remover", follow_redirects=False,
+                      data={"csrf": _csrf_lg, "motivo": "Denúncia procedente.", "voltar": "/admin/denuncias"})
+    check("painel: o atalho da denuncia retira o logo e volta para a fila de denuncias",
+          r.headers.get("Location", "").endswith("/admin/denuncias") and _logos_lg(_pro["_id"])[-1]["status"] == "removido"
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_den}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l5['id']}/remover", follow_redirects=False,
+                      data={"csrf": _csrf_lg, "motivo": "Denúncia procedente.", "voltar": "https://outro.exemplo/x"})
+    check("painel: o campo de retorno so aceita caminho do proprio painel",
+          r.headers.get("Location", "").endswith("/admin/logos"))
+    r = _cadm_lg.post(f"/admin/denuncias/{_den['id']}/resolver", data={"csrf": _csrf_lg, "nota": "Logo retirado."},
+                      follow_redirects=True)
+    with store.pool.connection() as conn:
+        _den = conn.execute("select status, resolved_by, resolution from public.receipt_reports where id = %s", (_den["id"],)).fetchone()
+    check("painel: resolvida, a denuncia guarda quem resolveu e o que foi feito",
+          _den["status"] == "resolvida" and _den["resolved_by"] == _email_adm_lg and _den["resolution"] == "Logo retirado."
+          and "marcada como resolvida" in r.get_data(as_text=True))
+
+    # -- Textos legais e exclusao de conta --
+    _ter_lg = A.app.test_client().get("/termos").get_data(as_text=True)
+    _pol_lg = A.app.test_client().get("/privacidade").get_data(as_text=True)
+    check("termos: tem as regras do logo (licenca, o que e proibido, analise, retirada e denuncia), com a ancora do aceite",
+          'id="logo-no-recibo"' in _ter_lg and "Denunciar este recibo" in _ter_lg and "análise" in _ter_lg)
+    check("politica: fala do logotipo guardado, de quando ele e apagado e da denuncia",
+          "logotipo" in _pol_lg.lower() and "Denunciar este recibo" in _pol_lg)
+    check("exclusao de conta: a pagina publica diz que o logo sai junto",
+          "logotipo" in A.app.test_client().get("/excluir-conta").get_data(as_text=True).lower())
+    _n_antes_exc = len(_logos_lg(_pro["_id"]))
+    A.auth_excluir_usuario(_pro["_id"])
+    with store.pool.connection() as conn:
+        _den_orfas = conn.execute("select count(*) filter (where driver_id is null) as sem, count(*) as n"
+                                  " from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("exclusao de conta: os logos do motorista saem junto, e a denuncia fica, sem apontar para a conta",
+          _n_antes_exc > 0 and not _logos_lg(_pro["_id"]) and _den_orfas["n"] == A.DENUNCIAS_POR_IP_DIA
+          and _den_orfas["sem"] == _den_orfas["n"], str(dict(_den_orfas)))
+    check("politica 6: a denuncia de recibo nao entra na lista do que fica DO MOTORISTA depois da exclusao",
+          "são de quem denunciou, não do motorista" in _pol_lg and "perde a ligação com a conta" in _pol_lg)
+finally:
+    A.send_email = _send_lg
+
 print("\n-- Data API fechada --")
 with A.get_store().pool.connection() as _conn:
     _sem_rls = [l["relname"] for l in _conn.execute(

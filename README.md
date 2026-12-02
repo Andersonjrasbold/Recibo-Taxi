@@ -417,6 +417,47 @@ já tem; a recompensa antiga (mês de Pro por colega ativo) continua igual.
   só com data, plano, valor e situação: nada do motorista indicado.
 - Sem a migração 0023 o programa fica desligado e o resto do site não muda.
 
+## Logo do motorista no recibo e denúncia de recibo
+
+O motorista do **Pro** envia o logotipo dele, e o recibo sai com ele no lugar
+da marca do Recibo Táxi (migração 0024; regras de 30/11 e 01/12/2026). Esta é a
+fase do servidor; o app (bloco em "Meus dados" e logo no PDF) vem depois.
+
+- **Análise antes de publicar:** todo envio nasce `em_analise` e só aparece em
+  recibo depois de aprovado em `/admin/logos`. Enquanto espera, vale o logo
+  aprovado anterior, se houver, ou a marca do Recibo Táxi. Recusa e retirada
+  pedem motivo, que vai por e-mail ao motorista.
+- **Decidido na emissão:** o recibo guarda o logo que valia (`receipts.logo_id`).
+  Fim do Pro: os recibos novos voltam à nossa marca, os antigos ficam e o logo
+  fica guardado. Troca de logo: os antigos ficam com o antigo.
+- **Retirada alcança os já emitidos:** a página confere o estado do logo a cada
+  abertura; logo `removido` ou `recusado` tem a imagem apagada da linha, e a
+  imagem pública (`/logo/<id>/logo.png`, `logo.jpg`, `previa.jpg`) responde 404.
+  Nenhuma resposta sai com cache imutável (`no-cache` + ETag).
+- **Imagem:** PNG ou JPEG de até 2 MB, reaberta e recodificada com o Pillow (sem
+  EXIF): PNG para a página (caixa de 660×192 px; na tela, 220×64), JPEG RGB
+  baseline para o PDF do app e uma prévia 1200×630 para o link no WhatsApp
+  (`og:image`). Recusa proporção acima de 6:1 ou abaixo de 1:3, lado maior
+  abaixo de 120 px, imagem animada, vazia ou de uma cor só. A margem
+  transparente ou branca é aparada. Teto de 5 envios por dia por motorista.
+- **Site:** bloco "Seu logo no recibo" em `/perfil` (`POST /perfil/logo`,
+  `POST /perfil/logo/remover`). Só estas rotas e `POST /api/logo` aceitam corpo
+  de 3 MB; o resto do site segue em 1 MB.
+- **API do app** (só GET e POST, por causa do CORS): `GET /api/logo` (estado e o
+  JPEG do atual em base64; `?imagem=0` sem a imagem), `POST /api/logo`
+  (`{"imagem_base64", "aceite": true}` ou formulário com `arquivo`),
+  `POST /api/logo/remover` (`{"tambem_dos_emitidos": bool}`). A `/api/sessao`
+  leva `logo: {id, largura, altura}` ou `null`. No `POST /api/recibos`, o campo
+  `logo_id` diz qual logo o app imprimiu no PDF (vazio = nenhum); sem o campo
+  (app até a 1.8), vale o logo atual de quem está no Pro.
+- **Denúncia:** todo recibo tem "Denunciar este recibo"
+  (`/recibo/<código>/denunciar`): motivo, texto e contato opcional, 5 por dia por
+  endereço. A fila fica em `/admin/denuncias`, com atalho para retirar o logo.
+- **Limpeza diária:** logo trocado, com mais de 90 dias e sem recibo que o use,
+  é apagado.
+- Sem a migração 0024 tudo isto fica desligado, sem erro: ninguém envia, o
+  recibo sai com a nossa marca e a denúncia responde "indisponível".
+
 ## Caixa (app 1.8)
 
 O Caixa é o controle de receitas e despesas do motorista, **dentro do app** e

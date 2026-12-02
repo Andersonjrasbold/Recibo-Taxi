@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_recibo_topo.html" as recibo_topo %}
 {% block title %}Recibo #{{ dados.rid }}{% endblock %}
 {% block description %}Recibo emitido pelo motorista com o app Recibo Táxi. Toque para ver, imprimir ou salvar em PDF.{% endblock %}
 {% block og_title %}Recibo de corrida{% endblock %}
@@ -42,17 +43,7 @@
     <div class="col-lg-7">
       <div class="receipt-document">
         <!-- Document header -->
-        <div class="receipt-doc-header">
-          <div class="receipt-doc-logo">
-            {# Preta e branca: esta e a via do passageiro, e recibo se imprime.
-               A colorida continua no cabecalho e no rodape do site. #}
-            <img src="{{ url_for('public_static', filename='img/recibo-marca.png') }}" alt="Recibo Táxi">
-          </div>
-          <div class="receipt-doc-id-wrap">
-            <span class="receipt-doc-id-label">Recibo de corrida</span>
-            <span class="receipt-doc-id">#{{ dados.rid }}</span>
-          </div>
-        </div>
+        {{ recibo_topo.topo(dados.rid, dados.logo, dados.logo_alt) }}
 
         <div class="receipt-doc-divider"></div>
 
@@ -237,9 +228,16 @@
           <span>Aponte a câmera do celular para abrir este recibo online.</span>
         </div>
 
-        <p class="receipt-doc-legal">Este recibo não é documento fiscal.</p>
+        {# Com o logo do motorista o rodape nao faz propaganda (decisao do
+           Anderson, 30/11/2026): ficam so as linhas legais e a data. O link
+           da denuncia vai em todo recibo. #}
+        <p class="receipt-doc-legal">
+          <span>Este recibo não é documento fiscal.</span>
+          {% if dados.logo %}<span>Logotipo enviado pelo motorista.</span>{% endif %}
+          <a href="{{ url_for('denunciar_recibo', rid=dados.rid) }}" class="receipt-doc-denunciar d-print-none" rel="nofollow">Denunciar este recibo</a>
+        </p>
         <div class="receipt-doc-footer">
-          <span class="receipt-doc-footer-text">Documento gerado{% if dados.gerado_em %} em {{ dados.gerado_em }}{% endif %} via Recibo Táxi</span>
+          <span class="receipt-doc-footer-text">Documento gerado{% if dados.gerado_em %} em {{ dados.gerado_em }}{% endif %}{% if not dados.logo %} via Recibo Táxi{% endif %}</span>
           <button class="btn btn-print" id="btnPrint" type="button">
             <i class="bi bi-printer-fill me-1"></i>Imprimir
           </button>

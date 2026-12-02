@@ -8,12 +8,23 @@
   <p class="adm-suave mb-0">Até lá ninguém consegue enviar logo e os recibos saem com a marca do Recibo Táxi.</p>
 </section>
 {% else %}
+{% if analise_previa %}
 <p class="adm-suave">
   O motorista do Pro envia o logotipo dele em "Meu cadastro". Nada aparece em recibo nenhum antes de você aprovar aqui.
   Aprovado, o logo sai nos recibos novos. Retirar tira de todos, inclusive dos já emitidos, e apaga a imagem.
   Recusa e retirada pedem o motivo, que vai por e-mail ao motorista.
 </p>
+{% else %}
+<p class="adm-suave">
+  O motorista do Pro envia o logotipo dele em "Meu cadastro" ou pelo app, e ele já sai nos recibos novos, sem passar por você.
+  A cada logo novo chega um e-mail de aviso. Aqui você confere e retira o que não puder ficar: retirar tira de todos os recibos,
+  inclusive dos já emitidos, e apaga a imagem. A retirada pede o motivo, que vai por e-mail ao motorista.
+</p>
+{% endif %}
 
+{# A fila so existe com a analise previa ligada (LOGO_ANALISE_PREVIA=1); se
+   sobrou algum logo esperando de quando ela estava ligada, ele aparece. #}
+{% if analise_previa or fila %}
 <section class="adm-painel">
   <h2 class="adm-h2">Para analisar <small class="adm-suave">({{ fila | length }})</small></h2>
   <p class="adm-suave">Antes de aprovar, confira: é a marca do próprio motorista, da empresa ou da cooperativa dele; não imita marca
@@ -47,19 +58,26 @@
   <p class="adm-suave mb-0">Nenhum logo esperando análise.</p>
   {% endfor %}
 </section>
+{% endif %}
 
 <section class="adm-painel">
-  <h2 class="adm-h2">Aprovados <small class="adm-suave">({{ em_uso | length }})</small></h2>
+  <h2 class="adm-h2">{{ 'Aprovados' if analise_previa else 'No ar' }} <small class="adm-suave">({{ em_uso | length }})</small></h2>
+  {% if not analise_previa %}
+  <p class="adm-suave">Os mais novos primeiro. Retire o logo que não é a marca do próprio motorista, da empresa ou da cooperativa dele;
+    que imita marca de outra empresa, aplicativo ou órgão público; que parece selo ou documento oficial; que tem conteúdo ofensivo;
+    ou que é foto de outra pessoa.</p>
+  {% endif %}
   {% for l in em_uso %}
   <div class="adm-logo" id="l-{{ l.id }}">
     <div class="adm-logo-imagens">
-      <div class="adm-logo-papel"><img src="{{ url_for('admin_logo_imagem', logo_id=l.id) }}" alt="Logo aprovado"></div>
+      <div class="adm-logo-papel"><img src="{{ url_for('admin_logo_imagem', logo_id=l.id) }}" alt="Logo no ar, sobre o papel do recibo"></div>
+      {% if l.sem_analise %}<div class="adm-logo-papel adm-logo-branco"><img src="{{ url_for('admin_logo_imagem', logo_id=l.id) }}" alt="Logo no ar, sobre branco"></div>{% endif %}
     </div>
     <div class="adm-logo-dados">
       <a href="{{ url_for('admin_motorista', driver_id=l.driver_id) }}" class="adm-link">{{ l.full_name or '(sem nome)' }}</a>
       {% if l.is_current %}<span class="adm-ok">· em uso</span>{% else %}<small class="adm-suave">· já trocado</small>{% endif %}
       <br><small class="adm-suave">{{ l.email }} · plano {{ l.plan }} · {{ l.recibos }} recibo{{ '' if l.recibos == 1 else 's' }} com este logo</small>
-      <br><small class="adm-suave">aprovado em {{ l.reviewed_at | data_br }} por {{ l.reviewed_by or '-' }}</small>
+      <br><small class="adm-suave">{% if l.sem_analise %}no ar desde {{ l.reviewed_at | data_br }}, sem análise · {{ l.width }} × {{ l.height }} px{% else %}aprovado em {{ l.reviewed_at | data_br }} por {{ l.reviewed_by or '-' }}{% endif %}</small>
       <form action="{{ url_for('admin_logo_decidir', logo_id=l.id, decisao='remover') }}" method="post" class="adm-acoes mt-2">
         <input type="hidden" name="csrf" value="{{ admin_csrf }}">
         <label class="visually-hidden" for="retirar-{{ l.id }}">Motivo da retirada</label>
@@ -70,7 +88,7 @@
     </div>
   </div>
   {% else %}
-  <p class="adm-suave mb-0">Nenhum logo aprovado ainda.</p>
+  <p class="adm-suave mb-0">{{ 'Nenhum logo aprovado ainda.' if analise_previa else 'Nenhum logo no ar ainda.' }}</p>
   {% endfor %}
 </section>
 

@@ -15,8 +15,9 @@
       </div>
 
       {# Logo do motorista no recibo (so no Pro). Bloco proprio, FORA do
-         formulario dos dados: tem o seu envio e nao pede a senha, porque nada
-         aparece em recibo nenhum antes de a equipe aprovar. #}
+         formulario dos dados: tem o seu envio e nao pede a senha. O logo entra
+         no ar no envio (lg.analise_previa desligada); com ela ligada, espera a
+         equipe aprovar. #}
       {% set lg = logo_no_perfil() %}
       {% if lg.disponivel %}
       {% set mostrado = lg.pendente or lg.atual %}
@@ -46,7 +47,7 @@
         <p class="danger-text">Conferimos cada logo antes de ele aparecer nos recibos. Costuma levar 1 dia útil, e a gente avisa por e-mail.
           Até lá, os recibos saem com {{ 'o seu logo atual' if (lg.atual and lg.pro) else 'a marca do Recibo Táxi' }}.</p>
         {% elif lg.atual and lg.pro %}
-        <p class="logo-estado"><span class="logo-chip logo-chip-ok"><i class="bi bi-check-lg me-1"></i>Aprovado</span></p>
+        <p class="logo-estado"><span class="logo-chip logo-chip-ok"><i class="bi bi-check-lg me-1"></i>{{ 'Aprovado' if lg.analise_previa else 'No ar' }}</span></p>
         <p class="danger-text">Sai nos recibos novos. Os já emitidos continuam como saíram.</p>
         {% elif lg.atual %}
         <p class="danger-text"><strong>Seu logo está guardado.</strong> Volte ao Pro para ele sair nos recibos novos.</p>
@@ -61,7 +62,8 @@
           <label class="form-label-db" for="arquivo">{{ 'Trocar a imagem' if mostrado else 'Escolha a imagem do seu logotipo' }}</label>
           <input type="file" id="arquivo" name="arquivo" accept="image/png,image/jpeg" required
                  class="form-control form-control-db" data-max-bytes="{{ lg.arquivo_max_mb * 1024 * 1024 }}">
-          <p class="logo-legenda mt-2">PNG ou JPG, até {{ lg.arquivo_max_mb }} MB, de preferência na horizontal. Sai colorido.</p>
+          <p class="logo-legenda mt-2">PNG ou JPG, até {{ lg.arquivo_max_mb }} MB, de preferência na horizontal. Sai colorido.{% if not lg.analise_previa %}
+            Vale a partir do próximo recibo, assim que você envia.{% endif %}</p>
           <p class="logo-recusa" id="logoErro" role="alert" hidden></p>
           <div class="form-check logo-aceite">
             <input class="form-check-input" type="checkbox" id="aceite" name="aceite" value="1" required>
@@ -71,7 +73,7 @@
             </label>
           </div>
           <button type="submit" class="btn btn-generate w-100">
-            <i class="bi bi-upload me-2"></i>Enviar para análise
+            <i class="bi bi-upload me-2"></i>{{ 'Enviar para análise' if lg.analise_previa else 'Enviar logo' }}
           </button>
         </form>
         {% else %}

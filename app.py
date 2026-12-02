@@ -7786,9 +7786,14 @@ def pagina_excluir_conta():
 #     guardado; os recibos NOVOS voltam à marca do Recibo Táxi e os já emitidos
 #     ficam como saíram: o logo é decidido na EMISSÃO e fica no recibo
 #     (receipts.logo_id).
-#   * Cada logo novo fica "em análise" até a equipe aprovar no painel. Enquanto
-#     isso, o recibo sai com o logo aprovado anterior, se houver, ou com a marca
-#     do Recibo Táxi. Aprovado, ele vira o "atual".
+#   * O logo novo entra no ar NA HORA do envio, sem passar por ninguém (decisão
+#     do Anderson em 02/12/2026: "não tem por que eu aprovar"). A equipe recebe
+#     um e-mail a cada logo novo e confere depois, em /admin/logos; o que não
+#     puder ficar é retirado, e a retirada alcança os recibos já emitidos.
+#   * A análise ANTES de publicar continua no código, desligada: com
+#     LOGO_ANALISE_PREVIA=1 no ambiente, o logo novo volta a ficar "em análise"
+#     até a equipe aprovar no painel, e o recibo sai com o logo anterior, se
+#     houver, ou com a marca do Recibo Táxi. É a saída se aparecer abuso.
 #   * A retirada (moderação, denúncia ou pedido do motorista) alcança os recibos
 #     já emitidos: a página confere o estado do logo na hora de montar, a imagem
 #     é apagada da linha e nenhuma resposta sai com cache imutável.
@@ -7815,12 +7820,22 @@ LOGO_PROPORCAO_MAX = 6.0                    # largura / altura
 LOGO_PROPORCAO_MIN = 1 / 3                  # logo em pé: até 3 de altura para 1 de largura
 LOGO_LADO_MIN = 120                         # px no lado maior, depois de aparar a margem
 LOGO_PIXELS_MAX = 24_000_000                # bomba de descompressão: nem abre
-LOGO_ENVIOS_POR_DIA = 5                     # cada envio é uma análise para a equipe
+LOGO_ENVIOS_POR_DIA = 5                     # cada envio é um logo para a equipe conferir
 LOGO_SEM_USO_DIAS = 90                      # logo trocado que nenhum recibo usa sai na limpeza
 LOGO_PREVIA_LINK = (1200, 630)              # og:image
 MIGRACAO_LOGO_PENDENTE = "Falta aplicar a migração 0024_logo_e_denuncias.sql no Supabase."
 LOGO_INDISPONIVEL = "O logo no recibo ainda não está disponível. Tente de novo mais tarde."
 LOGO_SO_NO_PRO = "O logo no recibo é do plano Pro."
+
+
+LOGO_REVISOR_AUTOMATICO = "automático"      # reviewed_by do logo que entrou no ar sem análise
+
+
+def logo_com_analise_previa() -> bool:
+    """A equipe aprova cada logo ANTES de ele aparecer? Desligado por padrão: o
+    logo entra no ar no envio. Lido a cada chamada, para os testes e para a
+    mudança valer sem mexer no código (variável na Vercel + nova publicação)."""
+    return os.environ.get("LOGO_ANALISE_PREVIA", "").strip().lower() in ("1", "true", "sim", "on")
 
 
 class LogoInvalido(ValueError):
@@ -8009,6 +8024,7 @@ def logo_no_perfil() -> dict:
         "pendente": (logos or {}).get("pendente"),
         "recusado": (logos or {}).get("recusado"),
         "arquivo_max_mb": LOGO_ARQUIVO_MAX // (1024 * 1024),
+        "analise_previa": logo_com_analise_previa(),
     }
 
 
@@ -8029,11 +8045,17 @@ def avisar_equipe(assunto: str, linhas: list[str]) -> bool:
 
 
 def enviar_logo(usuario: dict, dados: bytes, aceite: bool) -> dict:
-    """Recebe o arquivo do motorista: confere, trata e põe na fila de análise.
+    """Recebe o arquivo do motorista: confere, trata e põe no ar.
 
-    Substitui o envio que ainda estava em análise (ele nunca foi público). O
-    logo aprovado em uso continua valendo até o novo ser aprovado. Levanta
-    LogoSoNoPro, LogoInvalido (com a frase da tela) ou LogoIndisponivel.
+    O logo novo já nasce aprovado e vira o atual: sai nos recibos emitidos a
+    partir de agora, e o anterior continua nos recibos que já o levaram. A
+    equipe é avisada e confere depois.
+
+    Com a análise prévia ligada (logo_com_analise_previa), ele entra na fila:
+    substitui o envio que ainda estava em análise (nunca foi público), e o
+    logo aprovado em uso continua valendo até o novo ser aprovado.
+
+    Levanta LogoSoNoPro, LogoInvalido (com a frase da tela) ou LogoIndisponivel.
     """
     if usuario.get("plan") not in PAID_PLANS:
         raise LogoSoNoPro(LOGO_SO_NO_PRO)
@@ -8046,21 +8068,37 @@ def enviar_logo(usuario: dict, dados: bytes, aceite: bool) -> dict:
     # Depois de tratar: arquivo recusado não gasta os envios do dia.
     if get_store().bump_counter(f"logo:{did}:{today_br()}") > LOGO_ENVIOS_POR_DIA:
         raise LogoInvalido(f"Você já enviou {LOGO_ENVIOS_POR_DIA} logos hoje. Tente de novo amanhã.")
+    com_analise = logo_com_analise_previa()
+    # Uma transação só: o envio que esperava sai, o atual deixa de ser (o índice
+    # único só admite um atual por motorista) e o novo entra.
     with get_store().pool.connection() as conn:
         conn.execute("delete from public.driver_logos where driver_id = %s and status = 'em_analise'", (did,))
+        if not com_analise:
+            conn.execute("update public.driver_logos set is_current = false where driver_id = %s and is_current", (did,))
         linha = conn.execute(
             """insert into public.driver_logos
-                 (driver_id, png, jpeg, og_jpeg, width, height, sha256, source_bytes, terms_accepted_at)
-               values (%s, %s, %s, %s, %s, %s, %s, %s, now())
+                 (driver_id, png, jpeg, og_jpeg, width, height, sha256, source_bytes, terms_accepted_at,
+                  status, is_current, reviewed_at, reviewed_by)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, now(), %s, %s, %s, %s)
                returning id, status, is_current, width, height, created_at, reviewed_at, reason""",
             (did, imagem["png"], imagem["jpeg"], imagem["og"], imagem["largura"], imagem["altura"],
-             imagem["sha256"], imagem["bytes"])).fetchone()
+             imagem["sha256"], imagem["bytes"],
+             "em_analise" if com_analise else "aprovado", not com_analise,
+             None if com_analise else datetime.now(timezone.utc),
+             "" if com_analise else LOGO_REVISOR_AUTOMATICO)).fetchone()
     registrar_acesso(did, "logo")
-    app.logger.info("logo %s enviado por %s (%sx%s), em análise", linha["id"], did, imagem["largura"], imagem["altura"])
+    app.logger.info("logo %s enviado por %s (%sx%s), %s", linha["id"], did, imagem["largura"], imagem["altura"],
+                    "em análise" if com_analise else "no ar sem análise")
     if not any(normalize_email(usuario.get("email", "")).endswith(s) for s in EMAIL_AUTO_SUFIXOS_EXCLUIDOS):
-        avisar_equipe("Logo novo para analisar", [
-            f"{(usuario.get('full_name') or '').strip() or '(sem nome)'} enviou um logo para o recibo.",
-            "", f"Analisar: {absolute_url('admin_logos')}"])
+        nome = (usuario.get("full_name") or "").strip() or "(sem nome)"
+        if com_analise:
+            avisar_equipe("Logo novo para analisar", [
+                f"{nome} enviou um logo para o recibo.", "", f"Analisar: {absolute_url('admin_logos')}"])
+        else:
+            avisar_equipe("Logo novo no ar", [
+                f"{nome} enviou um logo, que já sai nos recibos novos dele.",
+                "Ninguém analisou antes: confira e, se não puder ficar, retire.",
+                "", f"Conferir: {absolute_url('admin_logos')}#l-{linha['id']}"])
     return _logo_sem_imagem(linha)
 
 
@@ -8119,7 +8157,10 @@ def _pedido_de_logo() -> tuple[bytes, bool]:
         raise LogoInvalido("Não consegui ler o arquivo. Envie o logotipo em PNG ou JPG.")
 
 
-def mensagem_do_envio_de_logo() -> str:
+def mensagem_do_envio_de_logo(logo: dict) -> str:
+    """A frase depois do envio, conforme o logo entrou no ar ou ficou na fila."""
+    if logo.get("estado") == "aprovado":
+        return "Logo recebido. Ele já sai nos seus recibos novos; os já emitidos continuam como saíram."
     return ("Logo recebido. Ele passa por uma análise antes de aparecer nos recibos; "
             "costuma levar 1 dia útil. A gente avisa por e-mail.")
 
@@ -8130,7 +8171,7 @@ def perfil_logo():
     """Envio do logo pelo site (bloco "Seu logo no recibo" do /perfil)."""
     try:
         arquivo, aceite = _pedido_de_logo()
-        enviar_logo(g.user, arquivo, aceite)
+        logo = enviar_logo(g.user, arquivo, aceite)
     except LogoSoNoPro:
         flash(LOGO_SO_NO_PRO + " Assine para enviar o seu.", "warning")
         return redirect(url_for("planos"))
@@ -8140,7 +8181,7 @@ def perfil_logo():
     except LogoIndisponivel:
         flash(LOGO_INDISPONIVEL, "danger")
         return redirect(url_for("perfil") + "#logo")
-    flash(mensagem_do_envio_de_logo(), "success")
+    flash(mensagem_do_envio_de_logo(logo), "success")
     return redirect(url_for("perfil") + "#logo")
 
 
@@ -8258,14 +8299,17 @@ def api_logo():
 def api_logo_enviar():
     try:
         arquivo, aceite = _pedido_de_logo()
-        enviar_logo(g.user, arquivo, aceite)
+        logo = enviar_logo(g.user, arquivo, aceite)
     except LogoSoNoPro:
         return jsonify({"erro": "so_no_pro", "mensagem": LOGO_SO_NO_PRO}), 402
     except LogoInvalido as exc:
         return jsonify({"erro": "logo_invalido", "mensagem": str(exc)}), 400
     except LogoIndisponivel:
         return jsonify({"erro": "indisponivel", "mensagem": LOGO_INDISPONIVEL}), 503
-    return jsonify({**_logo_para_a_api(g.user, com_imagem=False), "mensagem": mensagem_do_envio_de_logo()}), 201
+    # Entrou no ar: a resposta já leva o JPEG, para o app guardar e imprimir no
+    # PDF do próximo recibo sem ter de buscar de novo. Na fila, só o estado.
+    no_ar = logo.get("estado") == "aprovado"
+    return jsonify({**_logo_para_a_api(g.user, com_imagem=no_ar), "mensagem": mensagem_do_envio_de_logo(logo)}), 201
 
 
 @app.post("/api/logo/remover")
@@ -10052,7 +10096,8 @@ def admin_excluir_motorista(driver_id):
 @app.get("/admin/logos")
 @admin_required
 def admin_logos():
-    """Fila de análise dos logos, os que estão em uso e as últimas decisões."""
+    """Os logos no ar (para conferir e retirar), a fila de análise, quando a
+    análise prévia está ligada, e as últimas decisões."""
     try:
         with get_store().pool.connection() as conn:
             linhas = [dict(l) for l in conn.execute(
@@ -10068,13 +10113,16 @@ def admin_logos():
     except Exception as exc:
         if not _migracao_email_pendente(exc):
             raise
-        return render_template("admin/logos.html", pendente=True, fila=[], em_uso=[], decididos=[])
+        return render_template("admin/logos.html", pendente=True, fila=[], em_uso=[], decididos=[],
+                               analise_previa=logo_com_analise_previa())
     fila = sorted((l for l in linhas if l["status"] == "em_analise"), key=lambda l: l["created_at"])
     em_uso = [l for l in linhas if l["status"] == "aprovado"]
+    for l in em_uso:
+        l["sem_analise"] = l["reviewed_by"] == LOGO_REVISOR_AUTOMATICO
     decididos = [l for l in linhas if l["status"] in ("recusado", "removido")][:40]
     app.logger.info("admin %s abriu os logos", g.admin["email"])
     return render_template("admin/logos.html", pendente=False, fila=fila, em_uso=em_uso, decididos=decididos,
-                           motivo_max=LOGO_MOTIVO_MAX)
+                           motivo_max=LOGO_MOTIVO_MAX, analise_previa=logo_com_analise_previa())
 
 
 @app.get("/admin/logos/<uuid:logo_id>.png")

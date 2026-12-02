@@ -329,6 +329,9 @@
         <span class="resultado-rotulo">Estimativa</span>
         <strong id="estimativa-faixa"></strong>
         <small id="estimativa-rota"></small>
+        <!-- Credito exigido pelo Google quando a rota aparece sem um mapa dele:
+             o nome "Google Maps", sem traducao. -->
+        <small class="credito-google" translate="no">Google Maps</small>
       </div>
       <p id="aviso-estimativa" class="dica" hidden></p>
       <p class="ajuda estimativa-nota">
@@ -462,7 +465,10 @@
 
     <!-- Chegada e km: o que a empresa do passageiro olha para aprovar a
          despesa (pedido de motorista, 2026-10). Opcionais; a corrida do app
-         preenche os dois sozinha. -->
+         preenche a chegada sozinha. O km e o motorista quem digita: a
+         distancia da rota estimada e dado do Google Maps, que os termos dele
+         nao deixam ir para o recibo, e nao e o km rodado. Ela aparece so como
+         dica (dica-km), com o credito. -->
     <div class="linha">
       <div>
         <label for="hora-fim">Chegada</label>
@@ -473,6 +479,7 @@
         <input type="text" id="km" inputmode="decimal" maxlength="8" placeholder="12,4">
       </div>
     </div>
+    <p id="dica-km" class="dica dica-neutra" hidden></p>
     <p id="erro-recibo" class="erro" hidden></p>
 
     <label for="origem">Origem *</label>
@@ -661,8 +668,8 @@
     <button id="btn-fechar-indicar" class="texto">Voltar</button>
   </div>
   <p class="ajuda">
-    Cada colega que cria a conta com o seu código e emite o primeiro recibo
-    rende <strong>1 mês de Pro grátis</strong> para você (até 3 meses).
+    Quando um colega cria a conta com o seu código e emite o primeiro recibo,
+    você ganha <strong>1 mês de Pro grátis</strong> (no máximo 1 mês por motorista).
   </p>
 
   <div class="cartao-pro cartao-indicacao">

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Denunciar o recibo #{{ rid }}{% endblock %}
+{% block banner_app %}{% endblock %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+
+{% block content %}
+<section class="auth-section">
+  <div class="container">
+    <div class="row justify-content-center">
+      <div class="col-md-10 col-lg-8 col-xl-6">
+        <div class="auth-card">
+          {% if enviada %}
+          <div class="auth-card-header">
+            <h1 class="auth-title">Denúncia recebida</h1>
+            <p class="auth-subtitle">
+              Obrigado por avisar. A equipe do Recibo Táxi analisa a denúncia do recibo
+              <strong>#{{ rid }}</strong> e, se for o caso, retira o logotipo ou o recibo do ar.
+              Se você deixou um contato, a resposta vai por ele.
+            </p>
+          </div>
+          <div class="text-center mt-3">
+            <a href="{{ url_for('recibo_view', rid=rid) }}" class="auth-switch-link">Voltar ao recibo</a>
+          </div>
+          {% else %}
+          <div class="auth-card-header">
+            <h1 class="auth-title">Denunciar este recibo</h1>
+            <p class="auth-subtitle">
+              Recibo <strong>#{{ rid }}</strong>. O recibo é emitido pelo motorista; o logotipo, quando há,
+              também foi enviado por ele. Conte o que há de errado e a equipe do Recibo Táxi analisa.
+            </p>
+          </div>
+
+          <form action="{{ url_for('denunciar_recibo', rid=rid) }}" method="post" class="auth-form">
+            <fieldset class="denuncia-motivos">
+              <legend class="form-label-auth">Qual é o problema?</legend>
+              {% for chave, frase in motivos.items() %}
+              <div class="form-check">
+                <input class="form-check-input" type="radio" name="motivo" id="motivo-{{ chave }}" value="{{ chave }}"
+                       {% if form.get('motivo') == chave %}checked{% endif %} required>
+                <label class="form-check-label" for="motivo-{{ chave }}">{{ frase }}</label>
+              </div>
+              {% endfor %}
+            </fieldset>
+
+            <div>
+              <label for="texto" class="form-label-auth">O que aconteceu? <span class="denuncia-opcional">(opcional, menos em "Outro motivo")</span></label>
+              <textarea id="texto" name="texto" rows="4" maxlength="{{ texto_max }}"
+                        class="form-control form-control-auth">{{ form.get('texto', '') }}</textarea>
+            </div>
+
+            <div>
+              <label for="contato" class="form-label-auth">Seu e-mail ou WhatsApp <span class="denuncia-opcional">(opcional, para a resposta)</span></label>
+              <input type="text" id="contato" name="contato" maxlength="{{ contato_max }}" autocomplete="email"
+                     class="form-control form-control-auth" value="{{ form.get('contato', '') }}">
+            </div>
+
+            <button type="submit" class="btn btn-auth-submit w-100">
+              <i class="bi bi-flag-fill me-2"></i>Enviar denúncia
+            </button>
+          </form>
+
+          <p class="auth-subtitle mt-3">
+            Guardamos a denúncia, o contato que você deixar e um resumo do endereço de onde ela veio, só para
+            evitar abuso. Veja a <a href="{{ url_for('privacidade') }}" class="auth-switch-link">Política de Privacidade</a>.
+          </p>
+          <div class="text-center mt-3">
+            <a href="{{ url_for('recibo_view', rid=rid) }}" class="auth-switch-link">Voltar ao recibo</a>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

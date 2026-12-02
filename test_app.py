@@ -1588,6 +1588,18 @@ _pbx = io.open("mobile/ios/App/App.xcodeproj/project.pbxproj", encoding="utf-8")
 _gradle = io.open("mobile/android/app/build.gradle", encoding="utf-8").read()
 _ver_ios = set(_re.findall(r"MARKETING_VERSION = ([0-9.]+);", _pbx))
 _ver_and = _re.search(r'versionName "([0-9.]+)"', _gradle)
+# O km da rota estimada e dado do Google Maps: os termos dele nao deixam esse
+# dado ir para o recibo nem ficar guardado, e ele nao e o km rodado (2026-11-30).
+_caixajs = io.open("mobile/www/caixa.js", encoding="utf-8").read()
+check("app: o km da estimativa nao preenche o recibo nem o lancamento da corrida",
+      "c.estimativa.km)) ||" not in _appjs and "kmDe(c.estimativa.km)" not in _caixajs
+      and "desenharDicaDoKm(kmDaRota)" in _appjs)
+check("app: a rota estimada e a dica do km levam o credito do Google, sem traducao",
+      'class="credito-google" translate="no">Google Maps<' in _html_app and "marca.setAttribute('translate', 'no')" in _appjs)
+_termos_gm = A.app.test_client().get("/termos").get_data(as_text=True)
+check("termos 4.1: a estimativa usa conteudo do Google Maps, com os termos e a politica dele",
+      "maps.google.com/help/terms_maps" in _termos_gm and "policies.google.com/privacy" in _termos_gm
+      and "ela não vai para o recibo" in _termos_gm)
 check("iPhone e Android com o mesmo numero de versao",
       len(_ver_ios) == 1 and _ver_and and _ver_ios == {_ver_and.group(1)},
       f"ios={_ver_ios} android={_ver_and.group(1) if _ver_and else None}")
@@ -3393,22 +3405,54 @@ try:
     check("segundo recibo do mesmo indicado nao rende de novo",
           store.get_user_by_id(_ind["_id"])["pro_until"] == _ind2["pro_until"])
     h = _ci.get("/indicar").get_data(as_text=True)
-    check("a pagina mostra o colega ativo e o mes ganho", "já emitiu recibo" in h and f"1 de {A.INDICACAO_MAX_MESES}" in h)
+    # "O que já rendeu" usa as classes do cartao escuro do painel dentro de um
+    # cartao claro: sem a regra propria, os numeros saiam creme sobre creme.
+    _css_in = io.open("public/static/css/app.css", encoding="utf-8").read()
+    check("os numeros de /indicar tem cor escura no cartao claro",
+          ".db-card:not(.profile-card) .profile-item-value { color: var(--coal); }" in _css_in
+          and ".db-card:not(.profile-card) .profile-item-label { color: var(--muted); }" in _css_in
+          and 'class="profile-item-value"' in h and 'class="db-card"' in h)
+    check("a pagina mostra o colega ativo e o mes ganho",
+          "já emitiu recibo" in h and _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">1</span>', h) is not None)
+    check("a pagina diz o teto de hoje, sem plural torto",
+          "no máximo 1 mês por motorista" in h and "até 1 meses" not in h and "até 3 meses" not in h)
     h = _ci.get("/dashboard").get_data(as_text=True)
     check("o painel mostra o Pro ate a data e o botao de renovar", "Plano Pro · até" in h and "Renovar o Pro" in h)
 
-    for _n in (2, 3, 4):
-        _cn, _ = _indicado(_n)
+    # Teto de 1 mes por motorista (02/12/2026; antes eram 3). A data da troca
+    # e fixada no teste, para o resultado nao depender do dia em que a suite roda:
+    # primeiro a regra nova (troca no passado), depois a antiga (troca no futuro).
+    _troca_orig = A.INDICACAO_TETO_NOVO_DESDE
+    try:
+        A.INDICACAO_TETO_NOVO_DESDE = A.datetime(2000, 1, 1, tzinfo=A.BR_TZ)
+        _cn, _u2 = _indicado(2)
         _cn.post("/recibo", data=_recibo)
-    _ind3 = store.get_user_by_id(_ind["_id"])
-    check("tres colegas ativos = tres meses, somados", _dias(_ind3["pro_until"]) in (89, 90), str(_ind3["pro_until"]))
-    with store.pool.connection() as conn:
-        _rewards = [l["reward"] for l in conn.execute(
-            "select reward from public.referrals where referrer_id = %s order by created_at", (_ind["_id"],)).fetchall()]
-    check("o quarto colega conta, mas bate no teto de meses",
-          len(_rewards) == 4 and _rewards[-1] == "teto_de_meses", str(_rewards))
-    check("o resumo conta os colegas e os meses", f"{A.INDICACAO_MAX_MESES} de {A.INDICACAO_MAX_MESES}"
-          in _ci.get("/indicar").get_data(as_text=True))
+        _ind3 = store.get_user_by_id(_ind["_id"])
+        check("regra nova: o segundo colega ativo nao rende outro mes (teto de 1)",
+              _dias(_ind3["pro_until"]) in (29, 30) and _referral(_u2["_id"])["reward"] == "teto_de_meses",
+              str(_ind3["pro_until"]))
+        # Colegas que criaram a conta antes da troca ainda contam pelo teto antigo.
+        A.INDICACAO_TETO_NOVO_DESDE = A.datetime(2100, 1, 1, tzinfo=A.BR_TZ)
+        _cn, _u3 = _indicado(3)
+        _cn.post("/recibo", data=_recibo)
+        _ind3 = store.get_user_by_id(_ind["_id"])
+        check("regra antiga para quem ja tinha indicado: o terceiro colega ativo ainda rende o mes",
+              _dias(_ind3["pro_until"]) in (59, 60) and "mes_pro" in _referral(_u3["_id"])["reward"], str(_ind3["pro_until"]))
+        _cn, _u4 = _indicado(4)
+        _cn.post("/recibo", data=_recibo)
+        check("regra antiga: o quarto colega conta, mas bate no teto de 3",
+              _referral(_u4["_id"])["reward"] == "teto_de_meses"
+              and _dias(store.get_user_by_id(_ind["_id"])["pro_until"]) in (59, 60))
+    finally:
+        A.INDICACAO_TETO_NOVO_DESDE = _troca_orig
+    check("o teto de hoje e de 1 mes, e o antigo era de 3",
+          A.INDICACAO_MAX_MESES == 1 and A.INDICACAO_MAX_MESES_ANTIGO == 3
+          and A.teto_da_indicacao(A.datetime(2026, 11, 30, tzinfo=A.BR_TZ)) == 3
+          and A.teto_da_indicacao(A.datetime(2026, 12, 2, 0, 0, 1, tzinfo=A.BR_TZ)) == 1
+          and A.teto_da_indicacao(None) == 1)
+    check("o resumo conta os meses ganhos",
+          _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">2</span>',
+                     _ci.get("/indicar").get_data(as_text=True)) is not None)
 
     _email_ass = f"assinante-{_suf_in}@teste.invalid"
     _ca = novo_cliente(_email_ass)
@@ -3616,7 +3660,44 @@ check("site: chegada e km ficam no recibo",
       _rk.get("trip_time") == "08:10" and _rk.get("trip_end_time") == "08:45" and _rk.get("distance_km") == "12.4"
       and _rk.get("km_display") == "12,4 km", str((_rk.get("trip_time"), _rk.get("trip_end_time"), _rk.get("distance_km"))))
 _pg_km = _ck.get(f"/recibo/{_rid_km}").get_data(as_text=True)
-check("pagina do recibo mostra horario e distancia", "08:10 às 08:45" in _pg_km and "12,4 km" in _pg_km)
+# Recibo novo (01/12/2026): saida e chegada em linha do tempo, cada uma com a
+# sua hora, no lugar do campo "Horário: 08:10 às 08:45"; a duracao sai das duas.
+check("pagina do recibo mostra a saida e a chegada com a hora de cada uma",
+      _re.search(r'rt-time">08:10</span>\s*<span class="rt-label">Saída', _pg_km) is not None
+      and _re.search(r'rt-time">08:45</span>\s*<span class="rt-label">Chegada', _pg_km) is not None)
+check("pagina do recibo mostra a distancia e a duracao", "12,4 km" in _pg_km and "35 min" in _pg_km)
+check("pagina do recibo diz em texto que e um recibo de corrida", "Recibo de corrida</span>" in _pg_km)
+check("pagina do recibo avisa que nao e documento fiscal", "Este recibo não é documento fiscal." in _pg_km)
+check("pagina do recibo mostra a data da corrida e a de emissao no formato daqui",
+      'receipt-trip-date">20/10/2026<' in _pg_km
+      and _re.search(r"Documento gerado em \d{2}/\d{2}/\d{4} via Recibo Táxi", _pg_km) is not None)
+# Sem horas e sem km: a linha do tempo continua (saida e chegada), sem hora e
+# sem a faixa de distancia e duracao.
+r = _ck.post("/recibo", data={"passageiro": "", "data": "2026-10-20", "origem": "Rodoviária", "destino": "Centro", "valor": "20,00"})
+_pg_seco = _ck.get(r.headers.get("Location", "").split("?")[0]).get_data(as_text=True)
+check("recibo sem horas nem km: linha do tempo sem hora e sem a faixa de distancia",
+      "Rodoviária" in _pg_seco and '<span class="rt-label">Saída</span>' in _pg_seco
+      and 'class="rt-time"' not in _pg_seco and 'class="receipt-stats"' not in _pg_seco)
+check("nunca duas linhas divisorias seguidas no recibo (sem WhatsApp, a chamada some com a linha dela)",
+      _re.search(r'receipt-doc-divider"></div>\s*<div class="receipt-doc-divider"', _pg_seco) is None)
+check("recibo sem passageiro nem observacao: a secao inteira some",
+      ">Passageiro<" not in _pg_seco and ">Observações<" not in _pg_seco)
+# So com observacao: a secao leva o titulo da observacao, nao o do passageiro.
+r = _ck.post("/recibo", data={"passageiro": "", "data": "2026-10-20", "origem": "A", "destino": "B", "valor": "20,00",
+                              "observacoes": "Bagagem no porta-malas"})
+_pg_obs = _ck.get(r.headers.get("Location", "").split("?")[0]).get_data(as_text=True)
+check("recibo so com observacao: titulo Observações, sem Passageiro",
+      "Bagagem no porta-malas" in _pg_obs and ">Observações<" in _pg_obs and ">Passageiro<" not in _pg_obs)
+for _saida, _chegada, _esp in [("08:10", "08:45", "35 min"), ("23:50", "00:10", "20 min"), ("08:00", "09:00", "1 h"),
+                               ("08:00", "09:05", "1 h 05 min"), ("08:00", "08:00", ""), ("08:00", "", ""), ("", "09:00", ""),
+                               ("8h", "09:00", ""), (None, None, "")]:
+    _dur = A.duracao_da_corrida({"trip_time": _saida, "trip_end_time": _chegada})
+    check(f"duracao da corrida {_saida!r} -> {_chegada!r} = {_esp!r}", _dur == _esp, _dur)
+# created_at e UTC: 01:30 de 02/12 em UTC ainda e 01/12 em Brasilia.
+for _criado, _esp in [("2026-12-02T01:30:00Z", "01/12/2026"), ("2026-12-01T15:00:00Z", "01/12/2026"),
+                      ("2026-12-01", "01/12/2026"), ("", ""), ("lixo qualquer", ""), ("lixo", "")]:
+    _ger = A.data_de_emissao({"created_at": _criado})
+    check(f"data de emissao de {_criado!r} = {_esp!r}", _ger == _esp, _ger)
 _msg_km = A.compose_receipt_message(dict(_rk), "https://x")
 check("mensagem do WhatsApp leva horario e distancia", "🕐 Horário: 08:10 às 08:45" in _msg_km and "📏 Distância: 12,4 km" in _msg_km)
 for _km_bom, _esp in [("12.4", "12.4"), ("12", "12.0"), ("12,45", "12.5"), ("", None), ("  ", None), ("12 km", "12.0")]:
@@ -5696,6 +5777,957 @@ check("limpeza: sem a tabela do Caixa (0022 por aplicar) segue e ainda expira o 
       _r.status_code == 200 and (_r.get_json() or {}).get("lancamentos_removidos") == 0 and _expirou_cx == [1],
       f"{_r.status_code} {_r.get_json()} {_expirou_cx}")
 A.CAIXA_A_PARTIR_DATA = _portao_cx
+
+# -- Programa de afiliados (migracao 0023) -----------------------------------
+# Regras do Anderson (2026-12-01): comissao so sobre assinatura do Pro com
+# pagamento confirmado; valor fixo, uma vez por indicado (anual ou mensal);
+# estorno desfaz; autoindicacao nao vale; afiliado e quem o painel marca;
+# libera em 30 dias, minimo para pagar; os valores nao aparecem no app.
+print("\n-- Programa de afiliados --")
+_suf_af = os.urandom(3).hex()
+_send_af, _stripe_af_orig, _seg_af = A.send_email, A.get_stripe, os.environ.get("REVENUECAT_WEBHOOK_SECRET")
+with store.pool.connection() as _conn:
+    _cfg_af_antes = dict(_conn.execute(
+        "select annual_cents, monthly_cents, min_payout_cents, release_days, updated_by from public.affiliate_settings where id").fetchone())
+
+
+class _StripeAf:
+    """Stripe de mentira: aceita a assinatura do webhook, e o corpo segue como JSON."""
+    class Webhook:
+        @staticmethod
+        def construct_event(payload, sig, secret):
+            return None
+
+    class Subscription:
+        @staticmethod
+        def modify(*a, **k):
+            return None
+
+
+A.send_email = lambda *a, **k: True
+A.get_stripe = lambda: _StripeAf
+os.environ["REVENUECAT_WEBHOOK_SECRET"] = "segredo-de-teste-123"
+try:
+    _n_af = [0]
+
+    def _conta_af(nome, codigo="", mesma_pessoa=False, completo=""):
+        """Conta nova; por padrao com CPF e WhatsApp proprios (o novo_cliente da a todos os mesmos).
+        Os indicados levam um nome que nao existe em mais nada, para a pagina do afiliado ser conferida."""
+        _n_af[0] += 1
+        email = f"af-{nome}-{_suf_af}@teste.invalid"
+        c = A.app.test_client()
+        c.post("/cadastro", data={"nome_completo": completo or f"Zulmira{nome.capitalize()} Indicada", "email": email,
+                                  "senha": "senha12345", "whatsapp": "11999998888", "cpf": "11144477735",
+                                  "uf": "SP", "cidade": "São Paulo", "placa": "abc1d23", "indicacao": codigo})
+        u = store.get_user_by_email(email)
+        if not mesma_pessoa:
+            store.update_user(u["_id"], {"cpf": f"9000000{_n_af[0]:04d}", "whatsapp": f"219{_n_af[0]:08d}"})
+        return c, store.get_user_by_email(email)
+
+    def _rc_af(tipo, did, **extra):
+        evento = {"type": tipo, "id": f"teste-suite-af-{_suf_af}-{os.urandom(3).hex()}", "app_user_id": did,
+                  "store": "APP_STORE", "environment": "PRODUCTION",
+                  "product_id": "br.com.recibotaxi.app.pro.mensal", "price_in_purchased_currency": 9.9,
+                  "currency": "BRL", "purchased_at_ms": int(time.time() * 1000), **extra}
+        r = A.app.test_client().post("/webhook/revenuecat", headers={"Authorization": "Bearer segredo-de-teste-123"},
+                                     json={"event": evento})
+        return (r.get_json() or {}).get("resultado", ""), evento
+
+    def _stripe_af(tipo, obj, livemode=True):
+        corpo = {"id": f"teste-suite-af-{_suf_af}-{os.urandom(3).hex()}", "type": tipo, "livemode": livemode,
+                 "created": int(time.time()), "data": {"object": obj}}
+        return A.app.test_client().post("/webhook/stripe", data=json.dumps(corpo), content_type="application/json",
+                                        headers={"Stripe-Signature": "t=1,v1=x"}).status_code
+
+    def _comissoes_af(afiliado_id):
+        with store.pool.connection() as conn:
+            return [dict(l) for l in conn.execute(
+                "select * from public.affiliate_commissions where affiliate_id = %s order by created_at",
+                (afiliado_id,)).fetchall()]
+
+    def _comissao_de(indicado_id):
+        with store.pool.connection() as conn:
+            l = conn.execute("select * from public.affiliate_commissions where referred_id = %s", (indicado_id,)).fetchone()
+        return dict(l) if l else None
+
+    def _ultimo_resultado(did):
+        with store.pool.connection() as conn:
+            l = conn.execute("select outcome from public.billing_events where driver_id = %s order by received_at desc limit 1",
+                             (did,)).fetchone()
+        return l["outcome"] if l else ""
+
+    # O futuro afiliado: conta comum, com o CPF e o WhatsApp padrao da suite.
+    _caf, _af = _conta_af("parceiro", mesma_pessoa=True, completo="Paulo Parceiro")
+    _caf.get("/indicar")
+    _cod_af = store.get_user_by_email(_af["email"])["referral_code"]
+    check("afiliados: quem nao e afiliado recebe 404 em /afiliado", _caf.get("/afiliado").status_code == 404)
+    check("afiliados: sem login, /afiliado manda entrar",
+          A.app.test_client().get("/afiliado").status_code == 302)
+    check("afiliados: o painel de quem nao e afiliado nao fala do programa",
+          "Programa de afiliados" not in _caf.get("/dashboard").get_data(as_text=True))
+
+    # Indicado de quem (ainda) nao e afiliado: paga e nao nasce comissao.
+    _, _r0 = _conta_af("antes", _cod_af)
+    check("afiliados: o cadastro com o codigo liga o indicado a quem indicou", _r0["referred_by"] == _af["_id"])
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r0["_id"])
+    check("afiliados: indicado de quem nao e afiliado nao gera comissao",
+          _res == "pro" and not _comissoes_af(_af["_id"]), _res)
+
+    # O painel marca o afiliado.
+    _email_adm_af = f"admin-af-{_suf_af}@teste.invalid"
+    store.upsert_admin(_email_adm_af, _gph("senha-da-suite-123"))
+    _cadm_af = A.app.test_client()
+    _cadm_af.post("/admin/login", data={"email": _email_adm_af, "senha": "senha-da-suite-123"},
+                  environ_base={"REMOTE_ADDR": "203.0.113.253"})
+    with _cadm_af.session_transaction() as _s_af:
+        _csrf_af = _s_af.get("admin_csrf", "")
+    check("afiliados: marcar sem csrf da 400",
+          _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"afiliado": "1"}).status_code == 400
+          and A.afiliado_desde(_af["_id"]) is None)
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    _desde_af = A.afiliado_desde(_af["_id"])
+    _ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
+    check("afiliados: o painel marca o afiliado e a ficha mostra",
+          r.status_code == 302 and _desde_af is not None and "Desmarcar afiliado" in _ficha_af, r.status_code)
+    _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    check("afiliados: marcar de novo nao muda a data", A.afiliado_desde(_af["_id"]) == _desde_af)
+    # A Stripe carimba o evento em segundos inteiros, e a suite marca e "paga"
+    # dentro do mesmo segundo: a marca recua um pouco para o pagamento vir depois.
+    with store.pool.connection() as _conn:
+        _conn.execute("update public.drivers set affiliate_since = affiliate_since - interval '5 seconds' where id = %s",
+                      (_af["_id"],))
+    check("afiliados: a ficha de quem nao e afiliado oferece marcar",
+          "Marcar como afiliado" in _cadm_af.get(f"/admin/motoristas/{_r0['_id']}").get_data(as_text=True))
+    check("afiliados: o afiliado abre /afiliado e o painel dele ganha o atalho",
+          _caf.get("/afiliado").status_code == 200
+          and "Programa de afiliados" in _caf.get("/dashboard").get_data(as_text=True))
+
+    # Quem ja pagava antes de o indicador virar afiliado: a renovacao nao conta.
+    _res, _ = _rc_af("RENEWAL", _r0["_id"])
+    check("afiliados: renovacao de quem ja pagava antes nao gera comissao (nao e o primeiro pagamento)",
+          "não é o primeiro pagamento" in _res and not _comissoes_af(_af["_id"]), _res)
+    # Evento que chega atrasado, de uma compra feita antes da marca.
+    _, _r0b = _conta_af("atrasado", _cod_af)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r0b["_id"], purchased_at_ms=int((time.time() - 2 * 86400) * 1000))
+    check("afiliados: pagamento anterior a marca de afiliado nao gera comissao",
+          "virou afiliado depois do pagamento" in _res and not _comissoes_af(_af["_id"]), _res)
+
+    # Mensal pela loja: R$ 5, uma vez so.
+    _cr1, _r1 = _conta_af("mensal", _cod_af)
+    _res, _ev1 = _rc_af("INITIAL_PURCHASE", _r1["_id"], original_transaction_id=f"otx-{_suf_af}-1")
+    _c1 = _comissao_de(_r1["_id"]) or {}
+    check("afiliados: assinatura mensal paga gera R$ 5,00, pendente, para o afiliado",
+          _c1.get("amount_cents") == 500 and _c1.get("cycle") == "mensal" and _c1.get("status") == "pendente"
+          and str(_c1.get("affiliate_id")) == _af["_id"] and _c1.get("source") == "revenuecat"
+          and "comissão de afiliado: R$ 5,00" in _res, f"{_res} {_c1}")
+    check("afiliados: a comissao libera 30 dias depois do pagamento",
+          _c1 and abs((_c1["release_at"] - _c1["payment_at"]).total_seconds() - 30 * 86400) < 5
+          and A.estado_da_comissao(_c1) == "a_liberar", str(_c1.get("release_at")))
+    A.app.test_client().post("/webhook/revenuecat", headers={"Authorization": "Bearer segredo-de-teste-123"},
+                             json={"event": _ev1})
+    _res, _ = _rc_af("RENEWAL", _r1["_id"], original_transaction_id=f"otx-{_suf_af}-1")
+    check("afiliados: webhook repetido e renovacao nao criam outra comissao (uma por indicado)",
+          len(_comissoes_af(_af["_id"])) == 1 and "comissão de afiliado" not in _res, _res)
+
+    # O que nao e pagamento: periodo de teste, valor zero, sandbox, produto de outro app.
+    _, _r1b = _conta_af("gratis", _cod_af)
+    for _extra, _rot in (({"period_type": "TRIAL"}, "periodo de teste"), ({"price_in_purchased_currency": 0}, "valor zero"),
+                         ({"product_id": "com.outroapp.pro"}, "produto de outro app")):
+        _rc_af("INITIAL_PURCHASE", _r1b["_id"], **_extra)
+        check(f"afiliados: {_rot} nao gera comissao", _comissao_de(_r1b["_id"]) is None)
+
+    # Anual pela Stripe (assinatura): R$ 9.
+    _, _r2 = _conta_af("anual", _cod_af)
+    _obj2 = {"id": f"cs_af2_{_suf_af}", "customer": f"cus_af2_{_suf_af}", "subscription": f"sub_af2_{_suf_af}",
+             "payment_status": "paid", "amount_total": 5990, "currency": "brl",
+             "metadata": {"user_id": _r2["_id"], "plan": "pro", "ciclo": "anual"}}
+    check("afiliados: evento da Stripe em modo de teste nao gera comissao",
+          _stripe_af("checkout.session.completed", _obj2, livemode=False) == 200 and _comissao_de(_r2["_id"]) is None)
+    store.update_user(_r2["_id"], {"plan": "free", "stripe_subscription_id": None, "subscription_status": "inactive"})
+    _st = _stripe_af("checkout.session.completed", _obj2)
+    _c2 = _comissao_de(_r2["_id"]) or {}
+    check("afiliados: assinatura anual paga na Stripe gera R$ 9,00",
+          _st == 200 and _c2.get("amount_cents") == 900 and _c2.get("cycle") == "anual" and _c2.get("source") == "stripe"
+          and "comissão de afiliado: R$ 9,00" in _ultimo_resultado(_r2["_id"]), f"{_st} {_c2}")
+    _, _r2b = _conta_af("cupomcem", _cod_af)
+    _stripe_af("checkout.session.completed", dict(_obj2, id=f"cs_af2b_{_suf_af}", customer=f"cus_af2b_{_suf_af}",
+                                                  subscription=f"sub_af2b_{_suf_af}", amount_total=0,
+                                                  metadata={"user_id": _r2b["_id"], "plan": "pro", "ciclo": "anual"}))
+    check("afiliados: checkout de valor zero na Stripe nao gera comissao", _comissao_de(_r2b["_id"]) is None)
+
+    # Anual pago uma vez (Pix ou cartao): tambem R$ 9, e so na passagem que libera o Pro.
+    _, _r3 = _conta_af("pix", _cod_af)
+    _obj3 = {"id": f"cs_af3_{_suf_af}", "customer": f"cus_af3_{_suf_af}", "mode": "payment", "payment_status": "paid",
+             "payment_intent": f"pi_af3_{_suf_af}", "amount_total": 5990, "currency": "brl",
+             "metadata": {"user_id": _r3["_id"], "modo": "prepago", "plan": "pro_anual_pix"}}
+    _stripe_af("checkout.session.completed", dict(_obj3, payment_status="unpaid"))
+    check("afiliados: Pix ainda nao pago nao gera comissao", _comissao_de(_r3["_id"]) is None)
+    _stripe_af("checkout.session.async_payment_succeeded", _obj3)
+    _stripe_af("checkout.session.completed", _obj3)
+    _c3 = _comissao_de(_r3["_id"]) or {}
+    check("afiliados: anual pago uma vez gera R$ 9,00, uma comissao so, com a referencia do pagamento",
+          _c3.get("amount_cents") == 900 and _c3.get("payment_ref") == f"pi_af3_{_suf_af}"
+          and sum(1 for c in _comissoes_af(_af["_id"]) if str(c["referred_id"]) == _r3["_id"]) == 1, str(_c3))
+
+    # Autoindicacao e conta interna.
+    _, _r4 = _conta_af("euproprio", _cod_af, mesma_pessoa=True)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r4["_id"])
+    check("afiliados: indicado com o CPF do afiliado e autoindicacao e nao gera comissao",
+          "autoindicação" in _res and _comissao_de(_r4["_id"]) is None, _res)
+    _base_mp = {"_id": "a", "cpf": "111.444.777-35", "email": "A@x.com", "whatsapp": "(11) 99999-8888"}
+    check("afiliados: mesma pessoa por CPF, e-mail ou WhatsApp (com ou sem 55), e so por eles",
+          A.mesma_pessoa(_base_mp, {"_id": "b", "cpf": "11144477735"})
+          and A.mesma_pessoa(_base_mp, {"_id": "b", "email": " a@X.com "})
+          and A.mesma_pessoa(_base_mp, {"_id": "b", "whatsapp": "+55 11 99999-8888"})
+          and A.mesma_pessoa(_base_mp, dict(_base_mp))
+          and not A.mesma_pessoa(_base_mp, {"_id": "b", "cpf": "52998224725", "email": "b@x.com", "whatsapp": "11988887777"})
+          and not A.mesma_pessoa({"_id": "a"}, {"_id": "b"}))
+    _, _r5 = _conta_af("interna", _cod_af)
+    A.auth_marcar_conta_interna(_r5["_id"], True)
+    _res, _ = _rc_af("INITIAL_PURCHASE", _r5["_id"])
+    check("afiliados: conta interna nao gera comissao", "conta interna" in _res and _comissao_de(_r5["_id"]) is None, _res)
+
+    # Estorno ANTES de pagar: reembolso na loja desfaz; cancelamento comum e
+    # reembolso de uma renovacao (outra cobranca) nao.
+    _, _r6 = _conta_af("fica", _cod_af)
+    _rc_af("INITIAL_PURCHASE", _r6["_id"])
+    _res, _ = _rc_af("CANCELLATION", _r6["_id"], cancel_reason="UNSUBSCRIBE")
+    _res2, _ = _rc_af("CANCELLATION", _r6["_id"], cancel_reason="CUSTOMER_SUPPORT",
+                      purchased_at_ms=int((time.time() + 40 * 86400) * 1000))
+    check("afiliados: cancelamento comum e reembolso de uma renovacao nao desfazem a comissao",
+          (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente" and "estornada" not in _res + _res2, _res + _res2)
+    _res, _ = _rc_af("CANCELLATION", _r1["_id"], cancel_reason="CUSTOMER_SUPPORT",
+                     purchased_at_ms=_ev1["purchased_at_ms"])
+    _c1 = _comissao_de(_r1["_id"]) or {}
+    check("afiliados: reembolso do pagamento de origem na loja estorna a comissao",
+          _c1.get("status") == "estornada" and _c1.get("paid_at") is None and A.estado_da_comissao(_c1) == "estornada"
+          and "comissão de afiliado estornada" in _res, _res)
+
+    # Liberacao, minimo e pagamento.
+    _tot = A.somar_comissoes(A.comissoes_do_afiliado(_af["_id"]))
+    check("afiliados: os totais separam a liberar, liberado, pago e estornadas",
+          _tot == {"assinaturas": 3, "a_liberar": 2300, "liberado": 0, "pago": 0, "estornadas": 1, "estornado_pago": 0},
+          str(_tot))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel lista o afiliado, os valores e nao oferece pagar sem nada liberado",
+          _af["email"] in _pg_adm and "Valores do programa" in _pg_adm and 'value="9,00"' in _pg_adm
+          and "Marcar como pago" not in _pg_adm and 'href="/admin/afiliados"' in _pg_adm)
+    with store.pool.connection() as _conn:
+        _conn.execute("""update public.affiliate_commissions set release_at = now() - interval '1 minute'
+                          where referred_id = any(%s::uuid[])""", ([_r2["_id"], _r3["_id"]],))
+    check("afiliados: depois do prazo a comissao fica liberada",
+          A.estado_da_comissao(_comissao_de(_r2["_id"])) == "liberada"
+          and A.somar_comissoes(A.comissoes_do_afiliado(_af["_id"]))["liberado"] == 1800)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "1800"},
+                      follow_redirects=True)
+    check("afiliados: abaixo do minimo de R$ 50,00 o painel nao marca como pago",
+          "não chegou ao mínimo" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente"
+          and "Marcar como pago" not in r.get_data(as_text=True) and "para o mínimo" in r.get_data(as_text=True))
+    check("afiliados: mudar os valores sem csrf da 400",
+          _cadm_af.post("/admin/afiliados/config", data={"anual": "12", "mensal": "5", "minimo": "15", "dias": "30"}).status_code == 400)
+    r = _cadm_af.post("/admin/afiliados/config", data={"csrf": _csrf_af, "anual": "abc", "mensal": "5", "minimo": "15", "dias": "30"},
+                      follow_redirects=True)
+    check("afiliados: valor que nao e numero nao muda nada",
+          "Nada foi alterado" in r.get_data(as_text=True) and A.config_de_afiliados()["annual_cents"] == _cfg_af_antes["annual_cents"])
+    _cadm_af.post("/admin/afiliados/config", data={"csrf": _csrf_af, "anual": "12,00", "mensal": "6,50", "minimo": "15", "dias": "45"})
+    _cfg_novo = A.config_de_afiliados()
+    check("afiliados: o painel muda os valores do programa e guarda quem mudou",
+          (_cfg_novo["annual_cents"], _cfg_novo["monthly_cents"], _cfg_novo["min_payout_cents"], _cfg_novo["release_days"])
+          == (1200, 650, 1500, 45) and _cfg_novo["updated_by"] == _email_adm_af, str(_cfg_novo))
+    check("afiliados: comissao que ja existia guarda o valor do dia em que nasceu",
+          (_comissao_de(_r2["_id"]) or {}).get("amount_cents") == 900)
+    _, _r7 = _conta_af("valornovo", _cod_af)
+    _stripe_af("checkout.session.completed", dict(_obj2, id=f"cs_af7_{_suf_af}", customer=f"cus_af7_{_suf_af}",
+                                                  subscription=f"sub_af7_{_suf_af}",
+                                                  metadata={"user_id": _r7["_id"], "plan": "pro", "ciclo": "anual"}))
+    _c7 = _comissao_de(_r7["_id"]) or {}
+    check("afiliados: comissao nova nasce com o valor e o prazo novos",
+          _c7.get("amount_cents") == 1200
+          and abs((_c7["release_at"] - _c7["payment_at"]).total_seconds() - 45 * 86400) < 5, str(_c7))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: com o liberado no minimo, o painel oferece marcar como pago",
+          "Marcar como pago" in _pg_adm and 'name="total" value="1800"' in _pg_adm and "Já fiz o Pix de R$ 18,00" in _pg_adm)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "total": "1800"}, follow_redirects=True)
+    check("afiliados: sem confirmar o Pix, nada e marcado",
+          "Marque a caixa" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente")
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "900"},
+                      follow_redirects=True)
+    check("afiliados: se o valor liberado mudou desde a tela, nada e marcado",
+          "mudou desde que a página abriu" in r.get_data(as_text=True) and (_comissao_de(_r2["_id"]) or {}).get("status") == "pendente")
+    check("afiliados: marcar como pago sem csrf da 400",
+          _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"confirmo": "1", "total": "1800"}).status_code == 400)
+    r = _cadm_af.post(f"/admin/afiliados/{_af['_id']}/pagar", data={"csrf": _csrf_af, "confirmo": "1", "total": "1800"},
+                      follow_redirects=True)
+    _c2, _c3 = _comissao_de(_r2["_id"]) or {}, _comissao_de(_r3["_id"]) or {}
+    check("afiliados: marcar como pago paga as liberadas, grava quem e quando, e deixa as outras",
+          _c2.get("status") == _c3.get("status") == "paga" and _c2.get("paid_by") == _email_adm_af and _c2.get("paid_at")
+          and (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente"
+          and "2 comissão(ões) marcada(s) como paga(s): R$ 18,00" in r.get_data(as_text=True), r.get_data(as_text=True)[:200])
+
+    # Estorno DEPOIS de pagar: fica registrado a parte.
+    _ch2 = {"id": f"ch_af2_{_suf_af}", "customer": f"cus_af2_{_suf_af}", "amount": 5990, "amount_refunded": 2000,
+            "refunded": False, "created": int(time.time())}
+    _stripe_af("charge.refunded", _ch2)
+    check("afiliados: estorno parcial na Stripe nao desfaz a comissao", (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True), livemode=False)
+    check("afiliados: estorno em modo de teste nao desfaz a comissao", (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True, created=int(time.time()) - 60 * 86400))
+    check("afiliados: estorno de outra cobranca do mesmo cliente nao desfaz a comissao",
+          (_comissao_de(_r2["_id"]) or {}).get("status") == "paga")
+    _stripe_af("charge.refunded", dict(_ch2, amount_refunded=5990, refunded=True))
+    _c2 = _comissao_de(_r2["_id"]) or {}
+    check("afiliados: estorno total do pagamento de origem, depois de pago, vira estornada-depois-de-paga",
+          _c2.get("status") == "estornada" and _c2.get("paid_at") and A.estado_da_comissao(_c2) == "estornada_paga"
+          and "comissão de afiliado estornada" in _ultimo_resultado(_r2["_id"]), str(_c2))
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel avisa o que foi estornado depois de pago",
+          "estornada depois de paga" in _pg_adm and "R$ 9,00 em comissão estornada depois de paga" in _pg_adm)
+    # Estorno pela referencia do pagamento, com a conta do indicado ja excluida.
+    with store.pool.connection() as _conn:
+        _conn.execute("update public.affiliate_commissions set referred_id = null where id = %s", (_c3["id"],))
+    _stripe_af("charge.refunded", {"id": f"ch_af3_{_suf_af}", "payment_intent": f"pi_af3_{_suf_af}", "amount": 5990,
+                                   "amount_refunded": 5990, "refunded": True, "created": int(time.time())})
+    with store.pool.connection() as _conn:
+        _c3 = dict(_conn.execute("select * from public.affiliate_commissions where id = %s", (_c3["id"],)).fetchone())
+    check("afiliados: o estorno acha a comissao pela referencia do pagamento quando o indicado ja nao existe",
+          _c3["status"] == "estornada" and _c3["reversed_reason"] == "estorno na Stripe", str(_c3))
+    # Estorno a mao, pelo painel.
+    _c6 = _comissao_de(_r6["_id"])
+    r = _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"csrf": _csrf_af}, follow_redirects=True)
+    check("afiliados: estornar pelo painel pede confirmacao",
+          "Marque a caixa" in r.get_data(as_text=True) and (_comissao_de(_r6["_id"]) or {}).get("status") == "pendente")
+    check("afiliados: estornar pelo painel sem csrf da 400",
+          _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"confirmo": "1"}).status_code == 400)
+    r = _cadm_af.post(f"/admin/afiliados/comissoes/{_c6['id']}/estornar", data={"csrf": _csrf_af, "confirmo": "1"},
+                      follow_redirects=True)
+    _c6 = _comissao_de(_r6["_id"]) or {}
+    check("afiliados: o painel estorna a comissao a mao e grava quem estornou",
+          _c6.get("status") == "estornada" and _email_adm_af in _c6.get("reversed_reason", "")
+          and "estornada" in r.get_data(as_text=True))
+
+    # A pagina do afiliado: valores de hoje, numeros, e nada do indicado.
+    _pg_af = _caf.get("/afiliado").get_data(as_text=True)
+    check("afiliados: a pagina mostra o codigo, o link, os valores de hoje e as regras",
+          f'value="{_cod_af}"' in _pg_af and f"/i/{_cod_af}" in _pg_af and "R$ 12,00" in _pg_af and "R$ 6,50" in _pg_af
+          and "R$ 15,00" in _pg_af and "45 dias" in _pg_af and "Como funciona" in _pg_af and "wa.me/?text=" in _pg_af)
+    check("afiliados: a pagina mostra as comissoes com data, plano, valor e situacao",
+          "Suas comissões" in _pg_af and "Anual" in _pg_af and "Mensal" in _pg_af and "libera em" in _pg_af
+          and "cancelada (pagamento estornado)" in _pg_af)
+    _dados_indicados = [v for u in (_r0, _r0b, _r1, _r1b, _r2, _r2b, _r3, _r4, _r5, _r6, _r7)
+                        for v in (u["email"], u["_id"], u["cpf"], u["whatsapp"])] + ["Zulmira", "Indicada"]
+    check("afiliados: a pagina do afiliado nao mostra nome, e-mail, id, CPF nem WhatsApp de nenhum indicado",
+          not [v for v in _dados_indicados if v and v != _af["cpf"] and v != _af["whatsapp"] and v in _pg_af],
+          str([v for v in _dados_indicados if v and v in _pg_af][:3]))
+    check("afiliados: a pagina do afiliado nao vai para a busca e o script leva nonce",
+          'content="noindex, nofollow"' in _pg_af and "<script nonce=" in _pg_af)
+    with A.app.test_request_context(base_url="https://www.recibotaxi.com.br"):
+        _msg_af = A.mensagem_de_afiliado(_af, _cod_af)
+    check("afiliados: a mensagem pronta diz que e parceria e nao promete mes de Pro",
+          "sou parceiro do app" in _msg_af and "mês de Pro" not in _msg_af and f"/i/{_cod_af}" in _msg_af, _msg_af)
+
+    # Os valores nao aparecem no app: nem na sessao que ele le, nem no codigo dele.
+    _sess_af = json.dumps(_caf.get("/api/sessao").get_json() or {}, ensure_ascii=False).lower()
+    check("afiliados: a sessao do app nao traz nada do programa",
+          "afiliad" not in _sess_af and "comiss" not in _sess_af and "affiliate" not in _sess_af, _sess_af[:120])
+    _app_af = "".join(io.open(f"mobile/www/{_f}", encoding="utf-8").read().lower()
+                      for _f in ("app.js", "index.html", "caixa.js", "config.js"))
+    check("afiliados: o codigo do app nao fala em afiliado nem em comissao",
+          "afiliad" not in _app_af and "comiss" not in _app_af)
+
+    # Regras de 01/12/2026: o PAINEL nao exclui conta de afiliado; o proprio
+    # afiliado pode excluir a dele (teste mais abaixo, com outra conta).
+    _pg_ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
+    check("afiliados: a ficha do afiliado nao oferece o formulario de exclusao",
+          'id="formExcluirMotorista"' not in _pg_ficha_af and "conta de afiliado não é excluída" in _pg_ficha_af)
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
+                      follow_redirects=True)
+    check("afiliados: o painel recusa excluir a conta de um afiliado",
+          store.get_user_by_id(_af["_id"]) is not None and "conta de afiliado não é excluída" in r.get_data(as_text=True))
+    _pg_regras_af = _caf.get("/afiliado").get_data(as_text=True)
+    check("afiliados: a pagina diz que a comissao vem no lugar do mes de Pro e o que acontece ao excluir a conta",
+          "e não o mês de Pro por colega indicado" in _pg_regras_af
+          and "as comissões que ainda não foram pagas são canceladas" in _pg_regras_af)
+
+    # Afiliado nao ganha o mes de Pro por colega ativo: so a comissao, quando o
+    # indicado assina. O primeiro recibo do indicado nao muda o plano dele.
+    _c10, _r10 = _conta_af("ativo", _cod_af)
+    _c10.post("/recibo", data={"passageiro": "P", "data": "2026-12-01", "origem": "A", "destino": "B", "valor": "10,00"})
+    with store.pool.connection() as _conn:
+        _ref10 = _conn.execute("select activated_at, reward from public.referrals where referred_id = %s",
+                               (_r10["_id"],)).fetchone()
+    _af_depois = store.get_user_by_id(_af["_id"])
+    check("afiliados: o primeiro recibo do indicado nao da mes de Pro ao afiliado",
+          _ref10 is not None and _ref10["activated_at"] is not None and _ref10["reward"] == "afiliado_sem_mes_pro"
+          and _af_depois["plan"] == "free" and not _af_depois.get("pro_until"),
+          f"{_ref10} {_af_depois.get('plan')} {_af_depois.get('pro_until')}")
+    r = _caf.get("/indicar")
+    check("afiliados: /indicar (que promete o mes de Pro) leva o afiliado para a pagina dele",
+          r.status_code == 302 and r.headers.get("Location", "").endswith("/afiliado"), r.headers.get("Location"))
+
+    # O proprio afiliado pode excluir a conta dele. A equipe recebe antes um
+    # aviso com os totais, porque as comissoes saem junto com a conta.
+    _caf2, _af2 = _conta_af("parceiro2")
+    _caf2.get("/indicar")
+    _cod_af2 = store.get_user_by_email(_af2["email"])["referral_code"]
+    _cadm_af.post(f"/admin/motoristas/{_af2['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    _, _r11 = _conta_af("dele", _cod_af2)
+    _rc_af("INITIAL_PURCHASE", _r11["_id"])
+    _avisos_af, _send_antes, _destino_antes = [], A.send_email, A.destino_dos_avisos
+    A.send_email = lambda destino, assunto, corpo, **k: _avisos_af.append((destino, assunto, corpo)) or True
+    A.destino_dos_avisos = lambda email: "equipe@teste.invalid"
+    try:
+        r = A.app.test_client().post("/api/login", json={"email": _af2["email"], "senha": "senha12345"})
+        _cab_af2 = {"Authorization": f"Bearer {(r.get_json() or {}).get('access_token', '')}"}
+        r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af2, json={"senha": "senha12345"})
+    finally:
+        A.send_email, A.destino_dos_avisos = _send_antes, _destino_antes
+    check("afiliados: o proprio afiliado exclui a conta pelo app",
+          r.status_code == 200 and (r.get_json() or {}).get("excluida") is True
+          and store.get_user_by_id(_af2["_id"]) is None, f"{r.status_code} {r.get_data(as_text=True)[:120]}")
+    check("afiliados: a equipe e avisada da exclusao, com os totais das comissoes",
+          len(_avisos_af) == 1 and _avisos_af[0][0] == "equipe@teste.invalid" and "excluiu a própria conta" in _avisos_af[0][2]
+          and "Assinaturas que geraram comissão: 1" in _avisos_af[0][2] and _cod_af2 in _avisos_af[0][2],
+          str(_avisos_af)[:300])
+    check("afiliados: o indicado do afiliado excluido continua com a conta",
+          store.get_user_by_id(_r11["_id"]) is not None)
+
+    # Desmarcar: ele deixa de ver a pagina; o painel continua mostrando o que ficou.
+    _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "0"})
+    check("afiliados: desmarcado, o motorista perde a pagina e os indicados novos nao geram comissao",
+          A.afiliado_desde(_af["_id"]) is None and _caf.get("/afiliado").status_code == 404)
+    _, _r8 = _conta_af("depois", _cod_af)
+    _rc_af("INITIAL_PURCHASE", _r8["_id"])
+    _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
+    check("afiliados: o painel continua listando o desmarcado com as comissoes dele",
+          _comissao_de(_r8["_id"]) is None and _af["email"] in _pg_adm and "(desmarcado)" in _pg_adm)
+    # Desmarcado, mas com comissoes registradas: o painel continua sem excluir
+    # (apagaria o historico do que foi pago).
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
+                      follow_redirects=True)
+    check("afiliados: ex-afiliado com comissoes registradas tambem nao sai pelo painel",
+          A.comissoes_registradas(_af["_id"]) > 0 and store.get_user_by_id(_af["_id"]) is not None
+          and "comissões de afiliado registradas" in r.get_data(as_text=True))
+    # Quem nunca foi afiliado segue podendo ser excluido pelo painel.
+    _, _r9 = _conta_af("comum")
+    r = _cadm_af.post(f"/admin/motoristas/{_r9['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"})
+    check("afiliados: motorista comum continua podendo ser excluido pelo painel",
+          store.get_user_by_id(_r9["_id"]) is None, str(r.status_code))
+finally:
+    A.send_email, A.get_stripe = _send_af, _stripe_af_orig
+    if _seg_af is None:
+        os.environ.pop("REVENUECAT_WEBHOOK_SECRET", None)
+    else:
+        os.environ["REVENUECAT_WEBHOOK_SECRET"] = _seg_af
+    with store.pool.connection() as _conn:
+        _conn.execute("""update public.affiliate_settings set annual_cents = %(annual_cents)s,
+                           monthly_cents = %(monthly_cents)s, min_payout_cents = %(min_payout_cents)s,
+                           release_days = %(release_days)s, updated_by = %(updated_by)s where id""", _cfg_af_antes)
+check("afiliados: os valores do programa voltaram ao que eram antes da suite",
+      {k: A.config_de_afiliados()[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")}
+      == {k: _cfg_af_antes[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")})
+
+# -- Logo do motorista no recibo e denuncia de recibo (migracao 0024) --------
+# Regras: so no Pro; cada logo passa por analise antes de aparecer; o logo e
+# decidido na EMISSAO e fica no recibo; quando o Pro acaba, os recibos novos
+# voltam a marca do Recibo Taxi e os antigos ficam; a retirada alcanca os ja
+# emitidos; todo recibo tem "Denunciar este recibo".
+print("\n-- Logo do motorista no recibo --")
+import base64 as _b64_lg
+from PIL import Image as _Img_lg, ImageDraw as _Draw_lg
+
+_suf_lg = os.urandom(3).hex()
+_send_lg, _avisos_lg = A.send_email, []
+A.send_email = lambda destino, assunto, corpo, **k: _avisos_lg.append((destino, assunto, corpo)) or True
+
+
+def _imagem_lg(largura=600, altura=200, modo="RGB", formato="PNG", margem=0, cor=(27, 79, 168), fundo=(255, 255, 255), **salvar):
+    """Um "logo" de teste: um bloco colorido com uma faixa, sobre um fundo liso (ou transparente)."""
+    img = _Img_lg.new("RGBA" if modo == "RGBA" else "RGB", (largura, altura), (0, 0, 0, 0) if modo == "RGBA" else fundo)
+    d = _Draw_lg.Draw(img)
+    d.rectangle([margem, margem, largura - 1 - margem, altura - 1 - margem], fill=cor)
+    d.rectangle([margem + 8, margem + 8, margem + (largura - 2 * margem) // 3, altura - 9 - margem], fill=(242, 140, 40))
+    if modo not in ("RGB", "RGBA"):
+        img = img.convert(modo)
+    saida = io.BytesIO()
+    img.save(saida, formato, **salvar)
+    return saida.getvalue()
+
+
+def _logos_lg(did):
+    with store.pool.connection() as conn:
+        return [dict(l) for l in conn.execute(
+            """select id, status, is_current, width, height, reason, removed_by,
+                      png is not null as tem_png, jpeg is not null as tem_jpeg, og_jpeg is not null as tem_og
+                 from public.driver_logos where driver_id = %s order by created_at""", (did,)).fetchall()]
+
+
+def _logo_do_recibo_lg(rid):
+    with store.pool.connection() as conn:
+        l = conn.execute("select logo_id from public.receipts where rid = %s", (rid,)).fetchone()
+    return str(l["logo_id"]) if l and l["logo_id"] else None
+
+
+def _emitir_lg(cliente, **extra):
+    """Emite pelo site e devolve o codigo do recibo."""
+    r = cliente.post("/recibo", data={"passageiro": "P", "data": "2026-12-01", "origem": "A", "destino": "B",
+                                      "valor": "10,00", **extra})
+    return r.headers.get("Location", "").rsplit("/", 1)[-1].split("?")[0]
+
+
+def _enviar_lg(cliente, dados, aceite=True, nome="logo.png"):
+    campos = {"arquivo": (io.BytesIO(dados), nome)}
+    if aceite:
+        campos["aceite"] = "1"
+    return cliente.post("/perfil/logo", data=campos, content_type="multipart/form-data", follow_redirects=True)
+
+
+try:
+    # -- O tratamento da imagem, sem banco --
+    _ok_lg = A.preparar_logo(_imagem_lg(900, 300, modo="RGBA", margem=60))
+    _png_lg = _Img_lg.open(io.BytesIO(_ok_lg["png"]))
+    _jpg_lg = _Img_lg.open(io.BytesIO(_ok_lg["jpeg"]))
+    _og_lg = _Img_lg.open(io.BytesIO(_ok_lg["og"]))
+    check("logo: a margem vazia sai e a imagem cabe na caixa de 660 x 192, sem deformar",
+          _png_lg.size == (_ok_lg["largura"], _ok_lg["altura"]) and _png_lg.width <= 660 and _png_lg.height <= 192
+          and abs(_png_lg.width / _png_lg.height - 780 / 180) < 0.05, str(_png_lg.size))
+    check("logo: a pagina recebe PNG, o PDF recebe JPEG RGB sem ser progressivo, e a previa do link tem 1200 x 630",
+          _png_lg.format == "PNG" and _jpg_lg.format == "JPEG" and _jpg_lg.mode == "RGB"
+          and not _jpg_lg.info.get("progressive") and _og_lg.size == (1200, 630) and _og_lg.mode == "RGB",
+          f"{_png_lg.format} {_jpg_lg.format} {_jpg_lg.mode} {_og_lg.size}")
+    _branco_lg = A.preparar_logo(_imagem_lg(900, 300, margem=60))
+    _azul_lg = A.preparar_logo(_imagem_lg(600, 200))
+    check("logo: a margem branca de um print sai; o fundo colorido que vai ate a borda faz parte do desenho e fica",
+          abs(_branco_lg["largura"] / _branco_lg["altura"] - 780 / 180) < 0.05
+          and (_azul_lg["largura"], _azul_lg["altura"]) == (576, 192),
+          f"{_branco_lg['largura']}x{_branco_lg['altura']} {_azul_lg['largura']}x{_azul_lg['altura']}")
+    _cmyk_lg = A.preparar_logo(_imagem_lg(600, 200, modo="CMYK", formato="JPEG"))
+    _cinza_lg = A.preparar_logo(_imagem_lg(600, 200, modo="L", formato="PNG"))
+    check("logo: JPEG em CMYK e PNG em tons de cinza viram RGB (o PDF do app so entende RGB)",
+          _Img_lg.open(io.BytesIO(_cmyk_lg["jpeg"])).mode == "RGB" and _Img_lg.open(io.BytesIO(_cinza_lg["jpeg"])).mode == "RGB")
+    # EXIF fora: a foto de celular leva GPS e modelo do aparelho.
+    _exif_lg = _Img_lg.Exif()
+    _exif_lg[0x010F] = "Fabricante de teste"
+    _com_exif_lg = A.preparar_logo(_imagem_lg(600, 200, formato="JPEG", exif=_exif_lg))
+    check("logo: o EXIF do arquivo nao segue para as imagens guardadas",
+          not _Img_lg.open(io.BytesIO(_com_exif_lg["jpeg"])).getexif() and b"Fabricante de teste" not in _com_exif_lg["png"]
+          and b"Fabricante de teste" not in _com_exif_lg["jpeg"])
+
+    def _recusa_lg(dados):
+        try:
+            A.preparar_logo(dados)
+        except A.LogoInvalido as exc:
+            return str(exc)
+        return ""
+
+    _quadros_lg = io.BytesIO()
+    _Img_lg.new("RGB", (300, 150), (200, 0, 0)).save(_quadros_lg, "PNG", save_all=True,
+                                                     append_images=[_Img_lg.new("RGB", (300, 150), (0, 0, 200))])
+    for _nome_lg, _dados_lg, _trecho_lg in [
+            ("arquivo que nao e imagem", b"isto nao e uma imagem" * 50, "PNG ou JPG"),
+            ("GIF (formato fora da lista)", _imagem_lg(600, 200, formato="GIF"), "PNG ou JPG"),
+            ("arquivo vazio", b"", "Escolha o arquivo"),
+            ("mais de 2 MB", b"\x89PNG\r\n\x1a\n" + os.urandom(A.LOGO_ARQUIVO_MAX), "passa de 2 MB"),
+            ("comprido demais (7:1)", _imagem_lg(1400, 200), "comprido demais"),
+            ("alto demais (1:4)", _imagem_lg(150, 600), "alto demais"),
+            ("pequeno demais", _imagem_lg(90, 60), "pequena demais"),
+            ("de uma cor so", _b64_lg.b64decode(_b64_lg.b64encode(
+                (lambda b: (_Img_lg.new("RGB", (400, 200), (255, 255, 255)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO()))),
+             "uma cor só"),
+            ("toda transparente", (lambda b: (_Img_lg.new("RGBA", (400, 200), (0, 0, 0, 0)).save(b, "PNG"), b.getvalue())[1])(io.BytesIO()),
+             "transparente"),
+            ("animada", _quadros_lg.getvalue(), "animada")]:
+        _frase_lg = _recusa_lg(_dados_lg)
+        check(f"logo recusado: {_nome_lg}", _trecho_lg in _frase_lg, _frase_lg)
+
+    # -- Contas: um Pro, um Gratis e o painel --
+    def _conta_lg(nome, pro=False):
+        email = f"logo-{nome}-{_suf_lg}@teste.invalid"
+        c = novo_cliente(email)
+        u = store.get_user_by_email(email)
+        if pro:
+            store.update_user(u["_id"], {"plan": "pro", "subscription_status": "cortesia"})
+        return c, store.get_user_by_email(email)
+
+    _cpro, _pro = _conta_lg("pro", pro=True)
+    _cgr, _gr = _conta_lg("gratis")
+    _email_adm_lg = f"admin-logo-{_suf_lg}@teste.invalid"
+    store.upsert_admin(_email_adm_lg, _gph("senha-da-suite-123"))
+    _cadm_lg = A.app.test_client()
+    _cadm_lg.post("/admin/login", data={"email": _email_adm_lg, "senha": "senha-da-suite-123"},
+                  environ_base={"REMOTE_ADDR": "203.0.113.252"})
+    with _cadm_lg.session_transaction() as _s_lg:
+        _csrf_lg = _s_lg.get("admin_csrf", "")
+
+    # -- Gratis nao envia --
+    r = _cgr.post("/perfil/logo", data={"arquivo": (io.BytesIO(_imagem_lg()), "logo.png"), "aceite": "1"},
+                  content_type="multipart/form-data")
+    check("logo: o Gratis nao envia pelo site (vai para os planos) e nada fica guardado",
+          r.status_code == 302 and r.headers.get("Location", "").endswith("/planos") and not _logos_lg(_gr["_id"]))
+    r = _cgr.post("/api/logo", json={"imagem_base64": _b64_lg.b64encode(_imagem_lg()).decode(), "aceite": True})
+    check("logo: o Gratis nao envia pela API (402 so_no_pro)",
+          r.status_code == 402 and (r.get_json() or {}).get("erro") == "so_no_pro" and not _logos_lg(_gr["_id"]))
+    _pg_gr = _cgr.get("/perfil").get_data(as_text=True)
+    check("logo: no Gratis o bloco aparece travado, com o caminho para os planos, e sem o formulario de envio",
+          "Seu logo no recibo" in _pg_gr and "Só no Pro" in _pg_gr and "Ver o plano Pro" in _pg_gr
+          and 'id="formLogo"' not in _pg_gr)
+
+    # -- Pro: recusas na porta --
+    r = _enviar_lg(_cpro, _imagem_lg(), aceite=False)
+    check("logo: sem a caixa de aceite o envio e recusado", "direito de usar esta marca" in r.get_data(as_text=True)
+          and not _logos_lg(_pro["_id"]))
+    r = _enviar_lg(_cpro, b"nada de imagem aqui" * 40)
+    check("logo: arquivo que nao e imagem e recusado com a frase em portugues",
+          "PNG ou JPG" in r.get_data(as_text=True) and not _logos_lg(_pro["_id"]))
+    r = _cpro.post("/api/logo", json={"imagem_base64": _b64_lg.b64encode(_imagem_lg(1400, 200)).decode(), "aceite": True})
+    check("logo: pela API, logo comprido demais responde 400 logo_invalido com a frase",
+          r.status_code == 400 and (r.get_json() or {}).get("erro") == "logo_invalido"
+          and "comprido demais" in (r.get_json() or {}).get("mensagem", ""))
+    r = _cpro.post("/api/logo", data=b"x" * (A.LOGO_CORPO_MAX + 10), content_type="application/json")
+    check("logo: corpo acima do limite da rota responde 413 em portugues, em JSON",
+          r.status_code == 413 and "2 MB" in (r.get_json() or {}).get("mensagem", ""), f"{r.status_code} {r.get_data(as_text=True)[:80]}")
+    r = _cpro.post("/api/recibos", data=b"x" * (1024 * 1024 + 10), content_type="application/json")
+    check("logo: o limite maior vale so para o envio do logo; as outras rotas seguem em 1 MB",
+          r.status_code == 413 and (r.get_json() or {}).get("erro") == "grande_demais", f"{r.status_code} {r.get_data(as_text=True)[:80]}")
+    for _verbo_lg in ("put", "delete", "patch"):
+        r = getattr(_cpro, _verbo_lg)("/api/logo")
+        check(f"logo: a API nao aceita {_verbo_lg.upper()} (o CORS do app so libera GET e POST)", r.status_code == 405, r.status_code)
+    r = _cpro.options("/api/logo/remover", headers={"Origin": "capacitor://localhost", "Access-Control-Request-Method": "POST"})
+    check("logo: o preflight do app para remover libera POST",
+          "POST" in r.headers.get("Access-Control-Allow-Methods", "") and r.headers.get("Access-Control-Allow-Origin") == "capacitor://localhost",
+          str(dict(r.headers))[:200])
+
+    # -- Envio valido: fica em analise e nao aparece em lugar nenhum --
+    _rid_antes = _emitir_lg(_cpro)
+    r = _enviar_lg(_cpro, _imagem_lg(900, 300, modo="RGBA", margem=60))
+    _l1 = (_logos_lg(_pro["_id"]) or [{}])[-1]
+    check("logo: o envio valido fica em analise, com as tres imagens guardadas",
+          "passa por uma análise" in r.get_data(as_text=True) and _l1.get("status") == "em_analise"
+          and not _l1.get("is_current") and _l1.get("tem_png") and _l1.get("tem_jpeg") and _l1.get("tem_og"), str(_l1))
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("logo: o perfil mostra Em análise e a previa com a imagem enviada",
+          "Em análise" in _pg_pro and f"/perfil/logo/{_l1['id']}.png" in _pg_pro and "a marca do Recibo Táxi" in _pg_pro)
+    check("logo: em analise, a imagem publica responde 404, e o dono ve a dele",
+          A.app.test_client().get(f"/logo/{_l1['id']}/logo.png").status_code == 404
+          and _cpro.get(f"/perfil/logo/{_l1['id']}.png").status_code == 200
+          and _cgr.get(f"/perfil/logo/{_l1['id']}.png").status_code == 404
+          and A.app.test_client().get(f"/perfil/logo/{_l1['id']}.png").status_code == 302)
+    _rid_em_analise = _emitir_lg(_cpro)
+    _pg_r = A.app.test_client().get(f"/recibo/{_rid_em_analise}").get_data(as_text=True)
+    check("logo: recibo emitido com o logo em analise sai com a marca do Recibo Taxi",
+          _logo_do_recibo_lg(_rid_em_analise) is None and "recibo-marca.png" in _pg_r and "via Recibo Táxi" in _pg_r
+          and "Logotipo enviado pelo motorista" not in _pg_r)
+    check("logo: conta de teste nao dispara o aviso de logo novo para a equipe",
+          not any("Logo novo" in a[1] for a in _avisos_lg))
+
+    # -- O painel analisa --
+    _pg_fila = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel: a fila mostra o logo pendente, com a imagem e o motorista",
+          f'id="l-{_l1["id"]}"' in _pg_fila and f"/admin/logos/{_l1['id']}.png" in _pg_fila and _pro["email"] in _pg_fila
+          and "Para analisar" in _pg_fila)
+    check("painel: a imagem da fila so abre com a sessao do painel",
+          _cadm_lg.get(f"/admin/logos/{_l1['id']}.png").status_code == 200
+          and A.app.test_client().get(f"/admin/logos/{_l1['id']}.png").status_code in (302, 401, 403))
+    check("painel: o menu avisa quantos logos esperam", 'class="admin-nav-conta">1<' in _pg_fila)
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={})
+    check("painel: aprovar sem CSRF da 400 e nada muda", r.status_code == 400 and _logos_lg(_pro["_id"])[-1]["status"] == "em_analise")
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/recusar", data={"csrf": _csrf_lg, "motivo": "x"}, follow_redirects=True)
+    check("painel: recusar sem motivo de verdade nao recusa",
+          "Escreva o motivo" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "em_analise")
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={"csrf": _csrf_lg}, follow_redirects=True)
+    _l1 = _logos_lg(_pro["_id"])[-1]
+    check("painel: aprovado, o logo vira o atual do motorista", _l1["status"] == "aprovado" and _l1["is_current"]
+          and "aprovado" in r.get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l1['id']}/aprovar", data={"csrf": _csrf_lg}, follow_redirects=True)
+    check("painel: aprovar de novo o que ja foi decidido nao muda nada", "Nada mudou" in r.get_data(as_text=True))
+
+    # -- Aprovado: aparece so nos recibos emitidos depois --
+    _rid_com = _emitir_lg(_cpro)
+    _pg_com = A.app.test_client().get(f"/recibo/{_rid_com}").get_data(as_text=True)
+    check("logo: recibo emitido depois da aprovacao mostra o logo do motorista no topo",
+          _logo_do_recibo_lg(_rid_com) == str(_l1["id"]) and f"/logo/{_l1['id']}/logo.png" in _pg_com
+          and "receipt-doc-logo-motorista" in _pg_com and "recibo-marca.png" not in _pg_com
+          and "Recibo de corrida</span>" in _pg_com)
+    check("logo: com o logo, o rodape troca a propaganda pelas linhas legais",
+          "Este recibo não é documento fiscal." in _pg_com and "Logotipo enviado pelo motorista." in _pg_com
+          and "via Recibo Táxi" not in _pg_com
+          and _re.search(r"Documento gerado em \d{2}/\d{2}/\d{4}</span>", _pg_com) is not None)
+    check("logo: a previa do link (og:image) passa a ser o logo, e o texto alternativo diz de quem e",
+          f'property="og:image" content="{A.SITE_URL}/logo/{_l1["id"]}/previa.jpg"' in _pg_com
+          and 'alt="Logotipo de Ana Souza"' in _pg_com)
+    check("logo: os recibos emitidos antes da aprovacao continuam com a marca do Recibo Taxi",
+          "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_antes}").get_data(as_text=True)
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_em_analise}").get_data(as_text=True))
+    r = A.app.test_client().get(f"/logo/{_l1['id']}/logo.png")
+    check("logo: a imagem publica sai sem cache imutavel e com ETag",
+          r.status_code == 200 and r.mimetype == "image/png" and r.headers.get("Cache-Control") == "public, no-cache"
+          and "immutable" not in r.headers.get("Cache-Control", "") and r.headers.get("ETag"), str(dict(r.headers))[:200])
+    check("logo: com o ETag que o navegador ja tem, a resposta e 304 sem corpo",
+          A.app.test_client().get(f"/logo/{_l1['id']}/logo.png", headers={"If-None-Match": r.headers.get("ETag", "")}).status_code == 304)
+    r = A.app.test_client().get(f"/logo/{_l1['id']}/previa.jpg")
+    check("logo: a previa do link e um JPEG de 1200 x 630",
+          r.status_code == 200 and r.mimetype == "image/jpeg" and _Img_lg.open(io.BytesIO(r.data)).size == (1200, 630))
+    check("logo: endereco de logo que nao existe ou malformado responde 404",
+          A.app.test_client().get("/logo/00000000-0000-0000-0000-000000000000/logo.png").status_code == 404
+          and A.app.test_client().get("/logo/nao-e-uuid/logo.png").status_code == 404
+          and A.app.test_client().get(f"/logo/{_l1['id']}/outra.png").status_code == 404)
+
+    # -- A API do app --
+    _api_lg = _cpro.get("/api/logo").get_json()
+    _jpeg_api = _Img_lg.open(io.BytesIO(_b64_lg.b64decode(_api_lg["atual"]["jpeg_base64"])))
+    check("API: GET /api/logo devolve o atual com o JPEG RGB para o PDF, e diz que ele sai nos recibos",
+          _api_lg["disponivel"] and _api_lg["pode_enviar"] and _api_lg["sai_nos_recibos"]
+          and _api_lg["atual"]["id"] == str(_l1["id"]) and _jpeg_api.format == "JPEG" and _jpeg_api.mode == "RGB"
+          and _jpeg_api.size == (_api_lg["atual"]["largura"], _api_lg["atual"]["altura"])
+          and _api_lg["pendente"] is None and _api_lg["limites"]["bytes"] == A.LOGO_ARQUIVO_MAX, str(_api_lg)[:200])
+    check("API: ?imagem=0 devolve so o estado, sem a imagem",
+          "jpeg_base64" not in _cpro.get("/api/logo?imagem=0").get_json()["atual"])
+    check("API: a sessao do app leva o id e as medidas do logo dos recibos novos",
+          (_cpro.get("/api/sessao").get_json().get("logo") or {}).get("id") == str(_l1["id"])
+          and _cgr.get("/api/sessao").get_json().get("logo") is None)
+    check("API: sem login, /api/logo responde 401", A.app.test_client().get("/api/logo").status_code == 401)
+
+    def _api_recibo_lg(cliente, **extra):
+        rid = os.urandom(7).hex().upper()
+        cliente.post("/api/recibos", json={"rid": rid, "passageiro": "P", "data": "2026-12-01", "origem": "A",
+                                           "destino": "B", "valor": "30,00", **extra})
+        return rid
+
+    check("app ate a 1.8 (nao manda logo_id): o recibo ganha o logo atual, pela regra do site",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro)) == str(_l1["id"]))
+    check("app novo que imprimiu SEM logo (logo_id vazio): o recibo fica sem logo",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=None)) is None)
+    check("app novo que imprimiu o logo: vale o id que ele mandou",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=str(_l1["id"]))) == str(_l1["id"]))
+    check("app: logo de OUTRO motorista, id inventado ou lixo nao entram no recibo",
+          _logo_do_recibo_lg(_api_recibo_lg(_cgr, logo_id=str(_l1["id"]))) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="00000000-0000-0000-0000-000000000000")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id="' or 1=1 --")) is None
+          and _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=["x"])) is None)
+    _rid_reenvio = _api_recibo_lg(_cpro, logo_id="")
+    _cpro.post("/api/recibos", json={"rid": _rid_reenvio, "passageiro": "P", "data": "2026-12-01", "origem": "A",
+                                     "destino": "B", "valor": "30,00", "logo_id": str(_l1["id"])})
+    check("app: o reenvio do mesmo recibo nao troca o logo decidido na primeira vez",
+          _logo_do_recibo_lg(_rid_reenvio) is None)
+
+    # -- Troca: o novo espera a analise, e o atual continua valendo --
+    r = _cpro.post("/api/logo", json={"imagem_base64": "data:image/png;base64," + _b64_lg.b64encode(
+        _imagem_lg(500, 250, cor=(20, 120, 60))).decode(), "aceite": True})
+    _dois = _logos_lg(_pro["_id"])
+    _l2 = _dois[-1]
+    check("logo: pela API (base64 do FileReader) o envio responde 201, e o novo fica em analise sem tirar o atual",
+          r.status_code == 201 and (r.get_json() or {}).get("pendente", {}).get("id") == str(_l2["id"])
+          and (r.get_json() or {}).get("atual", {}).get("id") == str(_l1["id"])
+          and [x["status"] for x in _dois] == ["aprovado", "em_analise"] and _dois[0]["is_current"], str(_dois)[:300])
+    check("logo: enquanto o novo espera, o recibo novo ainda sai com o logo aprovado",
+          _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l1["id"]))
+    r = _enviar_lg(_cpro, _imagem_lg(500, 250, cor=(120, 20, 120)))
+    _dois = _logos_lg(_pro["_id"])
+    check("logo: enviar outro com um em analise substitui o que esperava (so um na fila por motorista)",
+          [x["status"] for x in _dois] == ["aprovado", "em_analise"] and str(_dois[-1]["id"]) != str(_l2["id"]), str(_dois)[:300])
+    _l2 = _dois[-1]
+    _cadm_lg.post(f"/admin/logos/{_l2['id']}/aprovar", data={"csrf": _csrf_lg})
+    _dois = _logos_lg(_pro["_id"])
+    _rid_dois = _emitir_lg(_cpro)
+    check("logo: aprovado o novo, ele vira o atual, o antigo continua aprovado e os recibos antigos ficam com o antigo",
+          [(x["status"], x["is_current"]) for x in _dois] == [("aprovado", False), ("aprovado", True)]
+          and _logo_do_recibo_lg(_rid_dois) == str(_l2["id"]) and _logo_do_recibo_lg(_rid_com) == str(_l1["id"])
+          and f"/logo/{_l1['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_com}").get_data(as_text=True))
+
+    # -- Recusa: com motivo, e a imagem some --
+    _enviar_lg(_cpro, _imagem_lg(500, 250, cor=(0, 0, 0)))
+    _l3 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l3['id']}/recusar", data={"csrf": _csrf_lg, "motivo": "Parece a marca de outra empresa."})
+    _l3 = next(x for x in _logos_lg(_pro["_id"]) if str(x["id"]) == str(_l3["id"]))
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("painel: recusado, a imagem e apagada, o motivo fica guardado e o atual continua",
+          _l3["status"] == "recusado" and not _l3["tem_png"] and not _l3["tem_jpeg"] and not _l3["tem_og"]
+          and _l3["reason"] == "Parece a marca de outra empresa."
+          and _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l2["id"]), str(_l3))
+    check("logo: o perfil conta que o ultimo envio foi recusado e por que",
+          "não foi aprovado: Parece a marca de outra empresa." in _pg_pro and "Aprovado" in _pg_pro)
+    check("API: a recusa chega ao app com o motivo",
+          (_cpro.get("/api/logo?imagem=0").get_json().get("recusado") or {}).get("motivo") == "Parece a marca de outra empresa.")
+    _aviso_ok = A.avisar_motorista_do_logo({"_id": "x", "email": "motorista@exemplo.test", "full_name": "Rogério Lima"},
+                                           "Seu logo não foi aprovado", ["Motivo: teste"])
+    check("logo: o motorista e avisado por e-mail da decisao (menos conta de teste)",
+          _aviso_ok and _avisos_lg[-1][0] == "motorista@exemplo.test" and "Olá, Rogério." in _avisos_lg[-1][2]
+          and not A.avisar_motorista_do_logo(_pro, "x", ["y"]))
+
+    # -- O Pro acaba: os novos voltam a marca, os antigos ficam, o logo fica guardado --
+    store.update_user(_pro["_id"], {"plan": "free", "subscription_status": ""})
+    _rid_sem_pro = _emitir_lg(_cpro)
+    _api_lg = _cpro.get("/api/logo?imagem=0").get_json()
+    _pg_pro = _cpro.get("/perfil").get_data(as_text=True)
+    check("fim do Pro: o recibo novo volta a marca do Recibo Taxi, e os ja emitidos continuam com o logo",
+          _logo_do_recibo_lg(_rid_sem_pro) is None and _logo_do_recibo_lg(_api_recibo_lg(_cpro)) is None
+          and f"/logo/{_l2['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True))
+    check("fim do Pro: o logo fica guardado (a API e o perfil dizem), e nao da para enviar outro",
+          _api_lg["atual"]["id"] == str(_l2["id"]) and not _api_lg["sai_nos_recibos"] and not _api_lg["pode_enviar"]
+          and "Seu logo está guardado" in _pg_pro and 'id="formLogo"' not in _pg_pro
+          and _cpro.get("/api/sessao").get_json().get("logo") is None)
+    check("fim do Pro: o app novo que imprimiu o logo sem sinal, antes de o plano acabar, ainda leva o logo na pagina",
+          _logo_do_recibo_lg(_api_recibo_lg(_cpro, logo_id=str(_l2["id"]))) == str(_l2["id"]))
+    store.update_user(_pro["_id"], {"plan": "pro", "subscription_status": "cortesia"})
+    check("volta ao Pro: o logo guardado volta a sair nos recibos novos",
+          _logo_do_recibo_lg(_emitir_lg(_cpro)) == str(_l2["id"]))
+
+    # -- O motorista remove --
+    r = _cpro.post("/perfil/logo/remover", data={}, follow_redirects=True)
+    check("logo: remover (so dos proximos) tira dos recibos novos e deixa os ja emitidos como sairam",
+          "removido dos próximos recibos" in r.get_data(as_text=True) and _logo_do_recibo_lg(_emitir_lg(_cpro)) is None
+          and not any(x["is_current"] for x in _logos_lg(_pro["_id"]))
+          and f"/logo/{_l2['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True))
+    r = _cpro.post("/api/logo/remover", json={"tambem_dos_emitidos": True})
+    _depois = _logos_lg(_pro["_id"])
+    _pg_dois = A.app.test_client().get(f"/recibo/{_rid_dois}").get_data(as_text=True)
+    check("logo: remover tambem dos emitidos apaga as imagens e os recibos antigos voltam a marca do Recibo Taxi",
+          r.status_code == 200 and (r.get_json() or {}).get("removido", {}).get("retirados") == 2
+          and all(x["status"] in ("removido", "recusado") and not x["tem_png"] for x in _depois)
+          and all(x["removed_by"] == "motorista" for x in _depois if x["status"] == "removido")
+          and "recibo-marca.png" in _pg_dois and "via Recibo Táxi" in _pg_dois and "Logotipo enviado" not in _pg_dois
+          and "og-recibo-taxi.png" in _pg_dois, str(_depois)[:300])
+    check("logo: retirado, a imagem publica e a previa do link respondem 404",
+          A.app.test_client().get(f"/logo/{_l2['id']}/logo.png").status_code == 404
+          and A.app.test_client().get(f"/logo/{_l1['id']}/previa.jpg").status_code == 404)
+    check("logo: remover sem ter logo responde sem erro",
+          "Não havia logo" in _cpro.post("/perfil/logo/remover", data={}, follow_redirects=True).get_data(as_text=True))
+
+    # -- A equipe retira (moderacao): alcanca os recibos ja emitidos --
+    _enviar_lg(_cpro, _imagem_lg(640, 160, cor=(180, 30, 30)))
+    _l4 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l4['id']}/aprovar", data={"csrf": _csrf_lg})
+    _rid_l4 = _emitir_lg(_cpro)
+    check("logo: novo logo aprovado depois de remover tudo volta a sair",
+          f"/logo/{_l4['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_l4}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l4['id']}/remover", data={"csrf": _csrf_lg, "motivo": ""}, follow_redirects=True)
+    check("painel: retirar sem motivo nao retira",
+          "Escreva o motivo" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "aprovado")
+    r = _cadm_lg.post(f"/admin/logos/{_l4['id']}/remover", data={"csrf": _csrf_lg, "motivo": "Denúncia procedente: marca de terceiro."},
+                      follow_redirects=True)
+    _l4 = _logos_lg(_pro["_id"])[-1]
+    _pg_l4 = A.app.test_client().get(f"/recibo/{_rid_l4}").get_data(as_text=True)
+    check("painel: a retirada tira o logo do recibo ja emitido, apaga a imagem e guarda quem e por que",
+          _l4["status"] == "removido" and not _l4["tem_png"] and _l4["removed_by"] == _email_adm_lg
+          and "marca de terceiro" in _l4["reason"] and "recibo-marca.png" in _pg_l4 and "Logotipo enviado" not in _pg_l4
+          and A.app.test_client().get(f"/logo/{_l4['id']}/logo.png").status_code == 404
+          and _logo_do_recibo_lg(_emitir_lg(_cpro)) is None, str(_l4))
+    _pg_fila = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel: a pagina lista o retirado com o motivo, sem a imagem",
+          "marca de terceiro" in _pg_fila and f"/admin/logos/{_l4['id']}.png" not in _pg_fila)
+    _ficha_lg = _cadm_lg.get(f"/admin/motoristas/{_pro['_id']}").get_data(as_text=True)
+    check("painel: a ficha do motorista tem a linha do logo", "Logo no recibo" in _ficha_lg)
+
+    # -- Teto de envios por dia --
+    for _ in range(A.LOGO_ENVIOS_POR_DIA):
+        store.bump_counter(f"logo:{_pro['_id']}:{A.today_br()}")
+    r = _enviar_lg(_cpro, _imagem_lg(640, 160))
+    check("logo: passou do teto de envios do dia, o envio e recusado com a frase",
+          "Tente de novo amanhã" in r.get_data(as_text=True) and _logos_lg(_pro["_id"])[-1]["status"] == "removido")
+
+    # -- Limpeza: logo trocado, velho e sem recibo sai; o que tem recibo fica --
+    with store.pool.connection() as conn:
+        _velho_sem_uso = conn.execute(
+            """insert into public.driver_logos (driver_id, status, is_current, width, height, terms_accepted_at, created_at)
+               values (%s, 'aprovado', false, 10, 10, now(), now() - interval '200 days') returning id""", (_pro["_id"],)).fetchone()["id"]
+        conn.execute("update public.driver_logos set created_at = now() - interval '200 days' where id = %s", (_l4["id"],))
+    _n_limpos = A.limpar_logos_sem_uso()
+    _ids_lg = [str(x["id"]) for x in _logos_lg(_pro["_id"])]
+    check("limpeza: logo antigo que nenhum recibo usa sai; o que ainda esta em recibo fica",
+          _n_limpos >= 1 and str(_velho_sem_uso) not in _ids_lg and str(_l4["id"]) in _ids_lg, f"{_n_limpos} {_ids_lg}")
+
+    # -- Denuncia de recibo --
+    print("\n-- Denúncia de recibo --")
+    check("denuncia: todo recibo tem o link, com logo ou sem",
+          f'/recibo/{_rid_antes}/denunciar' in A.app.test_client().get(f"/recibo/{_rid_antes}").get_data(as_text=True)
+          and f'/recibo/{_rid_com}/denunciar' in _pg_com and "Denunciar este recibo" in _pg_com)
+    _cden = A.app.test_client()
+    _ip_den = {"REMOTE_ADDR": f"198.51.100.{int(_suf_lg[:2], 16) % 200 + 20}"}
+    r = _cden.get(f"/recibo/{_rid_com}/denunciar", environ_base=_ip_den)
+    check("denuncia: a pagina abre sem login, com os quatro motivos, e nao vai para a busca",
+          r.status_code == 200 and r.get_data(as_text=True).count('name="motivo"') == 4 and "noindex" in r.get_data(as_text=True))
+    check("denuncia: recibo que nao existe ou codigo malformado responde 404",
+          _cden.get("/recibo/00000000000000/denunciar").status_code == 404 and _cden.get("/recibo/xyz/denunciar").status_code == 404)
+
+    def _n_denuncias(rid):
+        with store.pool.connection() as conn:
+            return conn.execute("select count(*) as n from public.receipt_reports where rid = %s", (rid,)).fetchone()["n"]
+
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "inventado", "texto": "x"}, environ_base=_ip_den)
+    check("denuncia: motivo fora da lista e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "outro", "texto": "curto"}, environ_base=_ip_den)
+    check("denuncia: 'outro motivo' sem explicacao e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    r = _cden.post(f"/recibo/{_rid_com}/denunciar", data={"motivo": "logo_indevido", "texto": "t" * (A.DENUNCIA_TEXTO_MAX + 1)},
+                   environ_base=_ip_den)
+    check("denuncia: texto acima do limite e recusado (400)", r.status_code == 400 and _n_denuncias(_rid_com) == 0)
+    # O recibo _rid_l4 ja perdeu o logo; denuncia de um que ainda tem: emite outro com logo aprovado.
+    store.reset_counter(f"logo:{_pro['_id']}:{A.today_br()}")
+    _enviar_lg(_cpro, _imagem_lg(640, 160, cor=(10, 90, 160)))
+    _l5 = _logos_lg(_pro["_id"])[-1]
+    _cadm_lg.post(f"/admin/logos/{_l5['id']}/aprovar", data={"csrf": _csrf_lg})
+    _rid_den = _emitir_lg(_cpro)
+    r = _cden.post(f"/recibo/{_rid_den}/denunciar", environ_base=_ip_den,
+                   data={"motivo": "logo_indevido", "texto": "Esta é a marca da minha empresa.", "contato": "dono@exemplo.test"})
+    with store.pool.connection() as conn:
+        _den = conn.execute("select * from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("denuncia: a valida fica gravada, com o logo que o recibo mostrava e sem o IP em claro",
+          r.status_code == 200 and "Denúncia recebida" in r.get_data(as_text=True) and _den is not None
+          and _den["reason"] == "logo_indevido" and str(_den["logo_id"]) == str(_l5["id"]) and _den["status"] == "aberta"
+          and str(_den["driver_id"]) == _pro["_id"] and _den["contact"] == "dono@exemplo.test"
+          and len(_den["ip_hash"]) == 32 and _ip_den["REMOTE_ADDR"] not in json.dumps({k: str(v) for k, v in _den.items()}))
+    check("denuncia: a equipe e avisada por e-mail, sem os dados de quem denunciou",
+          any(a[1] == "Denúncia de recibo" and _rid_den in a[2] and "dono@exemplo.test" not in a[2] for a in _avisos_lg))
+    for _ in range(A.DENUNCIAS_POR_IP_DIA - 1):
+        _cden.post(f"/recibo/{_rid_den}/denunciar", data={"motivo": "recibo_falso"}, environ_base=_ip_den)
+    r = _cden.post(f"/recibo/{_rid_den}/denunciar", data={"motivo": "recibo_falso"}, environ_base=_ip_den)
+    check("denuncia: passou do teto do dia por endereco, responde 429 e nao grava",
+          r.status_code == 429 and _n_denuncias(_rid_den) == A.DENUNCIAS_POR_IP_DIA, f"{r.status_code} {_n_denuncias(_rid_den)}")
+    _pg_den = _cadm_lg.get("/admin/denuncias").get_data(as_text=True)
+    check("painel: a fila de denuncias mostra a aberta, o contato e o atalho para retirar o logo",
+          f'id="q-{_den["id"]}"' in _pg_den and "dono@exemplo.test" in _pg_den and "Retirar o logo" in _pg_den
+          and f"/admin/logos/{_l5['id']}/remover" in _pg_den and "marca da minha empresa" in _pg_den)
+    check("painel: o menu avisa quantas denuncias estao abertas",
+          _re.search(r'Denúncias <span class="admin-nav-conta">\d+</span>', _pg_den) is not None)
+    r = _cadm_lg.post(f"/admin/denuncias/{_den['id']}/resolver", data={"nota": "Logo retirado."})
+    check("painel: resolver sem CSRF da 400", r.status_code == 400)
+    r = _cadm_lg.post(f"/admin/logos/{_l5['id']}/remover", follow_redirects=False,
+                      data={"csrf": _csrf_lg, "motivo": "Denúncia procedente.", "voltar": "/admin/denuncias"})
+    check("painel: o atalho da denuncia retira o logo e volta para a fila de denuncias",
+          r.headers.get("Location", "").endswith("/admin/denuncias") and _logos_lg(_pro["_id"])[-1]["status"] == "removido"
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_den}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_l5['id']}/remover", follow_redirects=False,
+                      data={"csrf": _csrf_lg, "motivo": "Denúncia procedente.", "voltar": "https://outro.exemplo/x"})
+    check("painel: o campo de retorno so aceita caminho do proprio painel",
+          r.headers.get("Location", "").endswith("/admin/logos"))
+    r = _cadm_lg.post(f"/admin/denuncias/{_den['id']}/resolver", data={"csrf": _csrf_lg, "nota": "Logo retirado."},
+                      follow_redirects=True)
+    with store.pool.connection() as conn:
+        _den = conn.execute("select status, resolved_by, resolution from public.receipt_reports where id = %s", (_den["id"],)).fetchone()
+    check("painel: resolvida, a denuncia guarda quem resolveu e o que foi feito",
+          _den["status"] == "resolvida" and _den["resolved_by"] == _email_adm_lg and _den["resolution"] == "Logo retirado."
+          and "marcada como resolvida" in r.get_data(as_text=True))
+
+    # -- Textos legais e exclusao de conta --
+    _ter_lg = A.app.test_client().get("/termos").get_data(as_text=True)
+    _pol_lg = A.app.test_client().get("/privacidade").get_data(as_text=True)
+    check("termos: tem as regras do logo (licenca, o que e proibido, analise, retirada e denuncia), com a ancora do aceite",
+          'id="logo-no-recibo"' in _ter_lg and "Denunciar este recibo" in _ter_lg and "análise" in _ter_lg)
+    check("politica: fala do logotipo guardado, de quando ele e apagado e da denuncia",
+          "logotipo" in _pol_lg.lower() and "Denunciar este recibo" in _pol_lg)
+    check("exclusao de conta: a pagina publica diz que o logo sai junto",
+          "logotipo" in A.app.test_client().get("/excluir-conta").get_data(as_text=True).lower())
+    _n_antes_exc = len(_logos_lg(_pro["_id"]))
+    A.auth_excluir_usuario(_pro["_id"])
+    with store.pool.connection() as conn:
+        _den_orfas = conn.execute("select count(*) filter (where driver_id is null) as sem, count(*) as n"
+                                  " from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("exclusao de conta: os logos do motorista saem junto, e a denuncia fica, sem apontar para a conta",
+          _n_antes_exc > 0 and not _logos_lg(_pro["_id"]) and _den_orfas["n"] == A.DENUNCIAS_POR_IP_DIA
+          and _den_orfas["sem"] == _den_orfas["n"], str(dict(_den_orfas)))
+    check("politica 6: a denuncia de recibo nao entra na lista do que fica DO MOTORISTA depois da exclusao",
+          "são de quem denunciou, não do motorista" in _pol_lg and "perde a ligação com a conta" in _pol_lg)
+finally:
+    A.send_email = _send_lg
 
 print("\n-- Data API fechada --")
 with A.get_store().pool.connection() as _conn:

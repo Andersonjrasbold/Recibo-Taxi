@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from flask import (
     Flask,
+    Request,
     Response,
     abort,
     flash,
@@ -459,8 +460,9 @@ CONTATO_DE_VENDAS_A_PARTIR = "06/12/2026"
 # ela promete (seção 11). Era 13/12 (publicação em 28/11), mas o e-mail de aviso
 # só chegou a 200 dos 238 motoristas em 28/11: os outros 38 recebem em 30/11, e
 # a Política promete o aviso por e-mail com 15 dias. Começar depois do que os
-# 200 leram não tira nada de ninguém. O app 1.8 (build 28) ainda conta com 13/12:
-# de 13 a 15/12 o POST dele recebe 503 "indisponivel" e ele guarda e reenvia.
+# 200 leram não tira nada de ninguém. O build 28 do app contava com 13/12 (de 13
+# a 15/12 o POST dele receberia 503 "indisponivel" e ele guardaria e reenviaria);
+# o build 29, o que vai às lojas, já traz 15/12 no config.js.
 CAIXA_A_PARTIR = "15/12/2026"
 # A mesma data para o código: antes dela o POST /api/lancamentos não grava nada.
 # O envio do app é automático (na primeira abertura do 1.8 os recibos do
@@ -491,12 +493,20 @@ MARCA_CRIADO_PELO_PAINEL = "criado_pelo_painel"
 # faturamento da visão geral. Mesmo lugar da marca acima, que só o servidor escreve.
 MARCA_CONTA_INTERNA = "conta_interna"
 
-# Indicação: o colega indicado emite o primeiro recibo e quem indicou ganha um
-# mês de Pro (até INDICACAO_MAX_MESES, um por colega ativo). Só quem indica
-# ganha; o indicado não (decisão do Anderson, 2026-11-10). Teto por colega:
-# sem teto, criar contas falsas renderia Pro para sempre.
+# Indicação (o boca a boca): o colega indicado emite o primeiro recibo e quem
+# indicou ganha um mês de Pro, no máximo INDICACAO_MAX_MESES por motorista. Só
+# quem indica ganha; o indicado não (decisão do Anderson, 2026-11-10). Sem
+# teto, criar contas falsas renderia Pro para sempre.
+#
+# O teto era de 3 meses e passou a 1 em 02/12/2026 (decisão do Anderson em
+# 01/12/2026). O site e o app diziam "até 3 meses": colega que criou a conta
+# com o código ANTES da troca ainda conta pelo teto antigo, para a promessa
+# feita a quem já tinha indicado continuar valendo. O app até a 1.8 segue
+# dizendo "até 3 meses" na tela Indicar até a próxima versão.
 INDICACAO_MESES_POR_INDICADO = 1
-INDICACAO_MAX_MESES = 3
+INDICACAO_MAX_MESES = 1
+INDICACAO_MAX_MESES_ANTIGO = 3
+INDICACAO_TETO_NOVO_DESDE = datetime(2026, 12, 2, tzinfo=BR_TZ)
 # Cupom de 70% por 12 meses no Pro mensal do site: ENCERRADO em 2026-11-10,
 # junto com a queda do preço (R$ 19,90 → R$ 9,90). Ninguém ganha mais; quem
 # já tinha ganhado (referral_coupon_granted_at sem used_at) continua podendo
@@ -510,6 +520,15 @@ INDICACAO_ALFABETO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # sem 0/O, 1/I
 # Aberturas da página do convite (/i/CÓDIGO) por IP e dia. Ver a rota.
 CONVITE_DIARIO_LIMITE_IP = 300
 INDICACAO_TAMANHO = 6
+# Programa de afiliados (migração 0023): comissão em dinheiro para quem o dono
+# marca como afiliado no /admin. Os valores que VALEM são os da tabela
+# affiliate_settings, editada no painel; estes são só o padrão (e o que vale
+# enquanto a migração não foi aplicada). Em centavos de real.
+AFILIADO_PADRAO = {"annual_cents": 900, "monthly_cents": 500, "min_payout_cents": 5000, "release_days": 30}
+# O estorno só desfaz a comissão quando é do pagamento que a gerou: a cobrança
+# estornada tem de ser de até tantos dias do pagamento de origem. Estorno de
+# uma renovação, meses depois, não tira a comissão do primeiro pagamento.
+AFILIADO_JANELA_DO_ESTORNO = timedelta(days=3)
 # Pro que não é assinatura: vive em drivers.pro_until e o cron rebaixa.
 # "cortesia" é o Pro liberado pelo painel /admin (parceria com cooperativa,
 # teste com um criador): mesma mecânica do pré-pago, sem pagamento nem indicação.
@@ -902,6 +921,52 @@ def horario_da_corrida(receipt: dict) -> str:
     if chegada:
         return f"chegada {chegada}"
     return ""
+
+
+def duracao_da_corrida(receipt: dict) -> str:
+    """"35 min" ou "1 h 05 min", da saída à chegada; "" sem as duas horas.
+
+    Chegada antes da saída é corrida que virou a meia-noite (23:50 → 00:10 são
+    20 min): o recibo tem uma data só, a da saída. Horas iguais não dizem
+    quanto durou, então não sai nada em vez de "0 min".
+    """
+    saida = hora_valida(receipt.get("trip_time") or "")
+    chegada = hora_valida(receipt.get("trip_end_time") or "")
+    if not saida or not chegada:
+        return ""
+    minutos = (int(chegada[:2]) * 60 + int(chegada[3:])) - (int(saida[:2]) * 60 + int(saida[3:]))
+    if minutos < 0:
+        minutos += 24 * 60
+    if minutos == 0:
+        return ""
+    horas, resto = divmod(minutos, 60)
+    if not horas:
+        return f"{resto} min"
+    return f"{horas} h {resto:02d} min" if resto else f"{horas} h"
+
+
+def data_de_emissao(receipt: dict) -> str:
+    """Dia em que o recibo foi gerado, no horário de Brasília: "01/12/2026".
+    Vazio quando não dá para ler a data (a página então não a escreve).
+
+    `created_at` é UTC. Cortar os dez primeiros caracteres, como a página
+    fazia, mostrava o dia seguinte em todo recibo emitido depois das 21h, e
+    no formato ISO.
+    """
+    criado = str(receipt.get("created_at") or "")
+    if not criado:
+        return ""
+    if len(criado) <= 10:
+        # Só o dia, sem hora: não há fuso a converter (e tratá-lo como
+        # meia-noite UTC devolveria a véspera). O que não for data vira vazio.
+        return format_date_br(criado) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", criado) else ""
+    try:
+        momento = datetime.fromisoformat(criado.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if momento.tzinfo is None:
+        momento = momento.replace(tzinfo=timezone.utc)
+    return momento.astimezone(BR_TZ).strftime("%d/%m/%Y")
 
 
 def compose_receipt_message(receipt: dict, public_url: str) -> str:
@@ -2009,6 +2074,21 @@ def get_store():
 # ── App ──────────────────────────────────────────────────────────────────────
 
 app = Flask(__name__, static_folder=None)
+
+
+class PedidoComLimite(Request):
+    """O limite de 1 MB do corpo vale para tudo, menos para o envio do logo:
+    um arquivo de 2 MB (e mais ainda em base64, como o app manda) não passaria.
+    Só as rotas de ROTAS_DE_ENVIO_DE_LOGO aceitam LOGO_CORPO_MAX."""
+
+    @property
+    def max_content_length(self):
+        if self.path in ROTAS_DE_ENVIO_DE_LOGO:
+            return LOGO_CORPO_MAX
+        return super().max_content_length
+
+
+app.request_class = PedidoComLimite
 # x_for=1: sem isso request.remote_addr seria o IP do proxy da Vercel,
 # e qualquer lógica por IP olharia sempre para o mesmo endereço.
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
@@ -2116,6 +2196,21 @@ def _auth_recusou_credencial(exc: Exception) -> bool:
         return status is not None and int(status) in (400, 401, 403, 404, 422)
     except (TypeError, ValueError):
         return False
+
+
+@app.errorhandler(413)
+def _corpo_grande_demais(exc):
+    """Pedido maior que o limite. No envio do logo é o arquivo; a resposta
+    crua do servidor vinha em inglês e sem dizer o que fazer."""
+    no_logo = request.path in ROTAS_DE_ENVIO_DE_LOGO
+    mensagem = ("O arquivo passa de 2 MB. Envie uma imagem menor." if no_logo
+                else "O que você enviou é grande demais.")
+    if request.path.startswith("/api/"):
+        return jsonify({"erro": "logo_invalido" if no_logo else "grande_demais", "mensagem": mensagem}), 413
+    if no_logo:
+        flash(mensagem, "danger")
+        return redirect(url_for("perfil") + "#logo", code=303)
+    return mensagem, 413
 
 
 @app.errorhandler(AuthIndisponivel)
@@ -2583,7 +2678,9 @@ def inject_globals() -> dict:
         "preco_pro_mensal": PRECO_PRO_MENSAL,
         "preco_pro_anual": PRECO_PRO_ANUAL,
         "indicacao": {"pct": INDICACAO_CUPOM_PCT, "meses_cupom": INDICACAO_CUPOM_MESES,
-                      "meses_por_indicado": INDICACAO_MESES_POR_INDICADO, "max_meses": INDICACAO_MAX_MESES},
+                      "meses_por_indicado": INDICACAO_MESES_POR_INDICADO, "max_meses": INDICACAO_MAX_MESES,
+                      # "1 mês" ou "3 meses", para o texto não sair "até 1 meses".
+                      "teto": "1 mês" if INDICACAO_MAX_MESES == 1 else f"{INDICACAO_MAX_MESES} meses"},
     }
 
 
@@ -3204,6 +3301,7 @@ def excluir_conta():
             )
             return redirect(url_for("dashboard"))
 
+    avisar_exclusao_de_afiliado(g.user)   # só faz algo se a conta é (ou foi) de afiliado
     # Apagar no Auth basta: o cascade leva perfil, recibos e cotas.
     auth_excluir_usuario(g.user["_id"])
     sincronizar_crm_agora(g.user["_id"])  # o trigger já anotou a exclusão; o CRM anonimiza na hora
@@ -3281,6 +3379,7 @@ def dashboard():
         valor_exemplo=formatar_numero(0, casas),
         pro_until=_instante(g.user.get("pro_until")) if g.user.get("subscription_status") in STATUS_PREPAGO else None,
         prepago=g.user.get("subscription_status") in STATUS_PREPAGO,
+        afiliado=bool(afiliado_desde(g.user["_id"])),
         assina_na_loja=assina_pela_loja(g.user),
     )
 
@@ -3360,6 +3459,7 @@ def recibo_criar():
         )
         return redirect(url_for("planos"))
 
+    gravar_logo_no_recibo(rid, g.user)
     ativar_indicacao(g.user)
     flash("Recibo gerado e salvo na sua conta!", "success")
     return redirect(url_for("recibo_view", rid=rid, created="1"))
@@ -3608,6 +3708,13 @@ def ativar_indicacao(usuario: dict) -> None:
         app.logger.error("Indicação de %s não ativada: %s", usuario.get("_id"), exc)
 
 
+def teto_da_indicacao(criada_em) -> int:
+    """Teto de meses que vale para UMA indicação, pela data em que o colega
+    criou a conta com o código: o antigo antes da troca, o novo depois."""
+    quando = _instante(criada_em) if criada_em else None
+    return INDICACAO_MAX_MESES_ANTIGO if quando and quando < INDICACAO_TETO_NOVO_DESDE else INDICACAO_MAX_MESES
+
+
 def recompensar_indicador(indicador_id: str, indicado: dict) -> None:
     store = get_store()
     indicador = store.get_user_by_id(indicador_id)
@@ -3617,9 +3724,19 @@ def recompensar_indicador(indicador_id: str, indicado: dict) -> None:
         ativas = conn.execute(
             "select count(*) as n from public.referrals where referrer_id = %s and activated_at is not null",
             (indicador_id,)).fetchone()["n"]
+        esta = conn.execute(
+            "select created_at from public.referrals where referred_id = %s", (indicado["_id"],)).fetchone()
+    # Afiliado não ganha o mês de Pro (regra do Anderson, 01/12/2026): o que ele
+    # recebe é a comissão em dinheiro, e só quando o indicado ASSINA. Com o mês
+    # por cadastro ativo, valeria a pena ser afiliado só para juntar cadastros.
+    if afiliado_desde(indicador_id):
+        with store.pool.connection() as conn:
+            conn.execute("update public.referrals set reward = %s where referred_id = %s",
+                         ("afiliado_sem_mes_pro", indicado["_id"]))
+        return
     recompensas = []
     fim = None
-    if ativas > INDICACAO_MAX_MESES:
+    if ativas > teto_da_indicacao(esta and esta["created_at"]):
         recompensas.append("teto_de_meses")
     elif indicador.get("plan") == "free" or indicador.get("subscription_status") in STATUS_PREPAGO:
         fim = conceder_pro_prepago(indicador, 30 * INDICACAO_MESES_POR_INDICADO, "indicacao")
@@ -3642,7 +3759,8 @@ def avisar_indicador(indicador: dict, fim: datetime | None) -> bool:
     if fim:
         linhas.append(f"Você ganhou {INDICACAO_MESES_POR_INDICADO} mês de Pro: recibos ilimitados até "
                       f"{fim.astimezone(BR_TZ).strftime('%d/%m/%Y')}.")
-    linhas += ["", f"Indique mais colegas em {absolute_url('indicar')}."]
+    # Sem "indique mais": com o teto de um mês, o próximo colega não rende outro.
+    linhas += ["", f"Veja as suas indicações em {absolute_url('indicar')}."]
     try:
         return send_email(email, "Seu colega começou a usar o Recibo Táxi", "\n".join(linhas), timeout=8)
     except Exception as exc:
@@ -3697,11 +3815,327 @@ def resumo_de_indicacoes(usuario: dict) -> dict:
     }
 
 
+# ── Programa de afiliados (migração 0023) ────────────────────────────────────
+#
+# Afiliado é o motorista que o dono marca no /admin. Ele usa o código de
+# indicação que todo motorista já tem: quem se cadastra com o código fica com
+# referred_by apontando para ele. A comissão nasce no PRIMEIRO pagamento
+# confirmado do Pro desse indicado, uma vez só, com o valor do dia. Nada disto
+# aparece no app: os valores ficam só no site (/afiliado) e no painel, para o
+# dono mudar quando quiser sem versão nova.
+#
+# Tudo aqui tolera a migração ainda não aplicada: sem as colunas e as tabelas,
+# ninguém é afiliado e nenhuma comissão nasce.
+
+def config_de_afiliados() -> dict:
+    """Valores do programa: os do painel (affiliate_settings) ou o padrão."""
+    cfg = dict(AFILIADO_PADRAO, updated_at=None, updated_by="")
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                """select annual_cents, monthly_cents, min_payout_cents, release_days, updated_at, updated_by
+                     from public.affiliate_settings where id""").fetchone()
+        if linha:
+            cfg.update(dict(linha))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("valores do programa de afiliados indisponíveis: %s", exc)
+    return cfg
+
+
+def afiliado_desde(driver_id) -> datetime | None:
+    """Desde quando o motorista é afiliado; None se não é (ou sem a migração)."""
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                "select affiliate_since from public.drivers where id = %s", (str(driver_id),)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("não consegui ler a marca de afiliado de %s: %s", driver_id, exc)
+        return None
+    return _instante(linha["affiliate_since"]) if linha and linha["affiliate_since"] else None
+
+
+# Exclusão de conta de afiliado (regras do Anderson, 01/12/2026):
+#   * o PAINEL não exclui afiliado, nem ex-afiliado com comissões registradas:
+#     apagaria o histórico do que foi pago;
+#   * o PRÓPRIO afiliado pode excluir a conta dele, pelo site ou pelo app, como
+#     qualquer motorista. As comissões saem junto (cascade), então a equipe
+#     recebe antes um aviso com os totais: é o registro que sobra.
+
+
+def comissoes_registradas(afiliado_id) -> int:
+    """Quantas comissões este motorista tem como afiliado (0 sem a migração)."""
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                "select count(*) as n from public.affiliate_commissions where affiliate_id = %s",
+                (str(afiliado_id),)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("não consegui contar as comissões de %s: %s", afiliado_id, exc)
+        return 0
+    return int(linha["n"]) if linha else 0
+
+
+def avisar_exclusao_de_afiliado(usuario: dict) -> bool:
+    """Afiliado (ou ex-afiliado com comissões) excluindo a própria conta: avisa
+    a equipe ANTES de apagar, com os totais. Nunca impede a exclusão."""
+    try:
+        marcado = afiliado_desde(usuario["_id"])
+        comissoes = comissoes_do_afiliado(usuario["_id"])
+        if not marcado and not comissoes:
+            return False
+        destino = destino_dos_avisos(usuario.get("email", ""))
+        if not destino:
+            return False
+        totais = somar_comissoes(comissoes)
+        nome = (usuario.get("full_name") or "").strip() or "(sem nome)"
+        corpo = "\n".join([
+            f"{nome}, {'afiliado' if marcado else 'ex-afiliado'} (código {usuario.get('referral_code') or '-'}), "
+            "excluiu a própria conta. As comissões dele saíram do painel junto com a conta.",
+            "",
+            f"Assinaturas que geraram comissão: {totais['assinaturas']}",
+            f"A liberar: {reais_de_centavos(totais['a_liberar'])}",
+            f"Liberado e não pago: {reais_de_centavos(totais['liberado'])}",
+            f"Já pago: {reais_de_centavos(totais['pago'])}",
+            f"Estornadas: {totais['estornadas']}",
+            "",
+            "Pelas regras do programa, o que não foi pago até a exclusão é cancelado.",
+        ])
+        return send_email(destino, f"Afiliado excluiu a conta — {nome}", corpo, timeout=4)
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("Aviso de exclusão de afiliado falhou para %s: %s", usuario.get("_id"), exc)
+        return False
+
+
+def reais_de_centavos(centavos) -> str:
+    """900 → "R$ 9,00"."""
+    return filtro_brl((centavos or 0) / 100)
+
+
+def _so_digitos(valor) -> str:
+    return re.sub(r"\D", "", str(valor or ""))
+
+
+def mesma_pessoa(a: dict, b: dict) -> bool:
+    """Quem indicou e quem foi indicado são a mesma pessoa? (autoindicação)
+
+    Mesma conta, mesmo CPF, mesmo e-mail ou mesmo WhatsApp (pelos dez últimos
+    dígitos, para o número com e sem o 55 na frente dar no mesmo).
+    """
+    if str(a.get("_id")) == str(b.get("_id")):
+        return True
+    cpf_a, cpf_b = _so_digitos(a.get("cpf")), _so_digitos(b.get("cpf"))
+    if cpf_a and cpf_a == cpf_b:
+        return True
+    email_a, email_b = normalize_email(a.get("email") or ""), normalize_email(b.get("email") or "")
+    if email_a and email_a == email_b:
+        return True
+    fone_a, fone_b = _so_digitos(a.get("whatsapp"))[-10:], _so_digitos(b.get("whatsapp"))[-10:]
+    return len(fone_a) == 10 and fone_a == fone_b
+
+
+# O que conta como pagamento de verdade no registro de cobranças: compra ou
+# renovação cobrada pela loja, ou checkout da Stripe que liberou o Pro, sempre
+# em produção. Cortesia, mês de indicação e sandbox não passam por aqui.
+_PAGAMENTO_REAL_SQL = """
+    environment = 'PRODUCTION' and (
+      (source = 'revenuecat' and type in ('INITIAL_PURCHASE', 'RENEWAL', 'NON_RENEWING_PURCHASE')
+         and coalesce(price, 0) > 0)
+      or (source = 'stripe'
+         and type in ('checkout.session.completed', 'checkout.session.async_payment_succeeded')
+         and outcome like 'pro%%'))"""
+
+
+def registrar_comissao_de_afiliado(indicado: dict | None, ciclo: str, *, source: str, event_id: str = "",
+                                   payment_ref: str = "", pago_em: datetime | None = None) -> str:
+    """Pagamento confirmado do Pro de um indicado: nasce a comissão do afiliado.
+
+    Devolve o que aconteceu, para o registro do evento de cobrança: "" quando
+    quem indicou não é afiliado (o caso comum), "comissão de afiliado: R$ 9,00"
+    ou "sem comissão: <motivo>". Nunca derruba o webhook: o plano do motorista
+    já mudou, e a origem reenviaria o evento para sempre.
+    """
+    try:
+        return _comissao_de_afiliado(indicado, ciclo, source, str(event_id or ""), str(payment_ref or ""), pago_em)
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("comissão de afiliado não registrada (indicado %s): %s",
+                             (indicado or {}).get("_id"), exc)
+        return ""
+
+
+def _comissao_de_afiliado(indicado: dict | None, ciclo: str, source: str, event_id: str,
+                          payment_ref: str, pago_em: datetime | None) -> str:
+    if not indicado or not indicado.get("referred_by"):
+        return ""
+    indicado_id, afiliado_id = str(indicado["_id"]), str(indicado["referred_by"])
+    desde = afiliado_desde(afiliado_id)
+    if not desde:
+        return ""
+    pago_em = pago_em or datetime.now(timezone.utc)
+    # Só pagamento feito DEPOIS de a pessoa virar afiliada: marcar alguém não
+    # rende comissão sobre quem já pagava.
+    if desde > pago_em:
+        return "sem comissão: virou afiliado depois do pagamento"
+    store = get_store()
+    afiliado = store.get_user_by_id(afiliado_id)
+    if not afiliado or mesma_pessoa(afiliado, indicado):
+        return "sem comissão: autoindicação"
+    if conta_interna(indicado_id):
+        return "sem comissão: conta interna"
+    cfg = config_de_afiliados()
+    ciclo = "anual" if ciclo == "anual" else "mensal"
+    valor = int(cfg["annual_cents"] if ciclo == "anual" else cfg["monthly_cents"])
+    with store.pool.connection() as conn:
+        # "Primeiro pagamento": se o registro de cobranças já tem um pagamento
+        # de verdade deste motorista, este não é o primeiro. O evento de agora
+        # ainda não foi gravado (isso é o último passo do webhook); o filtro
+        # pelo id cobre o reenvio.
+        ja_pagou = conn.execute(
+            f"""select 1 from public.billing_events
+                 where driver_id = %s and not (source = %s and event_id = %s and event_id <> '')
+                   and {_PAGAMENTO_REAL_SQL} limit 1""", (indicado_id, source, event_id)).fetchone()
+        if ja_pagou:
+            return "sem comissão: não é o primeiro pagamento"
+        # O índice único por indicado segura o webhook repetido e as renovações.
+        linha = conn.execute(
+            """insert into public.affiliate_commissions
+                 (affiliate_id, referred_id, cycle, amount_cents, source, source_event_id,
+                  payment_ref, payment_at, release_at)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               on conflict (referred_id) where referred_id is not null do nothing
+               returning id""",
+            (afiliado_id, indicado_id, ciclo, valor, source, event_id[:200], payment_ref[:200], pago_em,
+             pago_em + timedelta(days=int(cfg["release_days"])))).fetchone()
+    if not linha:
+        return "sem comissão: este indicado já gerou uma"
+    app.logger.info("comissão de afiliado %s: %s para %s (indicado %s, %s, %s)",
+                    linha["id"], reais_de_centavos(valor), afiliado_id, indicado_id, ciclo, source)
+    return f"comissão de afiliado: {reais_de_centavos(valor)}"
+
+
+def estornar_comissao_de_afiliado(*, referred_id: str | None = None, source: str = "", payment_refs=(),
+                                  pagamento_em: datetime | None = None, motivo: str = "") -> bool:
+    """Estorno ou reembolso do pagamento que gerou a comissão: ela é desfeita.
+
+    Acha a comissão pelo indicado ou pela referência do pagamento (a conta do
+    indicado pode já ter sido excluída). Com `pagamento_em`, a data da cobrança
+    estornada, só vale se for a cobrança de origem: estorno de uma renovação,
+    meses depois, não desfaz a comissão do primeiro pagamento. Comissão já paga
+    também vira "estornada" e guarda o paid_at: o painel mostra à parte, para
+    descontar do próximo Pix. Nunca derruba o webhook.
+    """
+    refs = [str(r) for r in payment_refs if r]
+    if not referred_id and not refs:
+        return False
+    try:
+        with get_store().pool.connection() as conn:
+            linhas = conn.execute(
+                """update public.affiliate_commissions
+                      set status = 'estornada', reversed_at = now(), reversed_reason = %(motivo)s
+                    where status <> 'estornada'
+                      and (referred_id = %(indicado)s::uuid
+                           or (source = %(source)s and payment_ref = any(%(refs)s::text[])))
+                      and (%(quando)s::timestamptz is null
+                           or abs(extract(epoch from (payment_at - %(quando)s::timestamptz))) <= %(janela)s)
+                returning id, affiliate_id, paid_at""",
+                {"motivo": str(motivo or "")[:200], "indicado": str(referred_id) if referred_id else None,
+                 "source": source, "refs": refs, "quando": pagamento_em,
+                 "janela": AFILIADO_JANELA_DO_ESTORNO.total_seconds()}).fetchall()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("estorno de comissão de afiliado falhou (indicado %s): %s", referred_id, exc)
+        return False
+    for l in linhas:
+        app.logger.warning("comissão de afiliado %s estornada (%s)%s", l["id"], motivo,
+                           " — JÁ ESTAVA PAGA" if l["paid_at"] else "")
+    return bool(linhas)
+
+
+def estado_da_comissao(comissao: dict, agora: datetime | None = None) -> str:
+    """a_liberar, liberada, paga, estornada ou estornada_paga (estornada depois de paga)."""
+    if comissao["status"] == "estornada":
+        return "estornada_paga" if comissao.get("paid_at") else "estornada"
+    if comissao["status"] == "paga":
+        return "paga"
+    return "liberada" if comissao["release_at"] <= (agora or datetime.now(timezone.utc)) else "a_liberar"
+
+
+def somar_comissoes(comissoes: list[dict]) -> dict:
+    """Totais em centavos de uma lista de comissões já com o `estado`."""
+    totais = {"assinaturas": 0, "a_liberar": 0, "liberado": 0, "pago": 0, "estornadas": 0, "estornado_pago": 0}
+    for c in comissoes:
+        if c["estado"] in ("estornada", "estornada_paga"):
+            totais["estornadas"] += 1
+            if c["estado"] == "estornada_paga":
+                totais["estornado_pago"] += c["amount_cents"]
+            continue
+        totais["assinaturas"] += 1
+        totais[{"a_liberar": "a_liberar", "liberada": "liberado", "paga": "pago"}[c["estado"]]] += c["amount_cents"]
+    return totais
+
+
+def comissoes_do_afiliado(afiliado_id: str) -> list[dict]:
+    """Comissões de um afiliado para a página dele: data, plano, valor e estado.
+
+    De propósito a consulta NÃO traz o indicado: a página do afiliado não pode
+    mostrar quem assinou (LGPD), e o que não é lido não vaza.
+    """
+    with get_store().pool.connection() as conn:
+        linhas = conn.execute(
+            """select cycle, amount_cents, status, payment_at, release_at, paid_at, reversed_at
+                 from public.affiliate_commissions
+                where affiliate_id = %s order by payment_at desc limit 500""", (str(afiliado_id),)).fetchall()
+    agora = datetime.now(timezone.utc)
+    return [dict(l, estado=estado_da_comissao(l, agora)) for l in linhas]
+
+
+def mensagem_de_afiliado(usuario: dict, codigo: str) -> str:
+    """Texto pronto para o WhatsApp do afiliado. Diz que é parceria: divulgação
+    paga tem de ser identificada como publicidade."""
+    nome = (usuario.get("full_name") or "").split()[0] if usuario.get("full_name") else "um parceiro"
+    return (
+        f"Oi! Uso o {APP_NAME} para dar recibo de corrida pelo celular: sai na hora, funciona "
+        f"sem internet e vai pelo WhatsApp do passageiro. É grátis para começar. Baixa por aqui "
+        f"e, ao criar a conta, coloca o meu código *{codigo}* (sou parceiro do app): "
+        f"{link_de_indicacao(codigo)} — {nome}"
+    )
+
+
+@app.get("/afiliado")
+@login_required
+def afiliado():
+    """Página do afiliado: código, regras com os valores de hoje e as comissões.
+
+    Só quem o dono marcou no painel abre. Para os outros a página não existe:
+    404, sem dizer que há um programa. Da comissão aparecem só a data, o plano,
+    o valor e a situação; nada do motorista indicado (LGPD).
+    """
+    if not afiliado_desde(g.user["_id"]):
+        abort(404)
+    cfg = config_de_afiliados()
+    comissoes = comissoes_do_afiliado(g.user["_id"])
+    with get_store().pool.connection() as conn:
+        cadastros = conn.execute(
+            "select count(*) as n from public.referrals where referrer_id = %s", (g.user["_id"],)).fetchone()["n"]
+    codigo = codigo_de_indicacao(g.user)
+    return render_template(
+        "afiliado.html", cfg=cfg, comissoes=comissoes, totais=somar_comissoes(comissoes), cadastros=cadastros,
+        codigo=codigo, link=link_de_indicacao(codigo),
+        whatsapp="https://wa.me/?text=" + quote(mensagem_de_afiliado(g.user, codigo)))
+
+
 @app.get("/indicar")
 def indicar():
     """Código, link e regras do programa de indicação. Sem login mostra só as regras."""
     if not g.user:
         return render_template("indicar.html", resumo=None, codigo="", link="", whatsapp="")
+    # A página promete o mês de Pro, que o afiliado não ganha: ele vê a dele.
+    if afiliado_desde(g.user["_id"]):
+        return redirect(url_for("afiliado"))
     codigo = codigo_de_indicacao(g.user)
     return render_template(
         "indicar.html", resumo=resumo_de_indicacoes(g.user), codigo=codigo,
@@ -4023,6 +4457,28 @@ def link_ja_pago(nonce: str) -> bool:
         return False
 
 
+def sessao_stripe_paga(obj: dict) -> bool:
+    """Sessão de checkout com dinheiro de verdade: paga e de valor maior que zero.
+
+    Sem os campos (como nos eventos montados à mão) vale como paga, igual ao
+    liberar_pro_prepago. "no_payment_required" e total zero (cupom de 100%,
+    período de teste) não são pagamento.
+    """
+    if (obj.get("payment_status") or "paid") != "paid":
+        return False
+    total = obj.get("amount_total")
+    return total is None or total > 0
+
+
+def _quando_unix(segundos) -> datetime | None:
+    """Carimbo em segundos (inteiro na Stripe, com fração quando vem dos
+    milissegundos da loja) → datetime em UTC; None se não der."""
+    try:
+        return datetime.fromtimestamp(float(segundos), timezone.utc) if segundos else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def assinatura_de_outra_compra(usuario: dict | None, obj: dict) -> bool:
     """O evento é de uma assinatura da Stripe que não é a gravada no motorista.
 
@@ -4068,6 +4524,15 @@ def stripe_webhook():
         # Pix confirma em segundos, mas pode chegar como async_payment_succeeded
         # depois de um completed ainda "unpaid"; os dois caem aqui.
         resultado, motorista_id = liberar_pro_prepago(obj, evento)
+        # "pro..." só sai na passagem que liberou os dias (pago e não repetido).
+        if resultado.startswith("pro") and motorista_id and evento.get("livemode"):
+            nota = registrar_comissao_de_afiliado(
+                store.get_user_by_id(motorista_id), "anual", source="stripe",
+                event_id=str(evento.get("id") or ""),
+                payment_ref=str(obj.get("payment_intent") or obj.get("customer") or ""),
+                pago_em=_quando_unix(evento.get("created")))
+            if nota:
+                resultado += f" · {nota}"
 
     elif tipo == "checkout.session.completed":
         user_id = meta_sessao.get("user_id")
@@ -4099,6 +4564,16 @@ def stripe_webhook():
                     avisar_assinatura_duplicada(motorista, anterior, str(obj.get("subscription")),
                                                 teste=not evento.get("livemode", False))
                 marcar_link_pago(meta_sessao)
+                # Comissão de afiliado: só evento de produção, do Pro, com
+                # dinheiro de verdade (sessão paga e valor maior que zero).
+                if evento.get("livemode") and plan == "pro" and sessao_stripe_paga(obj):
+                    nota = registrar_comissao_de_afiliado(
+                        motorista, "anual" if meta_sessao.get("ciclo") == "anual" else "mensal",
+                        source="stripe", event_id=str(evento.get("id") or ""),
+                        payment_ref=str(obj.get("payment_intent") or obj.get("customer") or ""),
+                        pago_em=_quando_unix(evento.get("created")))
+                    if nota:
+                        resultado += f" · {nota}"
                 avisar_nova_assinatura(
                     motorista, "anual" if meta_sessao.get("ciclo") == "anual" else "mensal",
                     onde_foi_vendido(meta_sessao, "site (Stripe)"),
@@ -4165,6 +4640,23 @@ def stripe_webhook():
                     "stripe_subscription_id": None,
                 })
                 resultado = f"free ({status})"
+
+    elif tipo == "charge.refunded":
+        # Estorno de uma cobrança. O plano não muda aqui (a assinatura segue o
+        # caminho dela); o que se desfaz é a comissão de afiliado que esse
+        # pagamento gerou. Só estorno TOTAL e só em produção. O evento precisa
+        # estar marcado no endpoint do webhook na Stripe; sem ele, o estorno é
+        # marcado à mão no painel (Afiliados).
+        dono = store.get_user_by_stripe_customer(obj.get("customer"))
+        motorista_id = dono["_id"] if dono else None
+        resultado = "estorno"
+        total = obj.get("refunded") is True or (obj.get("amount") or 0) > 0 \
+            and (obj.get("amount_refunded") or 0) >= (obj.get("amount") or 0)
+        if evento.get("livemode") and total and estornar_comissao_de_afiliado(
+                referred_id=motorista_id, source="stripe",
+                payment_refs=(obj.get("payment_intent"), obj.get("customer")),
+                pagamento_em=_quando_unix(obj.get("created")), motivo="estorno na Stripe"):
+            resultado += " · comissão de afiliado estornada"
 
     meta = obj.get("metadata") or {}
     registrar_evento_cobranca(
@@ -4820,6 +5312,7 @@ def api_excluir_conta():
     if assina_pela_loja(g.user):
         return jsonify({"erro": "assinatura_na_loja"}), 409
 
+    avisar_exclusao_de_afiliado(g.user)   # so faz algo se a conta e (ou foi) de afiliado
     auth_excluir_usuario(g.user["_id"])
     sincronizar_crm_agora(g.user["_id"])
     return jsonify({"excluida": True})
@@ -4965,6 +5458,13 @@ def api_cadastro():
     return jsonify(tokens), 201
 
 
+def logo_da_sessao(usuario: dict) -> dict | None:
+    if usuario.get("plan") not in PAID_PLANS:
+        return None
+    atual = (logos_do_motorista(usuario["_id"]) or {}).get("atual")
+    return {"id": atual["id"], "largura": atual["largura"], "altura": atual["altura"]} if atual else None
+
+
 @app.get("/api/sessao")
 @api_login_required
 def api_sessao():
@@ -5003,6 +5503,10 @@ def api_sessao():
             # devolve a fila o recibo sem nome recusado por um servidor antigo
             # quando ve este sinal; sem ele, o reenvio seria recusado de novo.
             "passageiro_opcional": True,
+            # Logo do motorista (Pro): o id e as medidas do que sai nos recibos
+            # novos, ou null. O app compara o id com o que tem guardado e busca
+            # a imagem em /api/logo so quando mudou.
+            "logo": logo_da_sessao(g.user),
             "limite_mensal": None if plano in PAID_PLANS else FREE_MONTHLY_LIMIT,
             # O app precisa saber a origem: quem assinou pela Stripe no site
             # gerencia lá; quem assinou pelo app gerencia na loja.
@@ -5251,6 +5755,9 @@ def api_criar_recibo():
         return jsonify({"erro": "limite_mensal", "limite": FREE_MONTHLY_LIMIT}), 402
 
     if criado_agora:
+        # O app que imprime o logo no PDF manda `logo_id` (o que ele usou, ou
+        # vazio); o app ate a 1.8 nao manda nada, e vale a regra do site.
+        gravar_logo_no_recibo(rid, g.user, dados["logo_id"] if "logo_id" in dados else _LOGO_NAO_INFORMADO)
         ativar_indicacao(g.user)
 
     # O e-mail NAO sai daqui. Quem decide e o motorista, tocando em "Enviar por
@@ -6065,6 +6572,17 @@ def webhook_revenuecat():
         # acesso é o EXPIRATION, depois.
         store.update_user(user_id, {"subscription_status": "canceled_pendente"})
         resultado = "cancelamento_agendado"
+        # CUSTOMER_SUPPORT é o motivo que o RevenueCat manda quando a loja
+        # devolve o dinheiro (reembolso). Desfaz a comissão de afiliado, se a
+        # compra reembolsada for a que gerou a comissão.
+        if (str(evento.get("cancel_reason") or "").upper() == "CUSTOMER_SUPPORT"
+                and str(evento.get("environment") or "").upper() == "PRODUCTION"
+                and estornar_comissao_de_afiliado(
+                    referred_id=user_id, source="revenuecat",
+                    payment_refs=(evento.get("original_transaction_id"), evento.get("transaction_id")),
+                    pagamento_em=_quando_unix((evento.get("purchased_at_ms") or 0) / 1000),
+                    motivo="reembolso na loja")):
+            resultado += " · comissão de afiliado estornada"
 
     elif tipo in RC_EVENTOS_ATIVA:
         ativar_pro_pela_loja(user_id)
@@ -6075,6 +6593,22 @@ def webhook_revenuecat():
         if tem_cupom_de_indicacao(usuario) and compra_cita_desconto_antigo(evento):
             store.update_user(user_id, {"referral_coupon_used_at": now_iso()})
             resultado += " (cupom de indicação antigo)"
+        # Comissão de afiliado: compra ou renovação COBRADA (valor maior que
+        # zero, fora do período de teste), em produção, de um produto do
+        # Recibo Táxi. A função decide se é o primeiro pagamento do indicado.
+        produto_rc = str(evento.get("product_id") or "")
+        if (tipo in ("INITIAL_PURCHASE", "RENEWAL")
+                and str(evento.get("environment") or "").upper() == "PRODUCTION"
+                and str(evento.get("period_type") or "").upper() != "TRIAL"
+                and produto_rc.lower().startswith(PRODUTO_LOJA_PREFIXO)
+                and (_decimal_ou_none(evento.get("price_in_purchased_currency")) or 0) > 0):
+            nota = registrar_comissao_de_afiliado(
+                usuario, ciclo_do_produto(produto_rc), source="revenuecat",
+                event_id=str(evento.get("id") or ""),
+                payment_ref=str(evento.get("original_transaction_id") or evento.get("transaction_id") or ""),
+                pago_em=_quando_unix((evento.get("purchased_at_ms") or 0) / 1000))
+            if nota:
+                resultado += f" · {nota}"
         if tipo == "INITIAL_PURCHASE":
             loja = str(evento.get("store") or "")
             avisar_nova_assinatura(
@@ -6167,6 +6701,13 @@ def tarefa_limpeza():
     except Exception as exc:
         app.logger.error("Pro pré-pago: expiração/lembretes falharam: %s", exc)
 
+    # Logos trocados que nenhum recibo usa mais (migração 0024).
+    try:
+        logos_removidos = limpar_logos_sem_uso()
+    except Exception as exc:  # migração 0024 ainda não aplicada
+        app.logger.warning("limpeza de logos sem uso pulada: %s", _codigo_do_erro(exc))
+        logos_removidos = 0
+
     incompleto = receipts_left or counters_left or lancamentos_left
     app.logger.info(
         "Limpeza: %s recibos sem cadastro, %s contadores e %s lançamentos apagados removidos.%s",
@@ -6182,6 +6723,7 @@ def tarefa_limpeza():
             "contadores_removidos": counters_removed,
             "acessos_removidos": acessos_removidos,
             "lancamentos_removidos": lancamentos_removidos,
+            "logos_removidos": logos_removidos,
             "pro_expirados": pro_expirados,
             "lembretes_enviados": lembretes,
             "backlog_restante": incompleto,
@@ -6869,6 +7411,740 @@ def pagina_excluir_conta():
     return render_template("excluir_conta.html", updated_at="28 de novembro de 2026")
 
 
+# ── Logo do motorista no recibo (só no Pro) ──────────────────────────────────
+#
+# O motorista do Pro envia o logotipo dele e o recibo passa a sair com ele no
+# lugar da marca do Recibo Táxi. Regras (decisões do Anderson, 30/11 e
+# 01/12/2026) e o que a crítica da proposta pediu:
+#
+#   * Só no Pro. O Grátis vê o bloco travado. Quem deixa o Pro mantém o logo
+#     guardado; os recibos NOVOS voltam à marca do Recibo Táxi e os já emitidos
+#     ficam como saíram: o logo é decidido na EMISSÃO e fica no recibo
+#     (receipts.logo_id).
+#   * Cada logo novo fica "em análise" até a equipe aprovar no painel. Enquanto
+#     isso, o recibo sai com o logo aprovado anterior, se houver, ou com a marca
+#     do Recibo Táxi. Aprovado, ele vira o "atual".
+#   * A retirada (moderação, denúncia ou pedido do motorista) alcança os recibos
+#     já emitidos: a página confere o estado do logo na hora de montar, a imagem
+#     é apagada da linha e nenhuma resposta sai com cache imutável.
+#   * O arquivo nunca é guardado como veio: é reaberto, conferido e recodificado
+#     (sem EXIF) em três versões: PNG para a página, JPEG RGB para o PDF do app
+#     e uma prévia 1200x630 para o link no WhatsApp.
+#   * O logo cabe numa CAIXA (largura e altura), e não só num limite de pixels:
+#     logo comprido demais cobriria o título do PDF, e logo em pé empurraria o
+#     valor para baixo na página.
+#   * A chave é um id por envio, e não o hash do conteúdo: dois motoristas com a
+#     mesma imagem não podem dividir (nem derrubar) o logo um do outro.
+#
+# Sem a migração 0024 tudo isto fica desligado, sem erro 500: ninguém envia, o
+# recibo sai com a marca do Recibo Táxi e as telas dizem "indisponível".
+
+LOGO_ARQUIVO_MAX = 2 * 1024 * 1024          # o arquivo escolhido pelo motorista
+# O corpo do pedido: o arquivo de 2 MB em base64 (o app manda assim) passa de
+# 2,6 MB. Só as rotas de envio do logo aceitam isto; o resto segue em 1 MB.
+LOGO_CORPO_MAX = 3 * 1024 * 1024
+ROTAS_DE_ENVIO_DE_LOGO = ("/perfil/logo", "/api/logo")
+LOGO_CAIXA = (660, 192)                     # 3x a caixa da página (220 x 64 px)
+LOGO_CAIXA_NA_PAGINA = (220, 64)
+LOGO_PROPORCAO_MAX = 6.0                    # largura / altura
+LOGO_PROPORCAO_MIN = 1 / 3                  # logo em pé: até 3 de altura para 1 de largura
+LOGO_LADO_MIN = 120                         # px no lado maior, depois de aparar a margem
+LOGO_PIXELS_MAX = 24_000_000                # bomba de descompressão: nem abre
+LOGO_ENVIOS_POR_DIA = 5                     # cada envio é uma análise para a equipe
+LOGO_SEM_USO_DIAS = 90                      # logo trocado que nenhum recibo usa sai na limpeza
+LOGO_PREVIA_LINK = (1200, 630)              # og:image
+MIGRACAO_LOGO_PENDENTE = "Falta aplicar a migração 0024_logo_e_denuncias.sql no Supabase."
+LOGO_INDISPONIVEL = "O logo no recibo ainda não está disponível. Tente de novo mais tarde."
+LOGO_SO_NO_PRO = "O logo no recibo é do plano Pro."
+
+
+class LogoInvalido(ValueError):
+    """Envio recusado. A mensagem é a frase que vai para a tela."""
+
+
+class LogoSoNoPro(LogoInvalido):
+    """Quem não está no Pro tentou enviar."""
+
+
+class LogoIndisponivel(RuntimeError):
+    """Sem a migração 0024 ou sem o Pillow instalado."""
+
+
+def _aparar_margem(img):
+    """Tira a margem vazia em volta do desenho.
+
+    Logo de motorista costuma ser a foto de perfil ou um print: sobra fundo dos
+    lados, e a caixa do recibo seria ocupada pelo vazio. Com transparência, a
+    margem é o que está transparente. Sem transparência, só o fundo BRANCO é
+    margem: fundo de outra cor (um cartão azul com o nome em branco) faz parte
+    do desenho, e aparar ali cortaria o logo rente às letras.
+    """
+    from PIL import Image, ImageChops
+
+    if img.mode == "RGBA":
+        caixa = img.getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+        if not caixa:
+            raise LogoInvalido("A imagem está vazia (toda transparente). Escolha outra.")
+        return img.crop(caixa)
+    largura, altura = img.size
+    cantos = [img.getpixel(p) for p in ((0, 0), (largura - 1, 0), (0, altura - 1), (largura - 1, altura - 1))]
+    if any(min(c[:3]) < 244 for c in cantos):
+        return img          # algum canto não é branco: a imagem vai até a borda
+    diferenca = ImageChops.difference(img, Image.new("RGB", img.size, (255, 255, 255)))
+    caixa = diferenca.convert("L").point(lambda v: 255 if v > 16 else 0).getbbox()
+    if not caixa:
+        raise LogoInvalido("A imagem é de uma cor só. Escolha o arquivo do seu logotipo.")
+    return img.crop(caixa)
+
+
+def preparar_logo(dados: bytes) -> dict:
+    """O arquivo enviado → as três versões que o recibo usa.
+
+    Devolve {"png", "jpeg", "og", "largura", "altura", "sha256", "bytes"}.
+    Levanta LogoInvalido com a frase da tela, ou LogoIndisponivel sem o Pillow.
+    """
+    if not dados:
+        raise LogoInvalido("Escolha o arquivo do logotipo.")
+    if len(dados) > LOGO_ARQUIVO_MAX:
+        raise LogoInvalido("O arquivo passa de 2 MB. Envie uma imagem menor.")
+    try:
+        import io
+        from PIL import Image, ImageOps
+    except ImportError as exc:      # servidor sem o Pillow: não é culpa do arquivo
+        raise LogoIndisponivel("Pillow ausente") from exc
+
+    nao_e_imagem = LogoInvalido("Não consegui ler o arquivo. Envie o logotipo em PNG ou JPG.")
+    try:
+        # Só PNG e JPEG: o resto (GIF, SVG, TIFF, WebP) nem é tentado.
+        img = Image.open(io.BytesIO(dados), formats=["PNG", "JPEG"])
+        if img.width * img.height > LOGO_PIXELS_MAX:
+            raise LogoInvalido("A imagem é grande demais. Envie uma de até 4000 x 4000 pixels.")
+        if getattr(img, "is_animated", False) or getattr(img, "n_frames", 1) > 1:
+            raise LogoInvalido("Imagem animada não serve. Envie o logotipo parado, em PNG ou JPG.")
+        img.load()
+        img = ImageOps.exif_transpose(img)      # foto de celular deitada: fica em pé antes de perder o EXIF
+    except LogoInvalido:
+        raise
+    except Image.DecompressionBombError as exc:
+        raise LogoInvalido("A imagem é grande demais. Envie uma de até 4000 x 4000 pixels.") from exc
+    except Exception as exc:        # arquivo cortado, outro formato com extensão trocada, lixo
+        raise nao_e_imagem from exc
+
+    # Um modo só daqui em diante: RGBA quando há transparência, RGB no resto.
+    # CMYK, tons de cinza e paleta viram RGB aqui: o PDF do app declara
+    # DeviceRGB, e um JPEG em outro espaço de cor sumiria sem erro.
+    tem_alfa = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+    img = img.convert("RGBA" if tem_alfa else "RGB")
+    img = _aparar_margem(img)
+    largura, altura = img.size
+    if max(largura, altura) < LOGO_LADO_MIN:
+        raise LogoInvalido(f"A imagem é pequena demais e sairia borrada. Envie uma com pelo menos {LOGO_LADO_MIN} pixels.")
+    proporcao = largura / altura
+    if proporcao > LOGO_PROPORCAO_MAX:
+        raise LogoInvalido("O logotipo é comprido demais para o recibo. Use uma imagem menos larga, "
+                           "com no máximo 6 vezes a altura.")
+    if proporcao < LOGO_PROPORCAO_MIN:
+        raise LogoInvalido("O logotipo é alto demais para o recibo. Use uma imagem menos alta, "
+                           "com no máximo 3 vezes a largura.")
+
+    def sobre_branco(imagem):
+        if imagem.mode != "RGBA":
+            return imagem
+        fundo = Image.new("RGB", imagem.size, (255, 255, 255))
+        fundo.paste(imagem, mask=imagem.getchannel("A"))
+        return fundo
+
+    def salvar(imagem, formato, **opcoes) -> bytes:
+        saida = io.BytesIO()
+        imagem.save(saida, formato, **opcoes)
+        return saida.getvalue()
+
+    # Prévia do link (WhatsApp): o logo centralizado num cartão branco. Sai do
+    # desenho inteiro, antes de encolher para a caixa do recibo.
+    cartao = Image.new("RGB", LOGO_PREVIA_LINK, (255, 255, 255))
+    no_cartao = sobre_branco(img)
+    escala = min(900 / largura, 360 / altura, 3.0)      # não estica mais que 3x
+    no_cartao = no_cartao.resize((max(1, round(largura * escala)), max(1, round(altura * escala))), Image.LANCZOS)
+    cartao.paste(no_cartao, ((LOGO_PREVIA_LINK[0] - no_cartao.width) // 2, (LOGO_PREVIA_LINK[1] - no_cartao.height) // 2))
+
+    # Cabe na caixa por contenção: o lado que bater primeiro no limite manda.
+    # Só encolhe; imagem menor que a caixa fica do tamanho que veio.
+    img.thumbnail(LOGO_CAIXA, Image.LANCZOS)
+    return {
+        "png": salvar(img, "PNG", optimize=True),
+        # Baseline (progressive=False) e RGB: é o que o pdf.js do app embute.
+        "jpeg": salvar(sobre_branco(img), "JPEG", quality=88, optimize=True, progressive=False),
+        "og": salvar(cartao, "JPEG", quality=85, optimize=True, progressive=False),
+        "largura": img.width, "altura": img.height,
+        "sha256": hashlib.sha256(dados).hexdigest(), "bytes": len(dados),
+    }
+
+
+def _na_caixa_da_pagina(largura: int, altura: int) -> tuple[int, int]:
+    """As medidas do logo dentro da caixa da página (220 x 64 px), por contenção."""
+    escala = min(LOGO_CAIXA_NA_PAGINA[0] / largura, LOGO_CAIXA_NA_PAGINA[1] / altura, 1.0)
+    return max(1, round(largura * escala)), max(1, round(altura * escala))
+
+
+def _logo_sem_imagem(linha: dict) -> dict:
+    """A linha do logo para tela e API: estado e medidas, nunca os bytes."""
+    return {
+        "id": str(linha["id"]), "estado": linha["status"], "atual": bool(linha["is_current"]),
+        "largura": linha["width"], "altura": linha["height"],
+        "enviado_em": linha["created_at"], "revisto_em": linha.get("reviewed_at"),
+        "motivo": linha.get("reason") or "",
+    }
+
+
+def logos_do_motorista(driver_id) -> dict | None:
+    """O que o motorista tem de logo: {"atual", "pendente", "recusado"}.
+
+    `atual` é o aprovado que sai nos recibos novos; `pendente`, o que está em
+    análise; `recusado`, a última recusa, só enquanto for a coisa mais recente
+    (um envio novo ou um aprovado posterior a tiram da tela). None quando falta
+    a migração 0024.
+    """
+    try:
+        with get_store().pool.connection() as conn:
+            linhas = conn.execute(
+                """select id, status, is_current, width, height, created_at, reviewed_at, reason
+                     from public.driver_logos
+                    where driver_id = %s and status <> 'removido'
+                    order by created_at desc limit 20""", (str(driver_id),)).fetchall()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("não consegui ler os logos de %s: %s", driver_id, _codigo_do_erro(exc))
+        return None
+    atual = next((l for l in linhas if l["is_current"] and l["status"] == "aprovado"), None)
+    pendente = next((l for l in linhas if l["status"] == "em_analise"), None)
+    recusado = linhas[0] if linhas and linhas[0]["status"] == "recusado" else None
+    return {
+        "atual": _logo_sem_imagem(atual) if atual else None,
+        "pendente": _logo_sem_imagem(pendente) if pendente else None,
+        "recusado": _logo_sem_imagem(recusado) if recusado else None,
+    }
+
+
+def logo_no_perfil() -> dict:
+    """O bloco "Seu logo no recibo" do /perfil. Chamado pelo template, para as
+    várias saídas de erro do formulário de dados não terem de carregar isto."""
+    usuario = g.get("user") or {}
+    logos = logos_do_motorista(usuario.get("_id")) if usuario else None
+    pro = usuario.get("plan") in PAID_PLANS
+    for logo in ((logos or {}).get("atual"), (logos or {}).get("pendente")):
+        if logo:
+            # A imagem para o dono ver, inclusive a que ainda não é pública.
+            largura, altura = _na_caixa_da_pagina(logo["largura"], logo["altura"])
+            logo["previa"] = {"url": url_for("perfil_logo_imagem", logo_id=logo["id"]),
+                              "largura": largura, "altura": altura}
+    return {
+        "disponivel": logos is not None,
+        "pro": pro,
+        "atual": (logos or {}).get("atual"),
+        "pendente": (logos or {}).get("pendente"),
+        "recusado": (logos or {}).get("recusado"),
+        "arquivo_max_mb": LOGO_ARQUIVO_MAX // (1024 * 1024),
+    }
+
+
+app.add_template_global(logo_no_perfil)
+
+
+def avisar_equipe(assunto: str, linhas: list[str]) -> bool:
+    """Aviso interno que não é sobre um motorista de teste (logo na fila,
+    denúncia de recibo). Vai para EMAIL_AVISOS; vazio desliga. Nunca levanta."""
+    destino = os.environ.get("EMAIL_AVISOS", EMAIL_AVISOS_PADRAO).strip()
+    if not destino:
+        return False
+    try:
+        return send_email(destino, assunto, "\n".join(linhas), timeout=4)
+    except Exception as exc:
+        app.logger.error("Aviso à equipe (%s) falhou: %s", assunto, exc)
+        return False
+
+
+def enviar_logo(usuario: dict, dados: bytes, aceite: bool) -> dict:
+    """Recebe o arquivo do motorista: confere, trata e põe na fila de análise.
+
+    Substitui o envio que ainda estava em análise (ele nunca foi público). O
+    logo aprovado em uso continua valendo até o novo ser aprovado. Levanta
+    LogoSoNoPro, LogoInvalido (com a frase da tela) ou LogoIndisponivel.
+    """
+    if usuario.get("plan") not in PAID_PLANS:
+        raise LogoSoNoPro(LOGO_SO_NO_PRO)
+    if not aceite:
+        raise LogoInvalido("Marque a caixa: você precisa confirmar que tem o direito de usar esta marca.")
+    did = str(usuario["_id"])
+    if logos_do_motorista(did) is None:
+        raise LogoIndisponivel("migração 0024 pendente")
+    imagem = preparar_logo(dados)
+    # Depois de tratar: arquivo recusado não gasta os envios do dia.
+    if get_store().bump_counter(f"logo:{did}:{today_br()}") > LOGO_ENVIOS_POR_DIA:
+        raise LogoInvalido(f"Você já enviou {LOGO_ENVIOS_POR_DIA} logos hoje. Tente de novo amanhã.")
+    with get_store().pool.connection() as conn:
+        conn.execute("delete from public.driver_logos where driver_id = %s and status = 'em_analise'", (did,))
+        linha = conn.execute(
+            """insert into public.driver_logos
+                 (driver_id, png, jpeg, og_jpeg, width, height, sha256, source_bytes, terms_accepted_at)
+               values (%s, %s, %s, %s, %s, %s, %s, %s, now())
+               returning id, status, is_current, width, height, created_at, reviewed_at, reason""",
+            (did, imagem["png"], imagem["jpeg"], imagem["og"], imagem["largura"], imagem["altura"],
+             imagem["sha256"], imagem["bytes"])).fetchone()
+    registrar_acesso(did, "logo")
+    app.logger.info("logo %s enviado por %s (%sx%s), em análise", linha["id"], did, imagem["largura"], imagem["altura"])
+    if not any(normalize_email(usuario.get("email", "")).endswith(s) for s in EMAIL_AUTO_SUFIXOS_EXCLUIDOS):
+        avisar_equipe("Logo novo para analisar", [
+            f"{(usuario.get('full_name') or '').strip() or '(sem nome)'} enviou um logo para o recibo.",
+            "", f"Analisar: {absolute_url('admin_logos')}"])
+    return _logo_sem_imagem(linha)
+
+
+def remover_logo_do_motorista(usuario: dict, tambem_dos_emitidos: bool = False) -> dict:
+    """O motorista tira o logo dele.
+
+    Sempre: cancela o envio em análise e o logo deixa de sair nos recibos
+    NOVOS. Com `tambem_dos_emitidos`, todos os logos aprovados dele viram
+    "removido" e a imagem é apagada: os recibos já emitidos voltam à marca do
+    Recibo Táxi. Devolve o que mudou, para a mensagem da tela.
+    """
+    did = str(usuario["_id"])
+    try:
+        with get_store().pool.connection() as conn:
+            cancelados = conn.execute(
+                "delete from public.driver_logos where driver_id = %s and status = 'em_analise'", (did,)).rowcount
+            dos_novos = conn.execute(
+                "update public.driver_logos set is_current = false where driver_id = %s and is_current",
+                (did,)).rowcount
+            retirados = 0
+            if tambem_dos_emitidos:
+                retirados = conn.execute(
+                    """update public.driver_logos
+                          set status = 'removido', is_current = false, png = null, jpeg = null, og_jpeg = null,
+                              removed_at = now(), removed_by = 'motorista'
+                        where driver_id = %s and status = 'aprovado'""", (did,)).rowcount
+    except Exception as exc:
+        if _migracao_email_pendente(exc):
+            raise LogoIndisponivel("migração 0024 pendente") from exc
+        raise
+    registrar_acesso(did, "logo")
+    app.logger.info("logo: %s removeu (em análise %s, atual %s, retirados %s)", did, cancelados, dos_novos, retirados)
+    return {"cancelados": cancelados, "dos_novos": dos_novos, "retirados": retirados}
+
+
+def _pedido_de_logo() -> tuple[bytes, bool]:
+    """O arquivo e o aceite, venham de formulário (site) ou de JSON (app).
+
+    O app manda {"imagem_base64": "...", "aceite": true}: o WebView lê o
+    arquivo com FileReader, e JSON passa pelo mesmo caminho dos outros pedidos.
+    """
+    arquivo = request.files.get("arquivo")
+    if arquivo is not None:
+        return arquivo.read(LOGO_CORPO_MAX + 1), request.form.get("aceite") in ("1", "on", "true")
+    dados = corpo_json()
+    texto = dados.get("imagem_base64")
+    if not isinstance(texto, str) or not texto:
+        return b"", dados.get("aceite") is True
+    # Aceita também o "data:image/png;base64,...." inteiro do FileReader.
+    texto = texto.split(",", 1)[1] if texto.startswith("data:") and "," in texto else texto
+    import base64
+    import binascii
+    try:
+        return base64.b64decode(texto, validate=True), dados.get("aceite") is True
+    except (binascii.Error, ValueError):
+        raise LogoInvalido("Não consegui ler o arquivo. Envie o logotipo em PNG ou JPG.")
+
+
+def mensagem_do_envio_de_logo() -> str:
+    return ("Logo recebido. Ele passa por uma análise antes de aparecer nos recibos; "
+            "costuma levar 1 dia útil. A gente avisa por e-mail.")
+
+
+@app.post("/perfil/logo")
+@login_required
+def perfil_logo():
+    """Envio do logo pelo site (bloco "Seu logo no recibo" do /perfil)."""
+    try:
+        arquivo, aceite = _pedido_de_logo()
+        enviar_logo(g.user, arquivo, aceite)
+    except LogoSoNoPro:
+        flash(LOGO_SO_NO_PRO + " Assine para enviar o seu.", "warning")
+        return redirect(url_for("planos"))
+    except LogoInvalido as exc:
+        flash(str(exc), "danger")
+        return redirect(url_for("perfil") + "#logo")
+    except LogoIndisponivel:
+        flash(LOGO_INDISPONIVEL, "danger")
+        return redirect(url_for("perfil") + "#logo")
+    flash(mensagem_do_envio_de_logo(), "success")
+    return redirect(url_for("perfil") + "#logo")
+
+
+@app.post("/perfil/logo/remover")
+@login_required
+def perfil_logo_remover():
+    try:
+        feito = remover_logo_do_motorista(g.user, request.form.get("tambem_dos_emitidos") in ("1", "on", "true"))
+    except LogoIndisponivel:
+        flash(LOGO_INDISPONIVEL, "danger")
+        return redirect(url_for("perfil") + "#logo")
+    if feito["retirados"]:
+        flash("Logo removido. Os recibos já emitidos também voltaram à marca do Recibo Táxi.", "success")
+    elif feito["dos_novos"]:
+        flash("Logo removido dos próximos recibos. Os já emitidos continuam como saíram.", "success")
+    elif feito["cancelados"]:
+        flash("Envio cancelado. O logo que estava em análise foi apagado.", "success")
+    else:
+        flash("Não havia logo para remover.", "warning")
+    return redirect(url_for("perfil") + "#logo")
+
+
+def _resposta_de_imagem(dados: bytes | None, tipo: str, publica: bool):
+    """Imagem do logo. Nunca imutável: `no-cache` manda o navegador conferir a
+    cada uso (o ETag evita baixar de novo), para a retirada valer na hora."""
+    if not dados:
+        abort(404)
+    resposta = make_response(bytes(dados))
+    resposta.headers["Content-Type"] = tipo
+    resposta.headers["Cache-Control"] = ("public, " if publica else "private, ") + "no-cache"
+    resposta.headers["X-Content-Type-Options"] = "nosniff"
+    resposta.set_etag(hashlib.sha256(dados).hexdigest()[:32])
+    return resposta.make_conditional(request)     # If-None-Match igual: 304, sem o corpo
+
+
+_LOGO_ARQUIVOS = {"logo.png": ("png", "image/png"), "logo.jpg": ("jpeg", "image/jpeg"),
+                  "previa.jpg": ("og_jpeg", "image/jpeg")}
+
+
+def _imagem_do_logo(logo_id, arquivo: str, condicao: str, parametros: tuple) -> bytes | None:
+    coluna = _LOGO_ARQUIVOS[arquivo][0]
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                f"select {coluna} as imagem from public.driver_logos where id = %s and {condicao}",
+                (str(logo_id), *parametros)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("imagem do logo %s não lida: %s", logo_id, _codigo_do_erro(exc))
+        return None
+    return bytes(linha["imagem"]) if linha and linha["imagem"] else None
+
+
+@app.get("/logo/<uuid:logo_id>/<any('logo.png', 'logo.jpg', 'previa.jpg'):arquivo>")
+def logo_publico(logo_id, arquivo):
+    """A imagem que a página do recibo e a prévia do link mostram. Só logo
+    APROVADO: em análise, recusado e retirado respondem 404."""
+    return _resposta_de_imagem(_imagem_do_logo(logo_id, arquivo, "status = 'aprovado'", ()),
+                               _LOGO_ARQUIVOS[arquivo][1], publica=True)
+
+
+@app.get("/perfil/logo/<uuid:logo_id>.png")
+@login_required
+def perfil_logo_imagem(logo_id):
+    """O motorista vendo o próprio logo, inclusive o que ainda está em análise."""
+    return _resposta_de_imagem(_imagem_do_logo(logo_id, "logo.png", "driver_id = %s", (str(g.user["_id"]),)),
+                               "image/png", publica=False)
+
+
+# ── Logo: API do app ─────────────────────────────────────────────────────────
+# Tudo sob /api/ e só com GET e POST: o CORS do app não libera outro verbo.
+
+def _logo_para_a_api(usuario: dict, com_imagem: bool = True) -> dict:
+    did = str(usuario["_id"])
+    logos = logos_do_motorista(did)
+    pro = usuario.get("plan") in PAID_PLANS
+    corpo = {
+        "disponivel": logos is not None,
+        "pode_enviar": bool(pro and logos is not None),
+        "atual": None, "pendente": None, "recusado": None,
+        # O atual só sai nos recibos novos de quem está no Pro; o ex-Pro o mantém guardado.
+        "sai_nos_recibos": False,
+        "limites": {"bytes": LOGO_ARQUIVO_MAX, "proporcao_max": LOGO_PROPORCAO_MAX,
+                    "lado_min": LOGO_LADO_MIN, "formatos": ["png", "jpeg"], "envios_por_dia": LOGO_ENVIOS_POR_DIA},
+    }
+    if not logos:
+        return corpo
+    def data(v):
+        return to_utc_iso(v) if v else None
+    if logos["atual"]:
+        a = logos["atual"]
+        corpo["atual"] = {"id": a["id"], "largura": a["largura"], "altura": a["altura"], "aprovado_em": data(a["revisto_em"])}
+        corpo["sai_nos_recibos"] = pro
+        if com_imagem:
+            import base64
+            jpeg = _imagem_do_logo(a["id"], "logo.jpg", "driver_id = %s and status = 'aprovado'", (did,))
+            corpo["atual"]["jpeg_base64"] = base64.b64encode(jpeg).decode("ascii") if jpeg else None
+    if logos["pendente"]:
+        corpo["pendente"] = {"id": logos["pendente"]["id"], "enviado_em": data(logos["pendente"]["enviado_em"])}
+    if logos["recusado"]:
+        corpo["recusado"] = {"motivo": logos["recusado"]["motivo"], "em": data(logos["recusado"]["revisto_em"])}
+    return corpo
+
+
+@app.get("/api/logo")
+@api_login_required
+def api_logo():
+    """Estado do logo do motorista e o JPEG do atual, para o app guardar e
+    desenhar no PDF sem internet. `?imagem=0` devolve só o estado."""
+    return jsonify(_logo_para_a_api(g.user, com_imagem=request.args.get("imagem") != "0"))
+
+
+@app.post("/api/logo")
+@api_login_required
+def api_logo_enviar():
+    try:
+        arquivo, aceite = _pedido_de_logo()
+        enviar_logo(g.user, arquivo, aceite)
+    except LogoSoNoPro:
+        return jsonify({"erro": "so_no_pro", "mensagem": LOGO_SO_NO_PRO}), 402
+    except LogoInvalido as exc:
+        return jsonify({"erro": "logo_invalido", "mensagem": str(exc)}), 400
+    except LogoIndisponivel:
+        return jsonify({"erro": "indisponivel", "mensagem": LOGO_INDISPONIVEL}), 503
+    return jsonify({**_logo_para_a_api(g.user, com_imagem=False), "mensagem": mensagem_do_envio_de_logo()}), 201
+
+
+@app.post("/api/logo/remover")
+@api_login_required
+def api_logo_remover():
+    try:
+        feito = remover_logo_do_motorista(g.user, corpo_json().get("tambem_dos_emitidos") is True)
+    except LogoIndisponivel:
+        return jsonify({"erro": "indisponivel", "mensagem": LOGO_INDISPONIVEL}), 503
+    return jsonify({**_logo_para_a_api(g.user, com_imagem=False), "removido": feito})
+
+
+# ── Logo: o recibo ───────────────────────────────────────────────────────────
+
+_LOGO_NAO_INFORMADO = object()
+
+
+def logo_do_recibo_novo(usuario: dict, pedido=_LOGO_NAO_INFORMADO) -> str | None:
+    """Qual logo vai no recibo que está sendo emitido agora, ou None.
+
+    Sem `pedido` (o site, e o app até a 1.8, que não conhece o logo): o logo
+    atual aprovado, se o motorista está no Pro.
+
+    Com `pedido` (o app que imprime o logo no PDF manda o id que usou, ou vazio
+    quando imprimiu sem logo): vale o que o app imprimiu, se o logo é deste
+    motorista e continua aprovado. O Pro NÃO é reavaliado aqui: o recibo pode
+    ter sido emitido sem sinal, dias antes, quando o plano era outro, e a
+    página tem de sair igual ao PDF que o passageiro já recebeu.
+    """
+    did = str(usuario["_id"])
+    try:
+        with get_store().pool.connection() as conn:
+            if pedido is _LOGO_NAO_INFORMADO:
+                if usuario.get("plan") not in PAID_PLANS:
+                    return None
+                linha = conn.execute(
+                    "select id from public.driver_logos where driver_id = %s and is_current and status = 'aprovado'",
+                    (did,)).fetchone()
+            else:
+                if not pedido or not _UUID_RE.match(str(pedido)):
+                    return None
+                linha = conn.execute(
+                    "select id from public.driver_logos where id = %s and driver_id = %s and status = 'aprovado'",
+                    (str(pedido), did)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("logo do recibo novo de %s não lido: %s", did, _codigo_do_erro(exc))
+        return None
+    return str(linha["id"]) if linha else None
+
+
+def gravar_logo_no_recibo(rid: str, usuario: dict, pedido=_LOGO_NAO_INFORMADO) -> None:
+    """Marca no recibo recém-criado o logo que valia na emissão. Nunca derruba
+    a emissão: o recibo já foi gravado, e sem logo ele só sai com a nossa marca."""
+    try:
+        logo_id = logo_do_recibo_novo(usuario, pedido)
+        if not logo_id:
+            return
+        with get_store().pool.connection() as conn:
+            conn.execute("update public.receipts set logo_id = %s where rid = %s and driver_id = %s",
+                         (logo_id, rid, str(usuario["_id"])))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("logo não gravado no recibo %s: %s", rid, _codigo_do_erro(exc))
+
+
+def logo_do_recibo(rid: str) -> dict | None:
+    """O logo que a página do recibo mostra, ou None (marca do Recibo Táxi).
+
+    Só vale enquanto o logo guardado no recibo estiver APROVADO: é esta
+    conferência, feita a cada abertura da página, que faz a retirada alcançar
+    os recibos já emitidos.
+    """
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                """select l.id, l.width, l.height
+                     from public.receipts r join public.driver_logos l on l.id = r.logo_id
+                    where r.rid = %s and l.status = 'aprovado' and l.png is not null""", (rid,)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("logo do recibo %s não lido: %s", rid, _codigo_do_erro(exc))
+        return None
+    if not linha:
+        return None
+    # Mesma contenção da caixa da página, para o HTML já reservar o espaço.
+    largura, altura = _na_caixa_da_pagina(linha["width"], linha["height"])
+    return {
+        "id": str(linha["id"]),
+        "url": url_for("logo_publico", logo_id=linha["id"], arquivo="logo.png"),
+        "previa_url": SITE_URL + url_for("logo_publico", logo_id=linha["id"], arquivo="previa.jpg"),
+        "largura": largura, "altura": altura,
+    }
+
+
+def texto_alternativo_do_logo(snapshot: dict) -> str:
+    """O `alt` do logo: o nome da cooperativa ou empresa, quando há; senão, o do motorista."""
+    nome = (snapshot.get("coop_name") or snapshot.get("full_name") or "").strip()
+    return f"Logotipo de {nome}" if nome else "Logotipo do motorista"
+
+
+def limpar_logos_sem_uso() -> int:
+    """Limpeza diária: logo que já não é o atual, não está em análise, tem mais
+    de LOGO_SEM_USO_DIAS e que nenhum recibo usa sai de vez."""
+    with get_store().pool.connection() as conn:
+        return conn.execute(
+            """delete from public.driver_logos l
+                where not l.is_current and l.status <> 'em_analise'
+                  and l.created_at < now() - make_interval(days => %s)
+                  and not exists (select 1 from public.receipts r where r.logo_id = l.id)""",
+            (LOGO_SEM_USO_DIAS,)).rowcount
+
+
+# ── Logo: análise e retirada pela equipe ─────────────────────────────────────
+
+LOGO_MOTIVO_MAX = 300
+
+
+def avisar_motorista_do_logo(motorista: dict | None, assunto: str, linhas: list[str]) -> bool:
+    if not motorista:
+        return False
+    email = normalize_email(motorista.get("email", ""))
+    if not email or any(email.endswith(s) for s in EMAIL_AUTO_SUFIXOS_EXCLUIDOS):
+        return False
+    nome = (motorista.get("full_name") or "").split()[0] if motorista.get("full_name") else ""
+    try:
+        return send_email(email, assunto, "\n".join([f"Olá, {nome}." if nome else "Olá.", "", *linhas]), timeout=8)
+    except Exception as exc:
+        app.logger.error("Aviso do logo para %s falhou: %s", motorista.get("_id"), exc)
+        return False
+
+
+def decidir_logo(logo_id: str, decisao: str, quem: str, motivo: str = "") -> dict | None:
+    """Aprova, recusa ou retira um logo. Devolve a linha (sem imagem) ou None
+    quando a decisão não se aplica àquele estado.
+
+      aprovar  em_analise → aprovado; vira o atual, e o atual anterior deixa de ser.
+      recusar  em_analise → recusado, com motivo; a imagem é apagada.
+      remover  aprovado   → removido, com motivo; a imagem é apagada, e os
+                            recibos já emitidos voltam à marca do Recibo Táxi.
+    """
+    motivo = re.sub(r"\s+", " ", motivo or "").strip()[:LOGO_MOTIVO_MAX]
+    with get_store().pool.connection() as conn:
+        linha = conn.execute(
+            "select id, driver_id, status from public.driver_logos where id = %s for update", (logo_id,)).fetchone()
+        if not linha:
+            return None
+        did = str(linha["driver_id"])
+        if decisao == "aprovar" and linha["status"] == "em_analise":
+            conn.execute("update public.driver_logos set is_current = false where driver_id = %s and is_current", (did,))
+            conn.execute(
+                """update public.driver_logos set status = 'aprovado', is_current = true, reason = '',
+                          reviewed_at = now(), reviewed_by = %s where id = %s""", (quem, logo_id))
+        elif decisao == "recusar" and linha["status"] == "em_analise":
+            conn.execute(
+                """update public.driver_logos set status = 'recusado', png = null, jpeg = null, og_jpeg = null,
+                          reason = %s, reviewed_at = now(), reviewed_by = %s where id = %s""", (motivo, quem, logo_id))
+        elif decisao == "remover" and linha["status"] == "aprovado":
+            conn.execute(
+                """update public.driver_logos set status = 'removido', is_current = false,
+                          png = null, jpeg = null, og_jpeg = null, reason = %s,
+                          removed_at = now(), removed_by = %s where id = %s""", (motivo, quem, logo_id))
+        else:
+            return None
+        return {"id": str(linha["id"]), "driver_id": did, "de": linha["status"]}
+
+
+# ── Denúncia de recibo ───────────────────────────────────────────────────────
+#
+# Todo recibo leva o link "Denunciar este recibo". A página do recibo é pública
+# e, com o logo, passa a mostrar uma imagem enviada pelo motorista: quem
+# encontra a própria marca num recibo alheio, ou um recibo falso, precisa de um
+# caminho para avisar, e a equipe, de uma fila para agir (retirar o logo alcança
+# os recibos já emitidos; ver decidir_logo).
+
+DENUNCIA_MOTIVOS = {
+    "logo_indevido": "O logotipo é de outra empresa ou não poderia estar neste recibo",
+    "conteudo_ofensivo": "O recibo tem conteúdo ofensivo ou impróprio",
+    "recibo_falso": "O recibo é falso ou os dados estão errados",
+    "outro": "Outro motivo",
+}
+DENUNCIA_TEXTO_MAX = 1000
+DENUNCIA_CONTATO_MAX = 120
+DENUNCIAS_POR_IP_DIA = 5
+
+
+def _resumo_do_ip() -> str:
+    """O IP de quem denuncia, resumido com o segredo do servidor: serve para
+    reconhecer a mesma origem repetida sem guardar o endereço."""
+    chave = str(app.secret_key or "").encode("utf-8")
+    return hmac.new(chave, client_ip().encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+@app.route("/recibo/<rid>/denunciar", methods=["GET", "POST"])
+def denunciar_recibo(rid: str):
+    rid = rid.upper()
+    if not re.fullmatch(r"[0-9A-F]{%d}" % RID_LENGTH, rid) or not get_store().get_receipt(rid):
+        abort(404, description="Recibo não encontrado.")
+    pagina = lambda **k: render_template("denunciar_recibo.html", rid=rid, motivos=DENUNCIA_MOTIVOS,
+                                         texto_max=DENUNCIA_TEXTO_MAX, contato_max=DENUNCIA_CONTATO_MAX, **k)
+    if request.method == "GET":
+        return pagina(form={}, enviada=False)
+
+    motivo = request.form.get("motivo", "")
+    texto = request.form.get("texto", "").strip()
+    contato = re.sub(r"\s+", " ", request.form.get("contato", "")).strip()
+    erro = ""
+    if motivo not in DENUNCIA_MOTIVOS:
+        erro = "Escolha o motivo da denúncia."
+    elif len(texto) > DENUNCIA_TEXTO_MAX:
+        erro = f"O texto passa de {DENUNCIA_TEXTO_MAX} caracteres."
+    elif len(contato) > DENUNCIA_CONTATO_MAX:
+        erro = f"O contato passa de {DENUNCIA_CONTATO_MAX} caracteres."
+    elif motivo == "outro" and len(texto) < 10:
+        erro = "Conte em poucas palavras o que há de errado com o recibo."
+    if erro:
+        flash(erro, "danger")
+        return pagina(form=request.form, enviada=False), 400
+
+    if get_store().bump_counter(f"denuncia:ip:{client_ip()}:{today_br()}") > DENUNCIAS_POR_IP_DIA:
+        flash("Recebemos muitas denúncias deste endereço hoje. Tente de novo amanhã.", "danger")
+        return pagina(form=request.form, enviada=False), 429
+
+    logo = logo_do_recibo(rid)
+    recibo = get_store().get_receipt(rid) or {}
+    try:
+        with get_store().pool.connection() as conn:
+            conn.execute(
+                """insert into public.receipt_reports (rid, driver_id, logo_id, reason, details, contact, ip_hash)
+                   values (%s, %s, %s, %s, %s, %s, %s)""",
+                (rid, recibo.get("driver_id") or None, logo["id"] if logo else None, motivo, texto, contato,
+                 _resumo_do_ip()))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash("A denúncia ainda não está disponível. Tente de novo mais tarde.", "danger")
+        return pagina(form=request.form, enviada=False), 503
+    app.logger.warning("denúncia do recibo %s: %s", rid, motivo)
+    avisar_equipe("Denúncia de recibo", [
+        f"Recibo {rid}: {DENUNCIA_MOTIVOS[motivo]}.", "",
+        f"Ver a fila: {absolute_url('admin_denuncias')}"])
+    return pagina(form={}, enviada=True)
+
+
 # ── Receipt view ──────────────────────────────────────────────────────────────
 
 @app.get("/recibo/<rid>")
@@ -6917,8 +8193,18 @@ def recibo_view(rid: str):
     context["documento_exibido"] = (receipt.get("passenger_document") or "") if is_issuer \
         else mascarar_documento(receipt.get("passenger_document") or "", pais_do_recibo(receipt))
     context["horario"] = horario_da_corrida(receipt)
+    context["duracao"] = duracao_da_corrida(receipt)
+    context["gerado_em"] = data_de_emissao(receipt)
+    # O logo que valia na emissão, conferido agora: retirado ou recusado depois,
+    # o recibo volta à marca do Recibo Táxi sem ninguém reemitir nada.
+    context["logo"] = logo_do_recibo(rid)
+    context["logo_alt"] = texto_alternativo_do_logo(receipt.get("driver_snapshot") or {})
+    extras = {}
+    if context["logo"]:
+        # A prévia do link (WhatsApp) também deixa de ser o desenho do táxi.
+        extras["og_image_url"] = context["logo"]["previa_url"]
 
-    return render_template("recibo_view.html", dados=context)
+    return render_template("recibo_view.html", dados=context, **extras)
 
 
 # ── Painel administrativo (/admin) ───────────────────────────────────────────
@@ -8275,6 +9561,13 @@ def admin_motorista(driver_id):
                     "select signup_channel from public.drivers where id = %s", (did,)).fetchone()["signup_channel"]
         except Exception:
             canal_cadastro = None  # migração 0018 ainda não aplicada
+        try:
+            with conn.transaction():
+                afiliado = dict(conn.execute(
+                    "select affiliate_since, affiliate_marked_by from public.drivers where id = %s",
+                    (did,)).fetchone())
+        except Exception:
+            afiliado = None  # migração 0023 ainda não aplicada
     recibos = store.list_receipts_by_driver(did, limit=20)
     app.logger.info("admin %s abriu a ficha de %s", g.admin["email"], did)
     # Os links saem do motorista como o store devolve (datas em ISO, id em
@@ -8291,6 +9584,8 @@ def admin_motorista(driver_id):
         assina_loja=assina_pela_loja(motorista), status_prepago=STATUS_PREPAGO,
         interna=conta_interna(did),
         canal_cadastro=canal_cadastro,
+        afiliado=afiliado,
+        logos=logos_do_motorista(did),
         venda=_venda_na_ficha(motorista, request.args) if motorista else None,
     )
 
@@ -8312,6 +9607,18 @@ def admin_excluir_motorista(driver_id):
 
     if request.form.get("confirmacao", "").strip().upper() != "EXCLUIR":
         flash("Digite EXCLUIR para confirmar. Nada foi apagado.", "danger")
+        return voltar
+
+    # Conta de afiliado não se exclui. E quem já foi afiliado e tem comissões
+    # registradas também não sai pelo painel: a exclusão apagaria o histórico
+    # do que foi pago.
+    if afiliado_desde(did):
+        flash("Este motorista é afiliado: conta de afiliado não é excluída. "
+              "Se a parceria acabou, desmarque o afiliado antes.", "danger")
+        return voltar
+    if comissoes_registradas(did):
+        flash("Este motorista tem comissões de afiliado registradas. Excluir apagaria "
+              "esse histórico, então o painel não exclui.", "danger")
         return voltar
 
     # Apagar sem parar a cobrança deixaria uma assinatura órfã, cobrando
@@ -8349,6 +9656,155 @@ def admin_excluir_motorista(driver_id):
                        filtro_mascarar_email(motorista.get("email")))
     flash(f"Cadastro de {motorista.get('full_name') or motorista.get('email')} excluído, com todos os recibos.", "success")
     return redirect(url_for("admin_motoristas"))
+
+
+# ── Painel: logos e denúncias ────────────────────────────────────────────────
+
+@app.get("/admin/logos")
+@admin_required
+def admin_logos():
+    """Fila de análise dos logos, os que estão em uso e as últimas decisões."""
+    try:
+        with get_store().pool.connection() as conn:
+            linhas = [dict(l) for l in conn.execute(
+                """select l.id, l.driver_id, l.status, l.is_current, l.width, l.height, l.source_bytes,
+                          l.created_at, l.reviewed_at, l.reviewed_by, l.reason, l.removed_at, l.removed_by,
+                          l.png is not null as tem_imagem,
+                          d.full_name, d.email, d.plan, d.coop_name,
+                          (select count(*) from public.receipts r where r.logo_id = l.id) as recibos
+                     from public.driver_logos l join public.drivers d on d.id = l.driver_id
+                    where l.status = 'em_analise' or l.is_current
+                       or coalesce(l.removed_at, l.reviewed_at, l.created_at) > now() - interval '60 days'
+                    order by l.created_at desc limit 300""").fetchall()]
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        return render_template("admin/logos.html", pendente=True, fila=[], em_uso=[], decididos=[])
+    fila = sorted((l for l in linhas if l["status"] == "em_analise"), key=lambda l: l["created_at"])
+    em_uso = [l for l in linhas if l["status"] == "aprovado"]
+    decididos = [l for l in linhas if l["status"] in ("recusado", "removido")][:40]
+    app.logger.info("admin %s abriu os logos", g.admin["email"])
+    return render_template("admin/logos.html", pendente=False, fila=fila, em_uso=em_uso, decididos=decididos,
+                           motivo_max=LOGO_MOTIVO_MAX)
+
+
+@app.get("/admin/logos/<uuid:logo_id>.png")
+@admin_required
+def admin_logo_imagem(logo_id):
+    """A imagem para a análise, em qualquer estado em que ela ainda exista."""
+    return _resposta_de_imagem(_imagem_do_logo(logo_id, "logo.png", "true", ()), "image/png", publica=False)
+
+
+@app.post("/admin/logos/<uuid:logo_id>/<any(aprovar, recusar, remover):decisao>")
+@admin_required
+def admin_logo_decidir(logo_id, decisao):
+    """Aprova, recusa ou retira um logo. Recusa e retirada pedem o motivo, que
+    vai por e-mail ao motorista: ele tem de saber o que houve para corrigir ou
+    contestar."""
+    lid = str(logo_id)
+    voltar = redirect(request.form.get("voltar") if (request.form.get("voltar") or "").startswith("/admin/")
+                      else url_for("admin_logos"))
+    motivo = request.form.get("motivo", "").strip()
+    if decisao in ("recusar", "remover") and len(motivo) < 5:
+        flash("Escreva o motivo: ele vai para o motorista.", "danger")
+        return voltar
+    try:
+        feito = decidir_logo(lid, decisao, g.admin["email"], motivo)
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_LOGO_PENDENTE, "danger")
+        return voltar
+    if not feito:
+        flash("Este logo já não está nesse estado (outra pessoa pode ter decidido antes). Nada mudou.", "warning")
+        return voltar
+    motorista = get_store().get_user_by_id(feito["driver_id"])
+    app.logger.warning("admin %s: %s o logo %s de %s", g.admin["email"], decisao, lid, feito["driver_id"])
+    nome = (motorista or {}).get("full_name") or (motorista or {}).get("email") or "o motorista"
+    if decisao == "aprovar":
+        avisar_motorista_do_logo(motorista, "Seu logo foi aprovado", [
+            "O seu logotipo foi aprovado e já sai nos recibos novos, no lugar da marca do Recibo Táxi.",
+            "Os recibos já emitidos continuam como saíram.",
+            "", f"Para trocar ou remover: {absolute_url('perfil')}"])
+        flash(f"Logo de {nome} aprovado. Já sai nos recibos novos dele.", "success")
+    elif decisao == "recusar":
+        avisar_motorista_do_logo(motorista, "Seu logo não foi aprovado", [
+            "O logotipo que você enviou não foi aprovado.", f"Motivo: {motivo}",
+            "", f"Você pode enviar outro em {absolute_url('perfil')}.",
+            "Se acha que foi engano, responda a este e-mail."])
+        flash(f"Logo de {nome} recusado. O motivo foi enviado a ele.", "success")
+    else:
+        avisar_motorista_do_logo(motorista, "Seu logo foi retirado dos recibos", [
+            "O seu logotipo foi retirado dos recibos, inclusive dos já emitidos, que voltaram à marca do Recibo Táxi.",
+            f"Motivo: {motivo}",
+            "", "Se acha que foi engano, responda a este e-mail contando por quê.",
+            f"Você pode enviar outro logotipo em {absolute_url('perfil')}."])
+        flash(f"Logo de {nome} retirado de todos os recibos. O motivo foi enviado a ele.", "success")
+    return voltar
+
+
+@app.get("/admin/denuncias")
+@admin_required
+def admin_denuncias():
+    """Denúncias de recibo: as abertas primeiro."""
+    try:
+        with get_store().pool.connection() as conn:
+            linhas = [dict(l) for l in conn.execute(
+                """select q.id, q.rid, q.driver_id, q.logo_id, q.reason, q.details, q.contact, q.created_at,
+                          q.status, q.resolved_at, q.resolved_by, q.resolution,
+                          d.full_name, d.email,
+                          l.status as logo_status,
+                          (select count(*) from public.receipt_reports o where o.rid = q.rid) as do_mesmo_recibo
+                     from public.receipt_reports q
+                     left join public.drivers d on d.id = q.driver_id
+                     left join public.driver_logos l on l.id = q.logo_id
+                    order by (q.status = 'aberta') desc, q.created_at desc limit 200""").fetchall()]
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        return render_template("admin/denuncias.html", pendente=True, denuncias=[], motivos=DENUNCIA_MOTIVOS)
+    app.logger.info("admin %s abriu as denúncias", g.admin["email"])
+    return render_template("admin/denuncias.html", pendente=False, denuncias=linhas, motivos=DENUNCIA_MOTIVOS,
+                           motivo_max=LOGO_MOTIVO_MAX)
+
+
+@app.post("/admin/denuncias/<uuid:denuncia_id>/resolver")
+@admin_required
+def admin_denuncia_resolver(denuncia_id):
+    nota = re.sub(r"\s+", " ", request.form.get("nota", "")).strip()[:LOGO_MOTIVO_MAX]
+    if len(nota) < 3:
+        flash("Escreva o que foi feito, para ficar no registro.", "danger")
+        return redirect(url_for("admin_denuncias"))
+    try:
+        with get_store().pool.connection() as conn:
+            feito = conn.execute(
+                """update public.receipt_reports set status = 'resolvida', resolved_at = now(),
+                          resolved_by = %s, resolution = %s where id = %s and status = 'aberta'""",
+                (g.admin["email"], nota, str(denuncia_id))).rowcount
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_LOGO_PENDENTE, "danger")
+        return redirect(url_for("admin_denuncias"))
+    app.logger.warning("admin %s resolveu a denúncia %s", g.admin["email"], denuncia_id)
+    flash("Denúncia marcada como resolvida." if feito else "Esta denúncia já estava resolvida.", "success" if feito else "warning")
+    return redirect(url_for("admin_denuncias"))
+
+
+def pendencias_do_painel() -> dict:
+    """Logos na fila e denúncias abertas, para o menu do painel avisar. Sem a
+    migração 0024 (ou com o banco fora), zero: o menu não pode derrubar o painel."""
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                """select (select count(*) from public.driver_logos where status = 'em_analise') as logos,
+                          (select count(*) from public.receipt_reports where status = 'aberta') as denuncias""").fetchone()
+        return {"logos": linha["logos"], "denuncias": linha["denuncias"]}
+    except Exception:
+        return {"logos": 0, "denuncias": 0}
+
+
+app.add_template_global(pendencias_do_painel)
 
 
 # Dias de Pro que o painel pode dar de uma vez. Lista fechada: o campo vem do
@@ -8430,6 +9886,228 @@ def admin_sem_ofertas(driver_id):
     flash("Pronto: este motorista não recebe mais ofertas por e-mail, WhatsApp nem telefone. "
           "Tire o nome dele da lista do vendedor.", "success")
     return redirect(url_for("admin_motorista", driver_id=did))
+
+
+# ── Afiliados no painel ──────────────────────────────────────────────────────
+
+MIGRACAO_AFILIADOS_PENDENTE = ("Falta aplicar a migração 0023_afiliados.sql no Supabase. "
+                               "Nada foi alterado.")
+
+
+def _centavos_do_form(campo: str) -> int | None:
+    """"9", "9,00" ou "9.50" → centavos; None se não for um valor em reais."""
+    bruto = (request.form.get(campo) or "").strip().replace("R$", "").replace(" ", "")
+    if "," in bruto:
+        bruto = bruto.replace(".", "").replace(",", ".")
+    try:
+        valor = Decimal(bruto)
+    except InvalidOperation:
+        return None
+    if not valor.is_finite() or valor < 0:
+        return None
+    centavos = valor * 100
+    return int(centavos) if centavos == centavos.to_integral_value() else None
+
+
+@app.get("/admin/afiliados")
+@admin_required
+def admin_afiliados():
+    """Afiliados, o que cada um tem a receber e os valores do programa."""
+    cfg = config_de_afiliados()
+    try:
+        with get_store().pool.connection() as conn:
+            afiliados = [dict(l) for l in conn.execute(
+                """select d.id, d.full_name, d.email, d.referral_code, d.affiliate_since, d.affiliate_marked_by,
+                          (select count(*) from public.referrals r where r.referrer_id = d.id) as cadastros
+                     from public.drivers d
+                    where d.affiliate_since is not null
+                       or exists (select 1 from public.affiliate_commissions c where c.affiliate_id = d.id)
+                    order by d.affiliate_since desc nulls last, d.full_name""").fetchall()]
+            comissoes = conn.execute(
+                """select c.id, c.affiliate_id, c.referred_id, c.cycle, c.amount_cents, c.status, c.source,
+                          c.payment_at, c.release_at, c.paid_at, c.paid_by, c.reversed_at, c.reversed_reason,
+                          r.full_name as indicado_nome
+                     from public.affiliate_commissions c
+                     left join public.drivers r on r.id = c.referred_id
+                    order by c.payment_at desc limit 2000""").fetchall()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        return render_template("admin/afiliados.html", pendente=True, cfg=cfg, afiliados=[], geral={})
+    agora = datetime.now(timezone.utc)
+    por_afiliado: dict = {}
+    for c in comissoes:
+        por_afiliado.setdefault(str(c["affiliate_id"]), []).append(dict(c, estado=estado_da_comissao(c, agora)))
+    for a in afiliados:
+        a["comissoes"] = por_afiliado.get(str(a["id"]), [])
+        a["totais"] = somar_comissoes(a["comissoes"])
+        a["pode_pagar"] = 0 < a["totais"]["liberado"] >= cfg["min_payout_cents"]
+    geral = {k: sum(a["totais"][k] for a in afiliados)
+             for k in ("assinaturas", "a_liberar", "liberado", "pago", "estornado_pago")}
+    geral["cadastros"] = sum(a["cadastros"] for a in afiliados)
+    app.logger.info("admin %s abriu os afiliados", g.admin["email"])
+    return render_template("admin/afiliados.html", pendente=False, cfg=cfg, afiliados=afiliados, geral=geral)
+
+
+@app.post("/admin/afiliados/config")
+@admin_required
+def admin_afiliados_config():
+    """Valores do programa. Valem para as comissões que nascerem daqui em
+    diante: as que já existem guardam o valor e o prazo do dia em que nasceram."""
+    anual, mensal, minimo = (_centavos_do_form(c) for c in ("anual", "mensal", "minimo"))
+    try:
+        dias = int(request.form.get("dias", ""))
+    except ValueError:
+        dias = -1
+    voltar = redirect(url_for("admin_afiliados"))
+    if anual is None or mensal is None or minimo is None or not (
+            anual <= 100000 and mensal <= 100000 and minimo <= 10000000 and 0 <= dias <= 365):
+        flash("Use valores em reais (até R$ 1.000 por comissão) e de 0 a 365 dias. Nada foi alterado.", "danger")
+        return voltar
+    try:
+        with get_store().pool.connection() as conn:
+            conn.execute(
+                """insert into public.affiliate_settings
+                     (id, annual_cents, monthly_cents, min_payout_cents, release_days, updated_at, updated_by)
+                   values (true, %s, %s, %s, %s, now(), %s)
+                   on conflict (id) do update set
+                     annual_cents = excluded.annual_cents, monthly_cents = excluded.monthly_cents,
+                     min_payout_cents = excluded.min_payout_cents, release_days = excluded.release_days,
+                     updated_at = excluded.updated_at, updated_by = excluded.updated_by""",
+                (anual, mensal, minimo, dias, g.admin["email"]))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    app.logger.warning("admin %s mudou os valores dos afiliados: anual %s, mensal %s, mínimo %s, %s dias",
+                       g.admin["email"], reais_de_centavos(anual), reais_de_centavos(mensal),
+                       reais_de_centavos(minimo), dias)
+    flash("Valores salvos. Valem para as comissões que nascerem a partir de agora.", "success")
+    return voltar
+
+
+@app.post("/admin/motoristas/<uuid:driver_id>/afiliado")
+@admin_required
+def admin_marcar_afiliado(driver_id):
+    """Marca (ou desmarca) o motorista como afiliado.
+
+    Marcar grava a data: só pagamento feito depois dela gera comissão. Marcar
+    quem já é afiliado não mexe na data. Desmarcar apaga a marca; as comissões
+    que ele já tinha continuam na página Afiliados, para acertar.
+    """
+    did = str(driver_id)
+    motorista = get_store().get_user_by_id(did)
+    if not motorista:
+        abort(404)
+    ligar = request.form.get("afiliado") == "1"
+    voltar = redirect(url_for("admin_motorista", driver_id=did))
+    try:
+        with get_store().pool.connection() as conn:
+            conn.execute(
+                """update public.drivers
+                      set affiliate_since = case when %s then coalesce(affiliate_since, now()) else null end,
+                          affiliate_marked_by = %s
+                    where id = %s""", (ligar, g.admin["email"], did))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    nome = motorista.get("full_name") or motorista.get("email")
+    app.logger.warning("admin %s %s %s como afiliado", g.admin["email"], "marcou" if ligar else "desmarcou", did)
+    if ligar:
+        # O afiliado divulga o código de indicação: nasce aqui se ainda não existia.
+        codigo = codigo_de_indicacao(motorista)
+        flash(f"{nome} agora é afiliado. O código dele é {codigo}. "
+              "Só pagamento feito a partir de agora gera comissão.", "success")
+    else:
+        flash(f"{nome} deixou de ser afiliado. As comissões que ele já tinha continuam na página Afiliados.",
+              "success")
+    return voltar
+
+
+@app.post("/admin/afiliados/<uuid:driver_id>/pagar")
+@admin_required
+def admin_afiliado_pagar(driver_id):
+    """Marca como pagas todas as comissões LIBERADAS de um afiliado.
+
+    O Pix é feito por fora; aqui fica o registro de quem marcou e quando. Só
+    vale quando o liberado atinge o mínimo. O total que estava na tela volta no
+    formulário: se uma comissão liberou ou foi estornada entre a tela e o
+    clique, nada é marcado e o admin confere de novo.
+    """
+    did = str(driver_id)
+    voltar = redirect(url_for("admin_afiliados") + f"#a-{did}")
+    if request.form.get("confirmo") != "1":
+        flash("Marque a caixa confirmando que o Pix foi feito. Nada foi alterado.", "danger")
+        return voltar
+    cfg = config_de_afiliados()
+    erro, total, quantas = "", 0, 0
+    try:
+        with get_store().pool.connection() as conn, conn.transaction():
+            linhas = conn.execute(
+                """select id, amount_cents from public.affiliate_commissions
+                    where affiliate_id = %s and status = 'pendente' and release_at <= now()
+                    for update""", (did,)).fetchall()
+            total, quantas = sum(l["amount_cents"] for l in linhas), len(linhas)
+            if not linhas or total < cfg["min_payout_cents"]:
+                erro = "minimo"
+            elif str(total) != (request.form.get("total") or "").strip():
+                erro = "mudou"
+            else:
+                conn.execute(
+                    """update public.affiliate_commissions
+                          set status = 'paga', paid_at = now(), paid_by = %s
+                        where id = any(%s)""", (g.admin["email"], [l["id"] for l in linhas]))
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    if erro == "minimo":
+        flash(f"O valor liberado deste afiliado ({reais_de_centavos(total)}) não chegou ao mínimo de "
+              f"{reais_de_centavos(cfg['min_payout_cents'])}. Nada foi alterado.", "danger")
+    elif erro == "mudou":
+        flash(f"O valor liberado mudou desde que a página abriu: agora é {reais_de_centavos(total)}. "
+              "Confira e marque de novo. Nada foi alterado.", "danger")
+    else:
+        app.logger.warning("admin %s marcou como pagas %s comissões do afiliado %s: %s",
+                           g.admin["email"], quantas, did, reais_de_centavos(total))
+        flash(f"{quantas} comissão(ões) marcada(s) como paga(s): {reais_de_centavos(total)}.", "success")
+    return voltar
+
+
+@app.post("/admin/afiliados/comissoes/<uuid:comissao_id>/estornar")
+@admin_required
+def admin_afiliado_estornar(comissao_id):
+    """Estorno à mão, para o que o webhook não vê: contestação no cartão,
+    reembolso combinado por fora, fraude. Não tem volta pelo painel."""
+    voltar = redirect(url_for("admin_afiliados"))
+    if request.form.get("confirmo") != "1":
+        flash("Marque a caixa confirmando o estorno. Nada foi alterado.", "danger")
+        return voltar
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                """update public.affiliate_commissions
+                      set status = 'estornada', reversed_at = now(), reversed_reason = %s
+                    where id = %s and status <> 'estornada'
+                returning affiliate_id, amount_cents, paid_at""",
+                (f"pelo painel ({g.admin['email']})"[:200], str(comissao_id))).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            raise
+        flash(MIGRACAO_AFILIADOS_PENDENTE, "danger")
+        return voltar
+    if not linha:
+        flash("Essa comissão não existe ou já estava estornada.", "danger")
+        return voltar
+    app.logger.warning("admin %s estornou a comissão de afiliado %s (%s)%s", g.admin["email"], comissao_id,
+                       reais_de_centavos(linha["amount_cents"]), " — JÁ ESTAVA PAGA" if linha["paid_at"] else "")
+    flash(f"Comissão de {reais_de_centavos(linha['amount_cents'])} estornada."
+          + (" Ela já tinha sido paga: desconte do próximo Pix." if linha["paid_at"] else ""), "success")
+    return redirect(url_for("admin_afiliados") + f"#a-{linha['affiliate_id']}")
 
 
 @app.post("/admin/crm/enfileirar-todos")
@@ -9007,6 +10685,12 @@ def filtro_brl(valor) -> str:
         return "-"
     inteiro, _, dec = f"{n:,.2f}".partition(".")
     return "R$ " + inteiro.replace(",", ".") + "," + dec
+
+
+@app.template_filter("centavos")
+def filtro_centavos(valor) -> str:
+    """Centavos de real → "R$ 9,00" (valores do programa de afiliados)."""
+    return reais_de_centavos(valor)
 
 
 @app.template_filter("brl_eixo")

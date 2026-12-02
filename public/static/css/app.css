@@ -846,6 +846,10 @@ a { color: inherit; text-decoration: none; }
 .auth-subtitle { font-size: .9rem; color: var(--muted); margin: 0; }
 
 .auth-form { display: grid; gap: 1rem; }
+/* Denúncia de recibo: a lista de motivos e os rótulos de campo opcional. */
+.denuncia-motivos { border: 0; padding: 0; margin: 0; display: grid; gap: .35rem; color: var(--ink); font-size: .9rem; }
+.denuncia-motivos legend { margin-bottom: .45rem; float: none; }
+.denuncia-opcional { font-weight: 500; color: var(--muted); }
 
 .form-group-auth { display: grid; gap: .4rem; }
 
@@ -1271,6 +1275,19 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 .profile-item-label { font-size: .7rem; font-weight: 900; color: rgba(255,244,236,.42); text-transform: uppercase; letter-spacing: .09em; display: block; }
 .profile-item-value { font-size: .9rem; font-weight: 700; color: var(--paper); display: block; margin-top: .15rem; }
 .profile-item-value.mono { font-family: monospace; letter-spacing: .04em; }
+/* As duas regras acima são do cartão ESCURO do painel (.profile-card). No
+   cartão claro (a página /indicar usa o mesmo bloco em "O que já rendeu") o
+   texto creme sumia no fundo creme: lá o rótulo e o valor levam tinta escura. */
+.db-card:not(.profile-card) .profile-item-label { color: var(--muted); }
+.db-card:not(.profile-card) .profile-item-value { color: var(--coal); }
+
+/* Página do afiliado (/afiliado): números no cartão claro. As classes
+   profile-item-* acima são do cartão escuro do painel e somem no claro. */
+.af-numeros { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
+.af-numero { background-color: rgba(29,19,18,.05); border-radius: 12px; padding: .65rem .8rem; min-width: 0; }
+.af-numero-largo { grid-column: 1 / -1; }
+.af-numero-rotulo { display: block; font-size: .68rem; font-weight: 900; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.af-numero-valor { display: block; margin-top: .15rem; font-family: "Sora", sans-serif; font-size: 1.1rem; font-weight: 700; color: var(--coal); }
 
 .btn-manage-plan {
   display: inline-flex; align-items: center;
@@ -1391,6 +1408,15 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 }
 .receipt-doc-logo { width: 130px; }
 .receipt-doc-logo img { display: block; width: 100%; height: auto; }
+/* Logo do motorista (Pro): cabe numa CAIXA de 220 x 64 px, o lado que bater
+   primeiro manda. Logo comprido não empurra o código do recibo, e logo em pé
+   não empurra o valor para baixo. O multiply faz o branco de um JPEG pegar a
+   cor do papel, em vez de virar um retângulo no creme. */
+.receipt-doc-logo-motorista { width: auto; max-width: 220px; }
+.receipt-doc-logo-motorista img {
+  width: auto; height: auto; max-width: 220px; max-height: 64px;
+  mix-blend-mode: multiply;
+}
 
 .receipt-doc-id-wrap  { text-align: right; }
 .receipt-doc-id-label { font-size: .68rem; font-weight: 900; color: var(--muted); text-transform: uppercase; letter-spacing: .12em; display: block; }
@@ -1428,6 +1454,85 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
   gap: 1rem; flex-wrap: wrap;
 }
 .receipt-doc-footer-text { font-size: .76rem; color: var(--muted); }
+.receipt-doc-legal { margin: 0 0 .75rem; font-size: .76rem; color: var(--muted); }
+.receipt-doc-legal span, .receipt-doc-legal a { display: block; }
+.receipt-doc-denunciar { width: fit-content; margin-top: .15rem; font-weight: 800; color: var(--rust); text-decoration: underline; }
+.receipt-doc-denunciar:hover { color: var(--coal); }
+
+/* ── Bloco "Seu logo no recibo" do /perfil ─────────────────────────────── */
+.logo-selo {
+  padding: .1rem .7rem; border-radius: 999px; font-size: .72rem; font-weight: 800;
+  color: var(--coal); background-color: var(--ambar); white-space: nowrap;
+}
+.logo-selo-travado { color: var(--rust); background: none; border: 1px solid rgba(176,42,32,.45); }
+/* O topo do recibo de exemplo, no mesmo papel da página do recibo. */
+.logo-previa {
+  padding: 1rem 1.1rem; border-radius: var(--r-sm);
+  background-color: #fffbf8; border: 1px solid rgba(29,19,18,.12);
+}
+.logo-previa .receipt-doc-header { margin-bottom: 0; }
+.logo-vazio {
+  width: 150px; height: 44px; display: flex; align-items: center; justify-content: center;
+  border: 1.5px dashed rgba(29,19,18,.4); border-radius: 8px;
+  font-size: .76rem; font-weight: 800; color: var(--muted);
+}
+.logo-legenda { font-size: .8rem; color: var(--muted); margin: .5rem 0 1rem; }
+.logo-estado { margin-bottom: .4rem; }
+.logo-chip {
+  display: inline-flex; align-items: center; padding: .12rem .7rem; border-radius: 999px;
+  font-size: .76rem; font-weight: 800;
+}
+.logo-chip-analise { color: #7a5200; background-color: rgba(255,197,49,.22); border: 1px solid rgba(230,172,24,.6); }
+.logo-chip-ok { color: #17603a; background-color: rgba(47,158,95,.14); border: 1px solid rgba(47,158,95,.4); }
+.logo-recusa { font-size: .86rem; font-weight: 700; color: var(--rust); margin-bottom: 1rem; }
+.logo-aceite { margin: .25rem 0 1rem; font-size: .86rem; color: var(--ink); }
+.logo-aceite a { color: var(--rust); font-weight: 700; }
+.logo-remover {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem;
+  margin-top: 1.1rem; padding-top: 1rem; border-top: 1px solid rgba(29,19,18,.1);
+  font-size: .86rem; color: var(--ink);
+}
+.btn-logo-remover {
+  padding: .5rem .9rem; border-radius: var(--r-sm); font-size: .84rem; font-weight: 800;
+  color: var(--rust); background: none; border: 1px solid rgba(176,42,32,.4);
+}
+.btn-logo-remover:hover { color: #fff; background-color: var(--rust); }
+
+/* Corrida em linha do tempo: saida (bolinha) e chegada (quadrado), cada uma
+   com a sua hora. Os marcadores e o fio sao BORDAS, e nao fundo: o navegador
+   nao imprime cor de fundo por padrao, e recibo se imprime. */
+.receipt-section-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: .75rem; margin-bottom: .9rem;
+}
+.receipt-section-head .receipt-section-title { margin-bottom: 0; }
+.receipt-trip-date { font-size: .82rem; font-weight: 800; color: var(--coal); white-space: nowrap; }
+
+.receipt-timeline { list-style: none; margin: 0; padding: 0; }
+.rt-stop { position: relative; display: flex; gap: .75rem; }
+.rt-marker {
+  flex: 0 0 auto; width: 0; height: 0; margin-top: .3rem;
+  border: 6px solid var(--coal); border-radius: 50%;
+}
+.rt-stop-end .rt-marker { border-width: 5px; border-radius: 0; margin: calc(.3rem + 1px) 1px 0; }
+.rt-stop-start::before {
+  content: ""; position: absolute; left: 5px; top: calc(.3rem + 16px); bottom: 0;
+  border-left: 2px solid rgba(29,19,18,.28);
+}
+.rt-body { flex: 1; min-width: 0; }
+.rt-stop-start .rt-body { padding-bottom: .9rem; }
+.rt-head { display: flex; align-items: baseline; gap: .5rem; }
+.rt-time { font-family: "Sora", sans-serif; font-size: .95rem; font-weight: 700; color: var(--coal); }
+.rt-label { font-size: .7rem; font-weight: 900; color: var(--muted); text-transform: uppercase; letter-spacing: .09em; }
+/* Endereco colado sem espaco (um link, um codigo) quebra em vez de vazar. */
+.rt-address { font-size: .9rem; font-weight: 700; color: var(--ink); margin-top: .1rem; overflow-wrap: anywhere; }
+
+.receipt-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .9rem; }
+.receipt-stat { background-color: rgba(29,19,18,.05); border-radius: 12px; padding: .6rem .75rem; }
+.receipt-stat-value {
+  display: block; margin-top: .1rem;
+  font-family: "Sora", sans-serif; font-size: 1.1rem; font-weight: 700; color: var(--coal);
+}
 
 .btn-print {
   display: inline-flex; align-items: center; gap: .3rem;
@@ -1750,9 +1855,13 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
     background: #fff !important; box-shadow: none !important;
     border: 1px solid #ddd !important; color: #111 !important;
   }
-  .receipt-amount-value, .receipt-doc-id, .detail-value { color: #111 !important; }
+  .receipt-amount-value, .receipt-doc-id, .detail-value,
+  .rt-time, .rt-address, .receipt-stat-value, .receipt-trip-date { color: #111 !important; }
   .receipt-amount-label, .detail-label, .receipt-doc-footer-text,
-  .receipt-section-title { color: #555 !important; }
+  .receipt-section-title, .rt-label, .receipt-doc-legal { color: #555 !important; }
+  .rt-marker { border-color: #111 !important; }
+  .rt-stop-start::before { border-left-color: #777 !important; }
+  .receipt-stat { background: none !important; border: 1px solid #ccc; }
   .receipt-payment-method { background-color: #f5f5f5 !important; color: #333 !important; border-color: #ccc !important; }
   /* QR do recibo no papel (na tela ele fica no painel, que a impressao esconde). */
   .receipt-doc-qr { align-items: center; gap: 1rem; margin: .25rem 0 1rem; font-size: .8rem; color: #333; }
@@ -1849,6 +1958,30 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 .adm-botao-primario { color:var(--coal); background:var(--ambar); border-color:var(--ambar); }
 .adm-botao-primario:hover, .adm-botao-primario:focus-visible { color:var(--coal); background:var(--paper); border-color:var(--paper); }
 .adm-botao-perigo { color:var(--coral); border-color:rgba(236,85,67,.35); }
+/* Afiliados: um bloco por afiliado, com a linha de quem veio pelo link da ficha em destaque. */
+.adm-afiliado { padding:.9rem 0; border-bottom:1px solid rgba(255,244,236,.08); }
+/* Logos e denúncias (painel). O logo aparece sobre o papel do recibo e sobre
+   branco: logo claro some num dos dois, e é melhor ver antes de aprovar. */
+.adm-logo, .adm-denuncia { display:flex; flex-wrap:wrap; gap:1rem; padding:.9rem 0; border-bottom:1px solid rgba(255,244,236,.08); }
+.adm-denuncia { display:block; }
+.adm-denuncia-resolvida { opacity:.6; }
+.adm-logo:last-child, .adm-denuncia:last-child { border-bottom:0; }
+.adm-logo-imagens { display:flex; gap:.5rem; }
+.adm-logo-papel {
+  width:240px; height:84px; display:flex; align-items:center; justify-content:center; padding:10px;
+  border-radius:10px; background-color:#fffbf8;
+}
+.adm-logo-branco { background-color:#fff; }
+.adm-logo-papel img { max-width:220px; max-height:64px; width:auto; height:auto; mix-blend-mode:multiply; }
+.adm-logo-dados { flex:1 1 280px; min-width:0; }
+.adm-motivo { width:auto; flex:1 1 240px; min-width:200px; padding:.45rem .7rem; font-size:.86rem; }
+.admin-nav-conta {
+  display:inline-block; min-width:1.35rem; padding:0 .35rem; border-radius:999px; text-align:center;
+  font-size:.72rem; font-weight:800; color:var(--coal); background-color:var(--ambar);
+}
+.adm-afiliado:first-of-type { padding-top:0; }
+.adm-afiliado:last-of-type { border-bottom:0; padding-bottom:0; }
+.adm-afiliado:target { outline:2px solid var(--ambar); outline-offset:.5rem; border-radius:6px; }
 .adm-motor { font-size:.84rem; font-weight:800; padding:.45rem .8rem; border-radius:999px; }
 .adm-motor-ligado { color:#5fcf80; background:rgba(95,207,128,.1); border:1px solid rgba(95,207,128,.3); }
 .adm-motor-desligado { color:rgba(255,244,236,.7); background:rgba(255,244,236,.06); border:1px solid rgba(255,244,236,.16); }

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_recibo_topo.html" as recibo_topo %}
 {% block title %}Recibo #{{ dados.rid }}{% endblock %}
 {% block description %}Recibo emitido pelo motorista com o app Recibo Táxi. Toque para ver, imprimir ou salvar em PDF.{% endblock %}
 {% block og_title %}Recibo de corrida{% endblock %}
@@ -42,17 +43,7 @@
     <div class="col-lg-7">
       <div class="receipt-document">
         <!-- Document header -->
-        <div class="receipt-doc-header">
-          <div class="receipt-doc-logo">
-            {# Preta e branca: esta e a via do passageiro, e recibo se imprime.
-               A colorida continua no cabecalho e no rodape do site. #}
-            <img src="{{ url_for('public_static', filename='img/recibo-marca.png') }}" alt="Recibo Táxi">
-          </div>
-          <div class="receipt-doc-id-wrap">
-            <span class="receipt-doc-id-label">Recibo</span>
-            <span class="receipt-doc-id">#{{ dados.rid }}</span>
-          </div>
-        </div>
+        {{ recibo_topo.topo(dados.rid, dados.logo, dados.logo_alt) }}
 
         <div class="receipt-doc-divider"></div>
 
@@ -65,16 +56,73 @@
 
         <div class="receipt-doc-divider"></div>
 
-        <!-- Trip details -->
+        {# Corrida: saida e chegada em linha do tempo, com a hora de cada ponta,
+           no lugar dos campos soltos de horario, origem e destino. E como a
+           empresa do passageiro le o trecho para aprovar a despesa. #}
         <div class="receipt-section">
-          <div class="receipt-section-title">
-            <i class="bi bi-map-fill me-2"></i>Detalhes da corrida
+          <div class="receipt-section-head">
+            <div class="receipt-section-title"><i class="bi bi-map-fill me-2"></i>Corrida</div>
+            <span class="receipt-trip-date">{{ dados.trip_date_display }}</span>
           </div>
+          <ol class="receipt-timeline">
+            <li class="rt-stop rt-stop-start">
+              <span class="rt-marker" aria-hidden="true"></span>
+              <div class="rt-body">
+                <div class="rt-head">
+                  {% if dados.trip_time %}<span class="rt-time">{{ dados.trip_time }}</span>{% endif %}
+                  <span class="rt-label">Saída</span>
+                </div>
+                <div class="rt-address">{{ dados.origin or '—' }}</div>
+              </div>
+            </li>
+            <li class="rt-stop rt-stop-end">
+              <span class="rt-marker" aria-hidden="true"></span>
+              <div class="rt-body">
+                <div class="rt-head">
+                  {% if dados.trip_end_time %}<span class="rt-time">{{ dados.trip_end_time }}</span>{% endif %}
+                  <span class="rt-label">Chegada</span>
+                </div>
+                <div class="rt-address">{{ dados.destination or '—' }}</div>
+              </div>
+            </li>
+          </ol>
+          {# Distancia e o km que o motorista informou; a duracao sai das duas
+             horas. Sem um e sem outro, a faixa nao aparece. #}
+          {% if dados.km_display or dados.duracao %}
+          <div class="receipt-stats">
+            {% if dados.km_display %}
+            <div class="receipt-stat">
+              <span class="detail-label">Distância</span>
+              <span class="receipt-stat-value">{{ dados.km_display }}</span>
+            </div>
+            {% endif %}
+            {% if dados.duracao %}
+            <div class="receipt-stat">
+              <span class="detail-label">Duração</span>
+              <span class="receipt-stat-value">{{ dados.duracao }}</span>
+            </div>
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+
+        {# Passageiro: tudo opcional. Sem nome, documento, razao social nem
+           observacao, a secao inteira some (nada de "Passageiro: -"). So com
+           observacao, o titulo e o da observacao. #}
+        {% set tem_passageiro = dados.passenger or dados.passenger_document or dados.passenger_company %}
+        {% if tem_passageiro or dados.notes %}
+        <div class="receipt-doc-divider"></div>
+
+        <div class="receipt-section">
+          {% if tem_passageiro %}
+          <div class="receipt-section-title"><i class="bi bi-person-fill me-2"></i>Passageiro</div>
+          {% else %}
+          <div class="receipt-section-title"><i class="bi bi-chat-left-text-fill me-2"></i>Observações</div>
+          {% endif %}
           <div class="receipt-detail-grid">
-            {# O nome e opcional: sem ele, a linha nao aparece. #}
             {% if dados.passenger %}
             <div class="detail-item">
-              <span class="detail-label">Passageiro</span>
+              <span class="detail-label">Nome</span>
               <span class="detail-value">{{ dados.passenger }}</span>
             </div>
             {% endif %}
@@ -88,43 +136,20 @@
             </div>
             {% endif %}
             {% if dados.passenger_company %}
-            <div class="detail-item">
+            <div class="detail-item detail-item-full">
               <span class="detail-label">Razão social</span>
               <span class="detail-value">{{ dados.passenger_company }}</span>
             </div>
             {% endif %}
-            <div class="detail-item">
-              <span class="detail-label">Data</span>
-              <span class="detail-value">{{ dados.trip_date_display }}</span>
-            </div>
-            {% if dados.horario %}
-            <div class="detail-item">
-              <span class="detail-label">Horário</span>
-              <span class="detail-value">{{ dados.horario }}</span>
-            </div>
-            {% endif %}
-            {% if dados.km_display %}
-            <div class="detail-item">
-              <span class="detail-label">Distância</span>
-              <span class="detail-value">{{ dados.km_display }}</span>
-            </div>
-            {% endif %}
-            <div class="detail-item detail-item-full">
-              <span class="detail-label">Origem</span>
-              <span class="detail-value">{{ dados.origin or '—' }}</span>
-            </div>
-            <div class="detail-item detail-item-full">
-              <span class="detail-label">Destino</span>
-              <span class="detail-value">{{ dados.destination or '—' }}</span>
-            </div>
             {% if dados.notes %}
             <div class="detail-item detail-item-full">
-              <span class="detail-label">Observações</span>
+              {% if tem_passageiro %}<span class="detail-label">Observações</span>{% endif %}
               <span class="detail-value">{{ dados.notes }}</span>
             </div>
             {% endif %}
           </div>
         </div>
+        {% endif %}
 
         <div class="receipt-doc-divider"></div>
 
@@ -181,9 +206,11 @@
           </div>
         </div>
 
+        {# A linha de cima vem junto com a chamada: sem WhatsApp, ficavam duas
+           linhas divisorias seguidas, sem nada no meio. #}
+        {% if dados.driver_snapshot.whatsapp %}
         <div class="receipt-doc-divider"></div>
 
-        {% if dados.driver_snapshot.whatsapp %}
         <!-- O recibo circula entre passageiros; o telefone aqui traz corrida nova. -->
         <div class="driver-callout">
           <i class="bi bi-whatsapp me-2"></i>
@@ -201,8 +228,16 @@
           <span>Aponte a câmera do celular para abrir este recibo online.</span>
         </div>
 
+        {# Com o logo do motorista o rodape nao faz propaganda (decisao do
+           Anderson, 30/11/2026): ficam so as linhas legais e a data. O link
+           da denuncia vai em todo recibo. #}
+        <p class="receipt-doc-legal">
+          <span>Este recibo não é documento fiscal.</span>
+          {% if dados.logo %}<span>Logotipo enviado pelo motorista.</span>{% endif %}
+          <a href="{{ url_for('denunciar_recibo', rid=dados.rid) }}" class="receipt-doc-denunciar d-print-none" rel="nofollow">Denunciar este recibo</a>
+        </p>
         <div class="receipt-doc-footer">
-          <span class="receipt-doc-footer-text">Documento gerado em {{ dados.created_at[:10] }} via Recibo Táxi</span>
+          <span class="receipt-doc-footer-text">Documento gerado{% if dados.gerado_em %} em {{ dados.gerado_em }}{% endif %}{% if not dados.logo %} via Recibo Táxi{% endif %}</span>
           <button class="btn btn-print" id="btnPrint" type="button">
             <i class="bi bi-printer-fill me-1"></i>Imprimir
           </button>

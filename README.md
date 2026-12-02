@@ -115,6 +115,8 @@ Schema em `supabase/migrations/`. Tabelas principais:
   (migração 0012; ver "Planos")
 - `ledger_entries` — cópia dos lançamentos do Caixa do app (migração 0022; ver
   "Caixa (app 1.8)")
+- `affiliate_commissions` e `affiliate_settings` — comissões e valores do
+  programa de afiliados (migração 0023; ver "Afiliados")
 
 **Toda tabela de `public` tem RLS ligado e nenhuma policy** (migração 0006). O
 app conecta como `postgres`, dono das tabelas, e não é afetado; o que o RLS
@@ -379,6 +381,82 @@ gravam cada evento como chegou e o que o servidor fez (`outcome`: `pro`,
 derruba o webhook. O painel mostra assinaturas novas por mês (loja × site,
 mensal × anual, sem sandbox) e os últimos eventos; a ficha do motorista, os
 dele.
+
+## Afiliados
+
+Comissão em dinheiro para quem o dono marca como afiliado (migração 0023;
+regras de 2026-12-01). O afiliado usa o código de indicação que todo motorista
+já tem; a recompensa antiga (mês de Pro por colega ativo) continua igual.
+
+- **Quem é afiliado:** `drivers.affiliate_since`, marcado na ficha do motorista
+  no painel (`POST /admin/motoristas/<id>/afiliado`). Só pagamento posterior à
+  marca gera comissão.
+- **Quando nasce a comissão:** no primeiro pagamento confirmado do Pro de quem
+  tem `referred_by` apontando para um afiliado. Os dois webhooks chamam
+  `registrar_comissao_de_afiliado`: checkout da Stripe pago e de valor maior
+  que zero em `livemode` (assinatura ou anual pago uma vez) e
+  `INITIAL_PURCHASE`/`RENEWAL` cobrados pela loja, em produção, de produto
+  `br.com.recibotaxi.*`. Uma por indicado (índice único), com o valor do dia
+  congelado na linha. Não geram: cadastro, cortesia, mês de indicação,
+  sandbox, conta interna e autoindicação (mesmo CPF, e-mail ou WhatsApp do
+  afiliado).
+- **Valores:** `affiliate_settings`, editada em `/admin/afiliados` (comissão do
+  anual e do mensal, mínimo para pagar, dias até liberar). O padrão está em
+  `AFILIADO_PADRAO` (R$ 9, R$ 5, R$ 50 e 30 dias). **Os valores não aparecem
+  no app**, só em `/afiliado` e no painel, para mudar sem versão nova.
+- **Estorno:** `charge.refunded` total da Stripe (o evento precisa estar
+  marcado no endpoint do webhook) e `CANCELLATION` com
+  `cancel_reason = CUSTOMER_SUPPORT` da loja desfazem a comissão, se a cobrança
+  estornada for a de origem (até `AFILIADO_JANELA_DO_ESTORNO` de distância).
+  Contestação no cartão não chega: "Estornar" no painel. Estornada depois de
+  paga fica marcada à parte, para descontar.
+- **Pagamento:** Pix por fora. `/admin/afiliados` soma o que está liberado e,
+  no mínimo, oferece "Marcar como pago" (grava quem e quando).
+- **Página do afiliado:** `/afiliado` (com login; 404 para quem não é
+  afiliado). Mostra código, link, regras com os valores de hoje e as comissões
+  só com data, plano, valor e situação: nada do motorista indicado.
+- Sem a migração 0023 o programa fica desligado e o resto do site não muda.
+
+## Logo do motorista no recibo e denúncia de recibo
+
+O motorista do **Pro** envia o logotipo dele, e o recibo sai com ele no lugar
+da marca do Recibo Táxi (migração 0024; regras de 30/11 e 01/12/2026). Esta é a
+fase do servidor; o app (bloco em "Meus dados" e logo no PDF) vem depois.
+
+- **Análise antes de publicar:** todo envio nasce `em_analise` e só aparece em
+  recibo depois de aprovado em `/admin/logos`. Enquanto espera, vale o logo
+  aprovado anterior, se houver, ou a marca do Recibo Táxi. Recusa e retirada
+  pedem motivo, que vai por e-mail ao motorista.
+- **Decidido na emissão:** o recibo guarda o logo que valia (`receipts.logo_id`).
+  Fim do Pro: os recibos novos voltam à nossa marca, os antigos ficam e o logo
+  fica guardado. Troca de logo: os antigos ficam com o antigo.
+- **Retirada alcança os já emitidos:** a página confere o estado do logo a cada
+  abertura; logo `removido` ou `recusado` tem a imagem apagada da linha, e a
+  imagem pública (`/logo/<id>/logo.png`, `logo.jpg`, `previa.jpg`) responde 404.
+  Nenhuma resposta sai com cache imutável (`no-cache` + ETag).
+- **Imagem:** PNG ou JPEG de até 2 MB, reaberta e recodificada com o Pillow (sem
+  EXIF): PNG para a página (caixa de 660×192 px; na tela, 220×64), JPEG RGB
+  baseline para o PDF do app e uma prévia 1200×630 para o link no WhatsApp
+  (`og:image`). Recusa proporção acima de 6:1 ou abaixo de 1:3, lado maior
+  abaixo de 120 px, imagem animada, vazia ou de uma cor só. A margem
+  transparente ou branca é aparada. Teto de 5 envios por dia por motorista.
+- **Site:** bloco "Seu logo no recibo" em `/perfil` (`POST /perfil/logo`,
+  `POST /perfil/logo/remover`). Só estas rotas e `POST /api/logo` aceitam corpo
+  de 3 MB; o resto do site segue em 1 MB.
+- **API do app** (só GET e POST, por causa do CORS): `GET /api/logo` (estado e o
+  JPEG do atual em base64; `?imagem=0` sem a imagem), `POST /api/logo`
+  (`{"imagem_base64", "aceite": true}` ou formulário com `arquivo`),
+  `POST /api/logo/remover` (`{"tambem_dos_emitidos": bool}`). A `/api/sessao`
+  leva `logo: {id, largura, altura}` ou `null`. No `POST /api/recibos`, o campo
+  `logo_id` diz qual logo o app imprimiu no PDF (vazio = nenhum); sem o campo
+  (app até a 1.8), vale o logo atual de quem está no Pro.
+- **Denúncia:** todo recibo tem "Denunciar este recibo"
+  (`/recibo/<código>/denunciar`): motivo, texto e contato opcional, 5 por dia por
+  endereço. A fila fica em `/admin/denuncias`, com atalho para retirar o logo.
+- **Limpeza diária:** logo trocado, com mais de 90 dias e sem recibo que o use,
+  é apagado.
+- Sem a migração 0024 tudo isto fica desligado, sem erro: ninguém envia, o
+  recibo sai com a nossa marca e a denúncia responde "indisponível".
 
 ## Caixa (app 1.8)
 

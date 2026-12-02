@@ -731,7 +731,7 @@ function enviarCaixa() {
 
 async function passarCaixa() {
   const resultado = { enviados: 0, recusados: 0, restantes: 0, adiada: false };
-  // Antes da data da copia (13/12/2026, 0h de Brasilia: window.CAIXA_A_PARTIR,
+  // Antes da data da copia (15/12/2026, 0h de Brasilia: window.CAIXA_A_PARTIR,
   // no config.js), nada sai. O servidor recusa tudo ate la com o 503
   // "indisponivel", sem gravar, mas bastava uma tentativa sem resposta certa
   // (o sinal que cai no carro, o app que vai para o fundo com o POST no ar, o
@@ -2880,10 +2880,15 @@ function preencherComCorrida(c) {
   const saida = agoraLocal(new Date(c.inicio));
   $('data').value = saida.data;
   $('hora').value = saida.hora;
-  // Chegada e km vem da propria corrida: a hora em que encerrou e a rota que
-  // o Google estimou (o motorista corrige se o caminho foi outro).
+  // A chegada vem da propria corrida: a hora em que encerrou. O km fica em
+  // branco para o motorista digitar: a distancia da rota estimada e dado do
+  // Google Maps (os termos dele nao deixam esse dado ir para o recibo nem
+  // ficar guardado) e nao e o km rodado. Ela aparece so como dica, com o
+  // credito "Google Maps", como a estimativa do valor.
   $('hora-fim').value = c.fim ? agoraLocal(new Date(c.fim)).hora : '';
-  $('km').value = c.estimativa && typeof c.estimativa.km === 'number' ? kmNormalizado(String(c.estimativa.km)) || '' : '';
+  $('km').value = '';
+  const kmDaRota = c.estimativa && typeof c.estimativa.km === 'number' ? kmBR(c.estimativa.km) : '';
+  desenharDicaDoKm(kmDaRota);
   $('origem').value = c.origem || '';
   $('destino').value = c.destino || '';
   $('valor').value = c.valor_cobrado || '';
@@ -2898,8 +2903,22 @@ function preencherComCorrida(c) {
   reciboDaCorrida = true;
 }
 
+// "Pela rota do Google Maps: 14,2 km. Digite o km rodado." O nome do Google
+// vai num elemento proprio, sem traducao (exigencia de credito dele).
+function desenharDicaDoKm(km) {
+  const dica = $('dica-km');
+  dica.textContent = '';
+  dica.hidden = !km;
+  if (!km) return;
+  const marca = document.createElement('span');
+  marca.setAttribute('translate', 'no');
+  marca.textContent = 'Google Maps';
+  dica.append('Pela rota do ', marca, `: ${km} km. Digite o km rodado.`);
+}
+
 function limparCorridaDoFormulario() {
   ['origem', 'destino', 'valor', 'hora-fim', 'km'].forEach((id) => { $(id).value = ''; });
+  desenharDicaDoKm('');
   $('forma').selectedIndex = 0;   // a forma tambem pode ter vindo do fim da corrida
   $('valor').placeholder = '45,00';
   $('dica-estimativa').hidden = true;

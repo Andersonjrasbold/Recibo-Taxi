@@ -14,6 +14,17 @@
       <a href="{{ url_for('admin_emails') }}" class="admin-nav-link {% if request.endpoint and request.endpoint.startswith('admin_email') %}ativo{% endif %}">
         <i class="bi bi-envelope-paper me-1"></i>E-mails
       </a>
+      <a href="{{ url_for('admin_afiliados') }}" class="admin-nav-link {% if request.endpoint and request.endpoint.startswith('admin_afiliado') %}ativo{% endif %}">
+        <i class="bi bi-megaphone me-1"></i>Afiliados
+      </a>
+      {# Logos na fila e denuncias abertas: o numero aparece so quando ha o que fazer. #}
+      {% set pend = pendencias_do_painel() %}
+      <a href="{{ url_for('admin_logos') }}" class="admin-nav-link {% if request.endpoint and request.endpoint.startswith('admin_logo') %}ativo{% endif %}">
+        <i class="bi bi-image me-1"></i>Logos{% if pend.logos %} <span class="admin-nav-conta">{{ pend.logos }}</span>{% endif %}
+      </a>
+      <a href="{{ url_for('admin_denuncias') }}" class="admin-nav-link {% if request.endpoint and request.endpoint.startswith('admin_denuncia') %}ativo{% endif %}">
+        <i class="bi bi-flag me-1"></i>Denúncias{% if pend.denuncias %} <span class="admin-nav-conta">{{ pend.denuncias }}</span>{% endif %}
+      </a>
       <a href="{{ url_for('admin_senha') }}" class="admin-nav-link {% if request.endpoint == 'admin_senha' %}ativo{% endif %}">
         <i class="bi bi-key me-1"></i>Minha senha
       </a>

@@ -454,7 +454,9 @@ PLANOS_DO_LINK = {
 # o representante de vendas só começam nesta data, e o aviso vai por e-mail.
 # Versão de 2026-11-28: o Caixa do app 1.8 (lançamentos com cópia no servidor).
 # 2026-11-30: a cópia passou de 13/12 para 15/12 (ver CAIXA_A_PARTIR).
-POLITICA_ATUALIZADA_EM = "30 de novembro de 2026"
+# 2026-12-02: oferta automática do Pro pelo WhatsApp oficial e a Meta na lista de
+# quem recebe dados (texto aprovado pelo Anderson em 02/12/2026).
+POLITICA_ATUALIZADA_EM = "2 de dezembro de 2026"
 CONTATO_DE_VENDAS_A_PARTIR = "06/12/2026"
 # Caixa do app 1.8: a data de publicação da Política + os 15 dias de aviso que
 # ela promete (seção 11). Era 13/12 (publicação em 28/11), mas o e-mail de aviso
@@ -486,6 +488,13 @@ except ValueError:
 # estar aprovado no WhatsApp Manager com dois parâmetros no corpo (primeiro
 # nome, teto do Grátis), um botão de URL cujo fim é o token do /pagar e um
 # botão de resposta rápida "Parar ofertas".
+# A data que a Política anuncia para as mensagens automáticas (quadro "O que
+# mudou"). É a mesma que liga a tarefa: sem a variável da Vercel
+# WHATSAPP_OFERTAS_A_PARTIR, vale esta. A variável, quando existe, vence (data
+# AAAA-MM-DD): serve para adiar ou suspender as ofertas sem deploy. Decisão do
+# Anderson em 02/12/2026: começar em 03/12, com a Política publicada na véspera
+# e sem e-mail de aviso.
+WHATSAPP_OFERTAS_A_PARTIR = "03/12/2026"
 WHATSAPP_API_VERSAO = "v21.0"
 WHATSAPP_TEMPLATE_OFERTA_PADRAO = "oferta_pro_anual_limite"
 WHATSAPP_OFERTAS_POR_RODADA = 5             # por chamada do cron (duas por dia útil)
@@ -7210,6 +7219,16 @@ def tarefa_emails():
 # Ofertas pelo WhatsApp oficial (Cloud API da Meta; migração 0020)
 # ---------------------------------------------------------------------------
 
+def _data_br_em_iso(texto: str) -> str:
+    """"03/12/2026" → "2026-12-03"; vazio ou fora do formato → como veio (a
+    tarefa trata o vazio como "sem data" e o resto como "data inválida")."""
+    texto = (texto or "").strip()
+    try:
+        return datetime.strptime(texto, "%d/%m/%Y").date().isoformat()
+    except ValueError:
+        return texto
+
+
 def whatsapp_config() -> dict:
     """Credenciais e regras da Cloud API, lidas na hora (variáveis da Vercel)."""
     return {
@@ -7218,7 +7237,7 @@ def whatsapp_config() -> dict:
         "verify": os.environ.get("WHATSAPP_VERIFY_TOKEN", "").strip(),
         "app_secret": os.environ.get("WHATSAPP_APP_SECRET", "").strip(),
         "template": os.environ.get("WHATSAPP_TEMPLATE_OFERTA", "").strip() or WHATSAPP_TEMPLATE_OFERTA_PADRAO,
-        "a_partir": os.environ.get("WHATSAPP_OFERTAS_A_PARTIR", "").strip(),
+        "a_partir": os.environ.get("WHATSAPP_OFERTAS_A_PARTIR", "").strip() or _data_br_em_iso(WHATSAPP_OFERTAS_A_PARTIR),
     }
 
 
@@ -7729,7 +7748,8 @@ def email_descadastro(token: str):
 def privacidade():
     return render_template("privacidade.html", updated_at=POLITICA_ATUALIZADA_EM,
                            vendas_a_partir=CONTATO_DE_VENDAS_A_PARTIR,
-                           caixa_a_partir=CAIXA_A_PARTIR)
+                           caixa_a_partir=CAIXA_A_PARTIR,
+                           whatsapp_a_partir=WHATSAPP_OFERTAS_A_PARTIR)
 
 
 @app.get("/termos")

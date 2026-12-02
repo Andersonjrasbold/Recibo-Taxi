@@ -530,6 +530,9 @@ a { color: inherit; text-decoration: none; }
 .bento-titulo { font-size: 1.35rem; color: var(--paper); margin: .6rem 0 .5rem; }
 .bento-caixa .bento-titulo { font-size: clamp(1.5rem, 2.6vw, 1.9rem); }
 .bento-texto { font-size: .93rem; color: rgba(255,244,236,.7); margin: 0; }
+/* Dois parágrafos no mesmo card (o da estimativa, no Fazer corrida): sem isto
+   o segundo cola no primeiro e os dois viram um bloco só. */
+.bento-texto + .bento-texto { margin-top: .6rem; }
 .bento-nota  { font-size: .78rem; color: rgba(255,244,236,.55); margin: .9rem 0 0; }
 
 .bento-lista { list-style: none; padding: 0; margin: 1.1rem 0 0; display: grid; gap: .55rem; }

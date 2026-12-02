@@ -1654,12 +1654,13 @@ _r_home = A.app.test_client().get("/")
 _h_home = _r_home.get_data(as_text=True)
 check("home mostra o Caixa do dia e o Fazer corrida",
       'id="no-app"' in _h_home and "Caixa do dia" in _h_home and "Fazer corrida" in _h_home)
-# A estimativa do Fazer corrida depende da GOOGLE_MAPS_API_KEY, ausente em
-# producao (10/11 e 19/11/2026): sem ela o app responde "indisponivel". Se a
-# chave entrar, a landing pode voltar a citar a estimativa, e este teste muda.
-check("home nao promete a estimativa da corrida (servico sem chave em producao)",
-      "estimativa" not in _h_home.lower() and "estima o valor" not in _h_home.lower()
-      and "estimativa" not in A.app.test_client().get("/planos").get_data(as_text=True).lower())
+# A estimativa do Fazer corrida depende da GOOGLE_MAPS_API_KEY. Ela entrou em
+# producao em 30/11/2026 e o /api/estimativa foi testado de ponta a ponta em
+# 01/12: a landing volta a cita-la, como referencia e nao como preco (o valor do
+# recibo e o que o motorista digita). Se a chave sair, a frase sai junto.
+check("home apresenta a estimativa da corrida como referencia, nao como preco",
+      "estima uma faixa de valor" in _h_home and "É só uma referência" in _h_home
+      and "valor a pagar" not in _h_home.lower())
 # O Caixa fica no aparelho (o app 1.8 nao traz a copia do servidor de volta) e
 # a meta tambem: a landing nao pode dizer que o app "sincroniza tudo".
 check("home: a faixa do app nao promete sincronizar o Caixa",

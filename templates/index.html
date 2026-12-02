@@ -157,9 +157,11 @@
     do dia, valores cobertos com o olho; o mês atual no Grátis e os anteriores
     no Pro), o Fazer corrida (Waze ou Google Maps; no fim, recibo preenchido ou
     só o lançamento no caixa) e os campos do recibo. Mudou o app, muda aqui.
-    A estimativa do valor fica de fora: ela depende da GOOGLE_MAPS_API_KEY,
-    que não estava configurada na Vercel (conferido em 10/11 e 19/11/2026), e
-    sem ela o app responde que a estimativa ainda não está disponível. -#}
+    A estimativa do valor voltou ao texto em 01/12/2026: a GOOGLE_MAPS_API_KEY
+    entrou na Vercel em 30/11 e o /api/estimativa foi testado em produção. Ela
+    aparece como referência (o valor do recibo é o que o motorista digita) e
+    nunca com a palavra do Inmetro para o aparelho que mede a corrida. Se a
+    chave sair da Vercel, esta frase sai junto. -#}
 <section class="vantagens-section" id="no-app">
   <div class="container">
     <div class="section-label">No app</div>
@@ -213,6 +215,7 @@
       <article class="bento-card bento-corrida">
         <h3 class="bento-titulo">Fazer corrida</h3>
         <p class="bento-texto">Abra o destino no Waze ou no Google Maps direto do app. Ao encerrar, você escolhe: gerar o recibo já preenchido com a origem, o destino e os horários, ou só lançar a corrida no caixa.</p>
+        <p class="bento-texto">Quer saber quanto fica antes de sair? O app estima uma faixa de valor pela rota e pela tarifa que você digitou. É só uma referência: o valor do recibo é o que você cobrar.</p>
         {# O fim da corrida do app 1.8 (tela-corrida, #corrida-fim): o mesmo
            dia do recibo de exemplo do topo (Centro, 09:30 às 10:02, R$ 78,50, Pix). #}
         <div class="corrida-ex" aria-hidden="true">

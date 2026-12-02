@@ -1,0 +1,141 @@
+{% extends "admin/layout.html" %}
+{% import "admin/_macros.html" as ui %}
+{% block title %}Afiliados — Painel{% endblock %}
+{% block admin %}
+<h1 class="admin-titulo">Afiliados</h1>
+{% if pendente %}
+<section class="adm-painel">
+  <p><i class="bi bi-exclamation-triangle-fill adm-falha me-2"></i><strong>Falta aplicar a migração <code>0023_afiliados.sql</code> no Supabase.</strong></p>
+  <p class="adm-suave mb-0">Até lá o programa fica desligado: ninguém é afiliado e nenhuma comissão nasce.</p>
+</section>
+{% else %}
+<p class="adm-suave">
+  Afiliado é quem você marca na ficha do motorista ("Marcar como afiliado"). Ele divulga o código de indicação dele;
+  quando um motorista que entrou com esse código paga o Pro pela primeira vez, nasce uma comissão. Ela libera
+  {{ cfg.release_days }} dias depois do pagamento e você paga por Pix, por fora, quando o liberado chega a
+  {{ cfg.min_payout_cents | centavos }}. Aqui fica o registro. Os valores não aparecem no app, só na página do afiliado no site.
+</p>
+
+<div class="db-stats adm-kpis">
+  {{ ui.kpi(afiliados | selectattr('affiliate_since') | list | length, 'Afiliados ativos', 'megaphone', 'coral') }}
+  {{ ui.kpi(geral.cadastros, 'Cadastros pelos códigos', 'person-plus', 'blue') }}
+  {{ ui.kpi(geral.assinaturas, 'Assinaturas com comissão', 'star', 'green') }}
+  {{ ui.kpi(geral.a_liberar | centavos, 'A liberar', 'hourglass-split', 'orange') }}
+  {{ ui.kpi(geral.liberado | centavos, 'Liberado, a pagar', 'cash-coin', 'coral') }}
+  {{ ui.kpi(geral.pago | centavos, 'Já pago', 'check2-circle', 'green') }}
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <section class="adm-painel">
+      <h2 class="adm-h2">Quem é afiliado</h2>
+      {% for a in afiliados %}
+      <div class="adm-afiliado" id="a-{{ a.id }}">
+        <div class="adm-cabecalho">
+          <div>
+            <a href="{{ url_for('admin_motorista', driver_id=a.id) }}" class="adm-link">{{ a.full_name or '(sem nome)' }}</a>
+            {% if not a.affiliate_since %}<small class="adm-falha">(desmarcado)</small>{% endif %}
+            <br><small class="adm-suave">{{ a.email }} · código <code>{{ a.referral_code or '-' }}</code>{% if a.affiliate_since %} · desde {{ a.affiliate_since | data_br(false) }}{% endif %}</small>
+          </div>
+          <div class="adm-acoes">
+            {% if a.pode_pagar %}
+            <form action="{{ url_for('admin_afiliado_pagar', driver_id=a.id) }}" method="post" class="adm-acoes">
+              <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+              <input type="hidden" name="total" value="{{ a.totais.liberado }}">
+              <label class="adm-check"><input type="checkbox" name="confirmo" value="1" required> Já fiz o Pix de {{ a.totais.liberado | centavos }}</label>
+              <button type="submit" class="adm-botao adm-botao-primario"><i class="bi bi-check2-circle me-1"></i>Marcar como pago</button>
+            </form>
+            {% elif a.totais.liberado %}
+            <small class="adm-suave">Faltam {{ (cfg.min_payout_cents - a.totais.liberado) | centavos }} para o mínimo</small>
+            {% endif %}
+          </div>
+        </div>
+        <table class="adm-tabela adm-tabela-mini mt-2">
+          <thead><tr><th class="adm-num">Cadastros</th><th class="adm-num">Assinaturas</th><th class="adm-num">A liberar</th><th class="adm-num">Liberado</th><th class="adm-num">Pago</th></tr></thead>
+          <tr>
+            <td class="adm-num">{{ a.cadastros }}</td>
+            <td class="adm-num">{{ a.totais.assinaturas }}</td>
+            <td class="adm-num">{{ a.totais.a_liberar | centavos }}</td>
+            <td class="adm-num">{{ a.totais.liberado | centavos }}</td>
+            <td class="adm-num">{{ a.totais.pago | centavos }}</td>
+          </tr>
+        </table>
+        {% if a.totais.estornado_pago %}
+        <p class="adm-falha mt-2 mb-0"><i class="bi bi-exclamation-triangle-fill me-1"></i>{{ a.totais.estornado_pago | centavos }} em comissão estornada depois de paga: desconte do próximo Pix.</p>
+        {% endif %}
+        {% if a.comissoes %}
+        <details class="mt-2">
+          <summary class="adm-link">Ver as {{ a.comissoes | length }} comissão(ões)</summary>
+          <div class="table-responsive"><table class="adm-tabela adm-tabela-mini mt-2">
+            <thead><tr><th>Pagamento</th><th>Indicado</th><th>Plano</th><th>Origem</th><th class="adm-num">Valor</th><th>Situação</th><th></th></tr></thead>
+            <tbody>
+            {% for c in a.comissoes %}
+            <tr>
+              <td>{{ c.payment_at | data_br(false) }}</td>
+              <td>{% if c.referred_id %}<a href="{{ url_for('admin_motorista', driver_id=c.referred_id) }}" class="adm-link">{{ c.indicado_nome or '(sem nome)' }}</a>{% else %}<span class="adm-suave">conta excluída</span>{% endif %}</td>
+              <td>{{ c.cycle }}</td>
+              <td>{{ 'Stripe' if c.source == 'stripe' else 'Loja' }}</td>
+              <td class="adm-num">{{ c.amount_cents | centavos }}</td>
+              <td>
+                {% if c.estado == 'a_liberar' %}libera em {{ c.release_at | data_br(false) }}
+                {% elif c.estado == 'liberada' %}<span class="adm-ok">liberada</span>
+                {% elif c.estado == 'paga' %}paga em {{ c.paid_at | data_br(false) }}<br><small class="adm-suave">{{ c.paid_by }}</small>
+                {% elif c.estado == 'estornada_paga' %}<span class="adm-falha">estornada depois de paga</span><br><small class="adm-suave">{{ c.reversed_reason }}</small>
+                {% else %}<span class="adm-falha">estornada</span><br><small class="adm-suave">{{ c.reversed_reason }}</small>{% endif %}
+              </td>
+              <td>
+                {% if c.status != 'estornada' %}
+                <form action="{{ url_for('admin_afiliado_estornar', comissao_id=c.id) }}" method="post" class="adm-acoes">
+                  <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+                  <label class="adm-check"><input type="checkbox" name="confirmo" value="1" required> confirmo</label>
+                  <button type="submit" class="adm-botao adm-botao-perigo" title="Pagamento estornado, contestado ou fraude">Estornar</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+          </table></div>
+        </details>
+        {% endif %}
+      </div>
+      {% else %}
+      <p class="adm-suave mb-0">Ninguém marcado ainda. Abra a ficha de um motorista e use "Marcar como afiliado".</p>
+      {% endfor %}
+    </section>
+  </div>
+
+  <div class="col-lg-4">
+    <section class="adm-painel">
+      <h2 class="adm-h2">Valores do programa</h2>
+      <form action="{{ url_for('admin_afiliados_config') }}" method="post">
+        <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+        <label for="af-anual" class="adm-h3">Comissão por assinatura anual (R$)</label>
+        <input type="text" inputmode="decimal" id="af-anual" name="anual" value="{{ '%.2f' | format(cfg.annual_cents / 100) | replace('.', ',') }}" class="form-control form-control-auth" required>
+        <label for="af-mensal" class="adm-h3 mt-2">Comissão por assinatura mensal (R$)</label>
+        <input type="text" inputmode="decimal" id="af-mensal" name="mensal" value="{{ '%.2f' | format(cfg.monthly_cents / 100) | replace('.', ',') }}" class="form-control form-control-auth" required>
+        <label for="af-minimo" class="adm-h3 mt-2">Mínimo para pagar (R$)</label>
+        <input type="text" inputmode="decimal" id="af-minimo" name="minimo" value="{{ '%.2f' | format(cfg.min_payout_cents / 100) | replace('.', ',') }}" class="form-control form-control-auth" required>
+        <label for="af-dias" class="adm-h3 mt-2">Dias até liberar a comissão</label>
+        <input type="number" id="af-dias" name="dias" min="0" max="365" value="{{ cfg.release_days }}" class="form-control form-control-auth" required>
+        <button type="submit" class="btn btn-auth-submit mt-3">Salvar</button>
+      </form>
+      <p class="adm-suave mt-3 mb-0">
+        Vale para as comissões que nascerem a partir de agora: as que já existem guardam o valor e o prazo do dia em que nasceram.
+        {% if cfg.updated_by %}Última mudança: {{ cfg.updated_at | data_br }} por {{ cfg.updated_by }}.{% endif %}
+      </p>
+    </section>
+    <section class="adm-painel">
+      <h2 class="adm-h2">Regras</h2>
+      <ul class="adm-suave mb-0">
+        <li>Só conta assinatura do Pro com pagamento confirmado, em produção. Cadastro, cortesia, mês de indicação e conta interna não geram comissão.</li>
+        <li>Uma comissão por motorista indicado, no primeiro pagamento dele. Renovação não gera outra.</li>
+        <li>Só pagamento feito depois de a pessoa virar afiliada.</li>
+        <li>Mesmo CPF, e-mail ou WhatsApp do afiliado é autoindicação: não gera.</li>
+        <li>Reembolso na loja e estorno total na Stripe desfazem a comissão sozinhos (na Stripe, só com o evento <code>charge.refunded</code> ligado no webhook). Contestação no cartão não chega aqui: use "Estornar".</li>
+      </ul>
+    </section>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

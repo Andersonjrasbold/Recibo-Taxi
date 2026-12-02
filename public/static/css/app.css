@@ -1064,6 +1064,14 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 .profile-item-value { font-size: .9rem; font-weight: 700; color: var(--paper); display: block; margin-top: .15rem; }
 .profile-item-value.mono { font-family: monospace; letter-spacing: .04em; }
 
+/* Página do afiliado (/afiliado): números no cartão claro. As classes
+   profile-item-* acima são do cartão escuro do painel e somem no claro. */
+.af-numeros { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
+.af-numero { background-color: rgba(29,19,18,.05); border-radius: 12px; padding: .65rem .8rem; min-width: 0; }
+.af-numero-largo { grid-column: 1 / -1; }
+.af-numero-rotulo { display: block; font-size: .68rem; font-weight: 900; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+.af-numero-valor { display: block; margin-top: .15rem; font-family: "Sora", sans-serif; font-size: 1.1rem; font-weight: 700; color: var(--coal); }
+
 .btn-manage-plan {
   display: inline-flex; align-items: center;
   padding: .35rem .9rem;
@@ -1682,6 +1690,11 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 .adm-botao-primario { color:var(--coal); background:var(--ambar); border-color:var(--ambar); }
 .adm-botao-primario:hover, .adm-botao-primario:focus-visible { color:var(--coal); background:var(--paper); border-color:var(--paper); }
 .adm-botao-perigo { color:var(--coral); border-color:rgba(236,85,67,.35); }
+/* Afiliados: um bloco por afiliado, com a linha de quem veio pelo link da ficha em destaque. */
+.adm-afiliado { padding:.9rem 0; border-bottom:1px solid rgba(255,244,236,.08); }
+.adm-afiliado:first-of-type { padding-top:0; }
+.adm-afiliado:last-of-type { border-bottom:0; padding-bottom:0; }
+.adm-afiliado:target { outline:2px solid var(--ambar); outline-offset:.5rem; border-radius:6px; }
 .adm-motor { font-size:.84rem; font-weight:800; padding:.45rem .8rem; border-radius:999px; }
 .adm-motor-ligado { color:#5fcf80; background:rgba(95,207,128,.1); border:1px solid rgba(95,207,128,.3); }
 .adm-motor-desligado { color:rgba(255,244,236,.7); background:rgba(255,244,236,.06); border:1px solid rgba(255,244,236,.16); }

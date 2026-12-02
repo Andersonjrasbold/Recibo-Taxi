@@ -3172,11 +3172,6 @@ def excluir_conta():
         flash("Senha incorreta. A conta não foi excluída.", "danger")
         return redirect(url_for("dashboard"))
 
-    # Conta de afiliado não se exclui enquanto a parceria estiver ativa.
-    if afiliado_desde(g.user["_id"]):
-        flash(MSG_CONTA_DE_AFILIADO, "danger")
-        return redirect(url_for("dashboard"))
-
     # Quem assinou pela loja cancela na loja: a Apple e a Google não deixam o
     # servidor cancelar por fora, e apagar aqui não para a cobrança de lá.
     # Mesma trava do app e do painel.
@@ -3210,6 +3205,7 @@ def excluir_conta():
             )
             return redirect(url_for("dashboard"))
 
+    avisar_exclusao_de_afiliado(g.user)   # só faz algo se a conta é (ou foi) de afiliado
     # Apagar no Auth basta: o cascade leva perfil, recibos e cotas.
     auth_excluir_usuario(g.user["_id"])
     sincronizar_crm_agora(g.user["_id"])  # o trigger já anotou a exclusão; o CRM anonimiza na hora
@@ -3624,6 +3620,14 @@ def recompensar_indicador(indicador_id: str, indicado: dict) -> None:
         ativas = conn.execute(
             "select count(*) as n from public.referrals where referrer_id = %s and activated_at is not null",
             (indicador_id,)).fetchone()["n"]
+    # Afiliado não ganha o mês de Pro (regra do Anderson, 01/12/2026): o que ele
+    # recebe é a comissão em dinheiro, e só quando o indicado ASSINA. Com o mês
+    # por cadastro ativo, valeria a pena ser afiliado só para juntar cadastros.
+    if afiliado_desde(indicador_id):
+        with store.pool.connection() as conn:
+            conn.execute("update public.referrals set reward = %s where referred_id = %s",
+                         ("afiliado_sem_mes_pro", indicado["_id"]))
+        return
     recompensas = []
     fim = None
     if ativas > INDICACAO_MAX_MESES:
@@ -3745,13 +3749,12 @@ def afiliado_desde(driver_id) -> datetime | None:
     return _instante(linha["affiliate_since"]) if linha and linha["affiliate_since"] else None
 
 
-# Conta de afiliado não se exclui (regra do Anderson, 01/12/2026): a exclusão
-# levaria junto as comissões, as pagas e as a pagar. Vale no site, no app e no
-# painel, enquanto a pessoa estiver marcada como afiliada. Sair do programa é
-# com o suporte: o painel desmarca, e a exclusão volta a funcionar.
-MSG_CONTA_DE_AFILIADO = ("Sua conta é de afiliado e não pode ser excluída enquanto a parceria estiver ativa. "
-                         "Fale com o suporte do Recibo Táxi para sair do programa; depois disso a exclusão "
-                         "volta a funcionar.")
+# Exclusão de conta de afiliado (regras do Anderson, 01/12/2026):
+#   * o PAINEL não exclui afiliado, nem ex-afiliado com comissões registradas:
+#     apagaria o histórico do que foi pago;
+#   * o PRÓPRIO afiliado pode excluir a conta dele, pelo site ou pelo app, como
+#     qualquer motorista. As comissões saem junto (cascade), então a equipe
+#     recebe antes um aviso com os totais: é o registro que sobra.
 
 
 def comissoes_registradas(afiliado_id) -> int:
@@ -3766,6 +3769,38 @@ def comissoes_registradas(afiliado_id) -> int:
             app.logger.warning("não consegui contar as comissões de %s: %s", afiliado_id, exc)
         return 0
     return int(linha["n"]) if linha else 0
+
+
+def avisar_exclusao_de_afiliado(usuario: dict) -> bool:
+    """Afiliado (ou ex-afiliado com comissões) excluindo a própria conta: avisa
+    a equipe ANTES de apagar, com os totais. Nunca impede a exclusão."""
+    try:
+        marcado = afiliado_desde(usuario["_id"])
+        comissoes = comissoes_do_afiliado(usuario["_id"])
+        if not marcado and not comissoes:
+            return False
+        destino = destino_dos_avisos(usuario.get("email", ""))
+        if not destino:
+            return False
+        totais = somar_comissoes(comissoes)
+        nome = (usuario.get("full_name") or "").strip() or "(sem nome)"
+        corpo = "\n".join([
+            f"{nome}, {'afiliado' if marcado else 'ex-afiliado'} (código {usuario.get('referral_code') or '-'}), "
+            "excluiu a própria conta. As comissões dele saíram do painel junto com a conta.",
+            "",
+            f"Assinaturas que geraram comissão: {totais['assinaturas']}",
+            f"A liberar: {reais_de_centavos(totais['a_liberar'])}",
+            f"Liberado e não pago: {reais_de_centavos(totais['liberado'])}",
+            f"Já pago: {reais_de_centavos(totais['pago'])}",
+            f"Estornadas: {totais['estornadas']}",
+            "",
+            "Pelas regras do programa, o que não foi pago até a exclusão é cancelado.",
+        ])
+        return send_email(destino, f"Afiliado excluiu a conta — {nome}", corpo, timeout=4)
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("Aviso de exclusão de afiliado falhou para %s: %s", usuario.get("_id"), exc)
+        return False
 
 
 def reais_de_centavos(centavos) -> str:
@@ -3991,6 +4026,9 @@ def indicar():
     """Código, link e regras do programa de indicação. Sem login mostra só as regras."""
     if not g.user:
         return render_template("indicar.html", resumo=None, codigo="", link="", whatsapp="")
+    # A página promete o mês de Pro, que o afiliado não ganha: ele vê a dele.
+    if afiliado_desde(g.user["_id"]):
+        return redirect(url_for("afiliado"))
     codigo = codigo_de_indicacao(g.user)
     return render_template(
         "indicar.html", resumo=resumo_de_indicacoes(g.user), codigo=codigo,
@@ -5147,12 +5185,6 @@ def api_excluir_conta():
     if senha == "errada":
         return jsonify({"erro": "senha_incorreta"}), 403
 
-    # Conta de afiliado nao se exclui enquanto a parceria estiver ativa. O app
-    # ate a 1.8 nao conhece este codigo e mostra o aviso generico; a mensagem
-    # vai junto para a versao que souber mostrar.
-    if afiliado_desde(g.user["_id"]):
-        return jsonify({"erro": "conta_de_afiliado", "mensagem": MSG_CONTA_DE_AFILIADO}), 409
-
     # Apagar sem conseguir parar a cobranca deixaria assinatura orfa, cobrando
     # alguem que ja nao tem como cancelar. Mesma regra do site.
     assinatura = g.user.get("stripe_subscription_id")
@@ -5173,6 +5205,7 @@ def api_excluir_conta():
     if assina_pela_loja(g.user):
         return jsonify({"erro": "assinatura_na_loja"}), 409
 
+    avisar_exclusao_de_afiliado(g.user)   # so faz algo se a conta e (ou foi) de afiliado
     auth_excluir_usuario(g.user["_id"])
     sincronizar_crm_agora(g.user["_id"])
     return jsonify({"excluida": True})

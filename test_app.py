@@ -6023,21 +6023,8 @@ try:
     check("afiliados: o codigo do app nao fala em afiliado nem em comissao",
           "afiliad" not in _app_af and "comiss" not in _app_af)
 
-    # Conta de afiliado nao se exclui (regra de 01/12/2026): nem pelo site, nem
-    # pelo app, nem pelo painel, enquanto a pessoa estiver marcada.
-    r = _caf.post("/excluir-conta", data={"confirmacao": "EXCLUIR", "senha": "senha12345"}, follow_redirects=True)
-    check("afiliados: o afiliado nao exclui a propria conta pelo site, e a tela diz por que",
-          store.get_user_by_id(_af["_id"]) is not None and "conta é de afiliado" in r.get_data(as_text=True))
-    r = A.app.test_client().post("/api/login", json={"email": _af["email"], "senha": "senha12345"})
-    _cab_af = {"Authorization": f"Bearer {(r.get_json() or {}).get('access_token', '')}"}
-    r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af, json={"senha": "senha12345"})
-    check("afiliados: pelo app a exclusao responde 409 conta_de_afiliado, com a mensagem",
-          r.status_code == 409 and (r.get_json() or {}).get("erro") == "conta_de_afiliado"
-          and "parceria" in (r.get_json() or {}).get("mensagem", "") and store.get_user_by_id(_af["_id"]) is not None,
-          f"{r.status_code} {r.get_data(as_text=True)[:120]}")
-    r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af, json={"senha": "errada"})
-    check("afiliados: senha errada continua respondendo senha_incorreta, antes da trava",
-          r.status_code == 403 and (r.get_json() or {}).get("erro") == "senha_incorreta")
+    # Regras de 01/12/2026: o PAINEL nao exclui conta de afiliado; o proprio
+    # afiliado pode excluir a dele (teste mais abaixo, com outra conta).
     _pg_ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
     check("afiliados: a ficha do afiliado nao oferece o formulario de exclusao",
           'id="formExcluirMotorista"' not in _pg_ficha_af and "conta de afiliado não é excluída" in _pg_ficha_af)
@@ -6045,8 +6032,53 @@ try:
                       follow_redirects=True)
     check("afiliados: o painel recusa excluir a conta de um afiliado",
           store.get_user_by_id(_af["_id"]) is not None and "conta de afiliado não é excluída" in r.get_data(as_text=True))
-    check("afiliados: a pagina do afiliado avisa que a conta nao pode ser excluida",
-          "a sua conta não pode ser excluída" in _caf.get("/afiliado").get_data(as_text=True))
+    _pg_regras_af = _caf.get("/afiliado").get_data(as_text=True)
+    check("afiliados: a pagina diz que a comissao vem no lugar do mes de Pro e o que acontece ao excluir a conta",
+          "e não o mês de Pro por colega indicado" in _pg_regras_af
+          and "as comissões que ainda não foram pagas são canceladas" in _pg_regras_af)
+
+    # Afiliado nao ganha o mes de Pro por colega ativo: so a comissao, quando o
+    # indicado assina. O primeiro recibo do indicado nao muda o plano dele.
+    _c10, _r10 = _conta_af("ativo", _cod_af)
+    _c10.post("/recibo", data={"passageiro": "P", "data": "2026-12-01", "origem": "A", "destino": "B", "valor": "10,00"})
+    with store.pool.connection() as _conn:
+        _ref10 = _conn.execute("select activated_at, reward from public.referrals where referred_id = %s",
+                               (_r10["_id"],)).fetchone()
+    _af_depois = store.get_user_by_id(_af["_id"])
+    check("afiliados: o primeiro recibo do indicado nao da mes de Pro ao afiliado",
+          _ref10 is not None and _ref10["activated_at"] is not None and _ref10["reward"] == "afiliado_sem_mes_pro"
+          and _af_depois["plan"] == "free" and not _af_depois.get("pro_until"),
+          f"{_ref10} {_af_depois.get('plan')} {_af_depois.get('pro_until')}")
+    r = _caf.get("/indicar")
+    check("afiliados: /indicar (que promete o mes de Pro) leva o afiliado para a pagina dele",
+          r.status_code == 302 and r.headers.get("Location", "").endswith("/afiliado"), r.headers.get("Location"))
+
+    # O proprio afiliado pode excluir a conta dele. A equipe recebe antes um
+    # aviso com os totais, porque as comissoes saem junto com a conta.
+    _caf2, _af2 = _conta_af("parceiro2")
+    _caf2.get("/indicar")
+    _cod_af2 = store.get_user_by_email(_af2["email"])["referral_code"]
+    _cadm_af.post(f"/admin/motoristas/{_af2['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "1"})
+    _, _r11 = _conta_af("dele", _cod_af2)
+    _rc_af("INITIAL_PURCHASE", _r11["_id"])
+    _avisos_af, _send_antes, _destino_antes = [], A.send_email, A.destino_dos_avisos
+    A.send_email = lambda destino, assunto, corpo, **k: _avisos_af.append((destino, assunto, corpo)) or True
+    A.destino_dos_avisos = lambda email: "equipe@teste.invalid"
+    try:
+        r = A.app.test_client().post("/api/login", json={"email": _af2["email"], "senha": "senha12345"})
+        _cab_af2 = {"Authorization": f"Bearer {(r.get_json() or {}).get('access_token', '')}"}
+        r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af2, json={"senha": "senha12345"})
+    finally:
+        A.send_email, A.destino_dos_avisos = _send_antes, _destino_antes
+    check("afiliados: o proprio afiliado exclui a conta pelo app",
+          r.status_code == 200 and (r.get_json() or {}).get("excluida") is True
+          and store.get_user_by_id(_af2["_id"]) is None, f"{r.status_code} {r.get_data(as_text=True)[:120]}")
+    check("afiliados: a equipe e avisada da exclusao, com os totais das comissoes",
+          len(_avisos_af) == 1 and _avisos_af[0][0] == "equipe@teste.invalid" and "excluiu a própria conta" in _avisos_af[0][2]
+          and "Assinaturas que geraram comissão: 1" in _avisos_af[0][2] and _cod_af2 in _avisos_af[0][2],
+          str(_avisos_af)[:300])
+    check("afiliados: o indicado do afiliado excluido continua com a conta",
+          store.get_user_by_id(_r11["_id"]) is not None)
 
     # Desmarcar: ele deixa de ver a pagina; o painel continua mostrando o que ficou.
     _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "0"})
@@ -6058,15 +6090,12 @@ try:
     check("afiliados: o painel continua listando o desmarcado com as comissoes dele",
           _comissao_de(_r8["_id"]) is None and _af["email"] in _pg_adm and "(desmarcado)" in _pg_adm)
     # Desmarcado, mas com comissoes registradas: o painel continua sem excluir
-    # (apagaria o historico do que foi pago). A trava do proprio motorista cai.
+    # (apagaria o historico do que foi pago).
     r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
                       follow_redirects=True)
     check("afiliados: ex-afiliado com comissoes registradas tambem nao sai pelo painel",
           A.comissoes_registradas(_af["_id"]) > 0 and store.get_user_by_id(_af["_id"]) is not None
           and "comissões de afiliado registradas" in r.get_data(as_text=True))
-    r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af, json={"senha": "errada"})
-    check("afiliados: desmarcado, a exclusao pelo app deixa de ser barrada pela trava do afiliado",
-          (r.get_json() or {}).get("erro") == "senha_incorreta")
     # Quem nunca foi afiliado segue podendo ser excluido pelo painel.
     _, _r9 = _conta_af("comum")
     r = _cadm_af.post(f"/admin/motoristas/{_r9['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"})

@@ -492,12 +492,20 @@ MARCA_CRIADO_PELO_PAINEL = "criado_pelo_painel"
 # faturamento da visão geral. Mesmo lugar da marca acima, que só o servidor escreve.
 MARCA_CONTA_INTERNA = "conta_interna"
 
-# Indicação: o colega indicado emite o primeiro recibo e quem indicou ganha um
-# mês de Pro (até INDICACAO_MAX_MESES, um por colega ativo). Só quem indica
-# ganha; o indicado não (decisão do Anderson, 2026-11-10). Teto por colega:
-# sem teto, criar contas falsas renderia Pro para sempre.
+# Indicação (o boca a boca): o colega indicado emite o primeiro recibo e quem
+# indicou ganha um mês de Pro, no máximo INDICACAO_MAX_MESES por motorista. Só
+# quem indica ganha; o indicado não (decisão do Anderson, 2026-11-10). Sem
+# teto, criar contas falsas renderia Pro para sempre.
+#
+# O teto era de 3 meses e passou a 1 em 02/12/2026 (decisão do Anderson em
+# 01/12/2026). O site e o app diziam "até 3 meses": colega que criou a conta
+# com o código ANTES da troca ainda conta pelo teto antigo, para a promessa
+# feita a quem já tinha indicado continuar valendo. O app até a 1.8 segue
+# dizendo "até 3 meses" na tela Indicar até a próxima versão.
 INDICACAO_MESES_POR_INDICADO = 1
-INDICACAO_MAX_MESES = 3
+INDICACAO_MAX_MESES = 1
+INDICACAO_MAX_MESES_ANTIGO = 3
+INDICACAO_TETO_NOVO_DESDE = datetime(2026, 12, 2, tzinfo=BR_TZ)
 # Cupom de 70% por 12 meses no Pro mensal do site: ENCERRADO em 2026-11-10,
 # junto com a queda do preço (R$ 19,90 → R$ 9,90). Ninguém ganha mais; quem
 # já tinha ganhado (referral_coupon_granted_at sem used_at) continua podendo
@@ -2593,7 +2601,9 @@ def inject_globals() -> dict:
         "preco_pro_mensal": PRECO_PRO_MENSAL,
         "preco_pro_anual": PRECO_PRO_ANUAL,
         "indicacao": {"pct": INDICACAO_CUPOM_PCT, "meses_cupom": INDICACAO_CUPOM_MESES,
-                      "meses_por_indicado": INDICACAO_MESES_POR_INDICADO, "max_meses": INDICACAO_MAX_MESES},
+                      "meses_por_indicado": INDICACAO_MESES_POR_INDICADO, "max_meses": INDICACAO_MAX_MESES,
+                      # "1 mês" ou "3 meses", para o texto não sair "até 1 meses".
+                      "teto": "1 mês" if INDICACAO_MAX_MESES == 1 else f"{INDICACAO_MAX_MESES} meses"},
     }
 
 
@@ -3611,6 +3621,13 @@ def ativar_indicacao(usuario: dict) -> None:
         app.logger.error("Indicação de %s não ativada: %s", usuario.get("_id"), exc)
 
 
+def teto_da_indicacao(criada_em) -> int:
+    """Teto de meses que vale para UMA indicação, pela data em que o colega
+    criou a conta com o código: o antigo antes da troca, o novo depois."""
+    quando = _instante(criada_em) if criada_em else None
+    return INDICACAO_MAX_MESES_ANTIGO if quando and quando < INDICACAO_TETO_NOVO_DESDE else INDICACAO_MAX_MESES
+
+
 def recompensar_indicador(indicador_id: str, indicado: dict) -> None:
     store = get_store()
     indicador = store.get_user_by_id(indicador_id)
@@ -3620,6 +3637,8 @@ def recompensar_indicador(indicador_id: str, indicado: dict) -> None:
         ativas = conn.execute(
             "select count(*) as n from public.referrals where referrer_id = %s and activated_at is not null",
             (indicador_id,)).fetchone()["n"]
+        esta = conn.execute(
+            "select created_at from public.referrals where referred_id = %s", (indicado["_id"],)).fetchone()
     # Afiliado não ganha o mês de Pro (regra do Anderson, 01/12/2026): o que ele
     # recebe é a comissão em dinheiro, e só quando o indicado ASSINA. Com o mês
     # por cadastro ativo, valeria a pena ser afiliado só para juntar cadastros.
@@ -3630,7 +3649,7 @@ def recompensar_indicador(indicador_id: str, indicado: dict) -> None:
         return
     recompensas = []
     fim = None
-    if ativas > INDICACAO_MAX_MESES:
+    if ativas > teto_da_indicacao(esta and esta["created_at"]):
         recompensas.append("teto_de_meses")
     elif indicador.get("plan") == "free" or indicador.get("subscription_status") in STATUS_PREPAGO:
         fim = conceder_pro_prepago(indicador, 30 * INDICACAO_MESES_POR_INDICADO, "indicacao")
@@ -3653,7 +3672,8 @@ def avisar_indicador(indicador: dict, fim: datetime | None) -> bool:
     if fim:
         linhas.append(f"Você ganhou {INDICACAO_MESES_POR_INDICADO} mês de Pro: recibos ilimitados até "
                       f"{fim.astimezone(BR_TZ).strftime('%d/%m/%Y')}.")
-    linhas += ["", f"Indique mais colegas em {absolute_url('indicar')}."]
+    # Sem "indique mais": com o teto de um mês, o próximo colega não rende outro.
+    linhas += ["", f"Veja as suas indicações em {absolute_url('indicar')}."]
     try:
         return send_email(email, "Seu colega começou a usar o Recibo Táxi", "\n".join(linhas), timeout=8)
     except Exception as exc:

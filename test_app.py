@@ -3363,22 +3363,47 @@ try:
     check("segundo recibo do mesmo indicado nao rende de novo",
           store.get_user_by_id(_ind["_id"])["pro_until"] == _ind2["pro_until"])
     h = _ci.get("/indicar").get_data(as_text=True)
-    check("a pagina mostra o colega ativo e o mes ganho", "já emitiu recibo" in h and f"1 de {A.INDICACAO_MAX_MESES}" in h)
+    check("a pagina mostra o colega ativo e o mes ganho",
+          "já emitiu recibo" in h and _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">1</span>', h) is not None)
+    check("a pagina diz o teto de hoje, sem plural torto",
+          "no máximo 1 mês por motorista" in h and "até 1 meses" not in h and "até 3 meses" not in h)
     h = _ci.get("/dashboard").get_data(as_text=True)
     check("o painel mostra o Pro ate a data e o botao de renovar", "Plano Pro · até" in h and "Renovar o Pro" in h)
 
-    for _n in (2, 3, 4):
-        _cn, _ = _indicado(_n)
+    # Teto de 1 mes por motorista (02/12/2026; antes eram 3). A data da troca
+    # e fixada no teste, para o resultado nao depender do dia em que a suite roda:
+    # primeiro a regra nova (troca no passado), depois a antiga (troca no futuro).
+    _troca_orig = A.INDICACAO_TETO_NOVO_DESDE
+    try:
+        A.INDICACAO_TETO_NOVO_DESDE = A.datetime(2000, 1, 1, tzinfo=A.BR_TZ)
+        _cn, _u2 = _indicado(2)
         _cn.post("/recibo", data=_recibo)
-    _ind3 = store.get_user_by_id(_ind["_id"])
-    check("tres colegas ativos = tres meses, somados", _dias(_ind3["pro_until"]) in (89, 90), str(_ind3["pro_until"]))
-    with store.pool.connection() as conn:
-        _rewards = [l["reward"] for l in conn.execute(
-            "select reward from public.referrals where referrer_id = %s order by created_at", (_ind["_id"],)).fetchall()]
-    check("o quarto colega conta, mas bate no teto de meses",
-          len(_rewards) == 4 and _rewards[-1] == "teto_de_meses", str(_rewards))
-    check("o resumo conta os colegas e os meses", f"{A.INDICACAO_MAX_MESES} de {A.INDICACAO_MAX_MESES}"
-          in _ci.get("/indicar").get_data(as_text=True))
+        _ind3 = store.get_user_by_id(_ind["_id"])
+        check("regra nova: o segundo colega ativo nao rende outro mes (teto de 1)",
+              _dias(_ind3["pro_until"]) in (29, 30) and _referral(_u2["_id"])["reward"] == "teto_de_meses",
+              str(_ind3["pro_until"]))
+        # Colegas que criaram a conta antes da troca ainda contam pelo teto antigo.
+        A.INDICACAO_TETO_NOVO_DESDE = A.datetime(2100, 1, 1, tzinfo=A.BR_TZ)
+        _cn, _u3 = _indicado(3)
+        _cn.post("/recibo", data=_recibo)
+        _ind3 = store.get_user_by_id(_ind["_id"])
+        check("regra antiga para quem ja tinha indicado: o terceiro colega ativo ainda rende o mes",
+              _dias(_ind3["pro_until"]) in (59, 60) and "mes_pro" in _referral(_u3["_id"])["reward"], str(_ind3["pro_until"]))
+        _cn, _u4 = _indicado(4)
+        _cn.post("/recibo", data=_recibo)
+        check("regra antiga: o quarto colega conta, mas bate no teto de 3",
+              _referral(_u4["_id"])["reward"] == "teto_de_meses"
+              and _dias(store.get_user_by_id(_ind["_id"])["pro_until"]) in (59, 60))
+    finally:
+        A.INDICACAO_TETO_NOVO_DESDE = _troca_orig
+    check("o teto de hoje e de 1 mes, e o antigo era de 3",
+          A.INDICACAO_MAX_MESES == 1 and A.INDICACAO_MAX_MESES_ANTIGO == 3
+          and A.teto_da_indicacao(A.datetime(2026, 11, 30, tzinfo=A.BR_TZ)) == 3
+          and A.teto_da_indicacao(A.datetime(2026, 12, 2, 0, 0, 1, tzinfo=A.BR_TZ)) == 1
+          and A.teto_da_indicacao(None) == 1)
+    check("o resumo conta os meses ganhos",
+          _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">2</span>',
+                     _ci.get("/indicar").get_data(as_text=True)) is not None)
 
     _email_ass = f"assinante-{_suf_in}@teste.invalid"
     _ca = novo_cliente(_email_ass)

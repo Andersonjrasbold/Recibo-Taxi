@@ -29,7 +29,15 @@
             <i class="bi bi-megaphone-fill"></i>
             <div>
               <div class="mb-2">
-                <strong>O que mudou em {{ updated_at }}:</strong> o app ganha o <strong>Caixa</strong>, onde
+                <strong>O que mudou em {{ updated_at }}:</strong> a oferta do plano Pro pelo WhatsApp passa a
+                poder chegar por <strong>mensagem automática do nosso número oficial</strong>, quando você
+                atinge o limite de recibos do plano Grátis. A Meta (WhatsApp Business), que entrega essas
+                mensagens, entra na lista de quem recebe dados (seções 3 e 4). As mensagens automáticas
+                começam em <strong>{{ whatsapp_a_partir }}</strong>. Para não receber, responda "SAIR" ou
+                toque em "Parar ofertas" na própria mensagem.
+              </div>
+              <div class="mb-2">
+                <strong>Em 30 de novembro de 2026:</strong> o app ganha o <strong>Caixa</strong>, onde
                 você lança receitas e despesas e vê quanto ganhou no dia e no mês. Os lançamentos ficam no
                 aparelho, e uma cópia fica guardada no nosso servidor para você não perder o que lançou
                 (seções 2.4, 3 e 6). A origem e o destino das corridas lançadas no Caixa ficam só no
@@ -203,7 +211,7 @@
                   <td>Legítimo interesse (art. 7º, IX). Você sai a qualquer momento pelo link no fim de cada e-mail</td>
                 </tr>
                 <tr>
-                  <td>Oferecer o plano Pro por WhatsApp e, a partir de {{ vendas_a_partir }}, também por ligação, pela nossa equipe ou por um representante de vendas contratado por nós (seção 4), enquanto você estiver no plano Grátis</td>
+                  <td>Oferecer o plano Pro por WhatsApp, inclusive por mensagem automática do nosso número oficial quando você atinge o limite de recibos do plano Grátis, e, a partir de {{ vendas_a_partir }}, também por ligação, pela nossa equipe ou por um representante de vendas contratado por nós (seção 4), enquanto você estiver no plano Grátis</td>
                   <td>Nome, WhatsApp, cidade e plano</td>
                   <td>Legítimo interesse (art. 7º, IX). Diga a quem te procurou que não quer mais contato, responda "SAIR" ou peça por suporte@recibotaxi.com.br: marcamos na sua conta e paramos as ofertas por e-mail, WhatsApp e telefone</td>
                 </tr>
@@ -269,6 +277,10 @@
               interface. Ao carregar uma página, seu navegador se conecta a esses serviços, que
               recebem seu endereço IP e o tipo de navegador. Não enviamos a eles nenhum dado da
               sua conta nem dos seus recibos.</li>
+            <li><strong>Meta (WhatsApp Business)</strong> — entrega as mensagens que mandamos pelo nosso número
+              oficial do WhatsApp. Recebe o seu número de WhatsApp e o conteúdo da mensagem, que leva o seu
+              primeiro nome e o seu link de pagamento. Não recebe CPF, placa, recibos, dados dos passageiros
+              nem lançamentos do Caixa.</li>
             <li><strong>Representante de vendas</strong> (a partir de {{ vendas_a_partir }}) — pessoa ou empresa
               contratada por nós para oferecer o plano Pro por telefone e WhatsApp a quem está no plano
               Grátis. Recebe só nome, WhatsApp, cidade e plano, trabalha sob contrato com dever de sigilo e

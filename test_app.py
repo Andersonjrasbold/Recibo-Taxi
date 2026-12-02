@@ -2213,7 +2213,34 @@ check("tarefa sem o segredo do cron e recusada", _cw.get("/tarefas/whatsapp").st
 os.environ.update({"WHATSAPP_TOKEN": "token-de-teste", "WHATSAPP_PHONE_NUMBER_ID": "123",
                    "WHATSAPP_APP_SECRET": "segredo-wa", "WHATSAPP_VERIFY_TOKEN": "verifica-wa"})
 _hoje_wa = A.datetime.now(A.BR_TZ).date()
+# A data vem da Politica (WHATSAPP_OFERTAS_A_PARTIR, a mesma que o quadro "O que
+# mudou" mostra); a variavel da Vercel, quando existe, vence.
+_data_pol_wa = A.WHATSAPP_OFERTAS_A_PARTIR
+A.WHATSAPP_OFERTAS_A_PARTIR = ""
 check("sem a data da Politica a tarefa fica desligada", A.rodar_ofertas_whatsapp()["motivo"] == "sem_data")
+A.WHATSAPP_OFERTAS_A_PARTIR = (_hoje_wa + A.timedelta(days=2)).strftime("%d/%m/%Y")
+check("sem a variavel da Vercel, vale a data da Politica: antes dela a tarefa nao manda",
+      A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data"
+      and A.estado_das_ofertas_whatsapp() == "Começa em " + A.WHATSAPP_OFERTAS_A_PARTIR + ".")
+A.WHATSAPP_OFERTAS_A_PARTIR = (_hoje_wa - A.timedelta(days=1)).strftime("%d/%m/%Y")
+check("...e a partir dela a tarefa fica ligada", A.ofertas_whatsapp_ligadas()[0] is True)
+os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = (_hoje_wa + A.timedelta(days=30)).isoformat()
+check("a variavel da Vercel vence a data da Politica (serve para adiar sem deploy)",
+      A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data")
+os.environ.pop("WHATSAPP_OFERTAS_A_PARTIR", None)
+A.WHATSAPP_OFERTAS_A_PARTIR = _data_pol_wa
+_pol_wa = A.app.test_client().get("/privacidade").get_data(as_text=True)
+_quadro_wa = _pol_wa[_pol_wa.find("O que mudou em"):_pol_wa.find("1. Quem somos")]
+check("Politica: o quadro anuncia a mensagem automatica do WhatsApp, a Meta e a data que liga a tarefa",
+      "mensagem automática do nosso número oficial" in _quadro_wa and "Meta (WhatsApp Business)" in _quadro_wa
+      and A.WHATSAPP_OFERTAS_A_PARTIR in _quadro_wa and "Parar ofertas" in _quadro_wa
+      and A.datetime.strptime(A.WHATSAPP_OFERTAS_A_PARTIR, "%d/%m/%Y").date().isoformat() == A._data_br_em_iso(A.WHATSAPP_OFERTAS_A_PARTIR)
+      and "Em 30 de novembro de 2026" in _quadro_wa, _quadro_wa[:200])
+check("Politica: a finalidade das ofertas cita a mensagem automatica e a lista de quem recebe dados cita a Meta",
+      "inclusive por mensagem automática do nosso número oficial quando você atinge o limite de recibos do plano Grátis" in _pol_wa
+      and "<strong>Meta (WhatsApp Business)</strong>" in _pol_wa and "Recebe o seu número de WhatsApp e o conteúdo da mensagem" in _pol_wa)
+check("Termos: a oferta pelo WhatsApp cita a mensagem automatica",
+      "inclusive por mensagem automática do nosso número oficial" in A.app.test_client().get("/termos").get_data(as_text=True))
 os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = (_hoje_wa + A.timedelta(days=1)).isoformat()
 check("antes da data a tarefa fica desligada", A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data"
       and A.estado_das_ofertas_whatsapp().startswith("Começa em "))

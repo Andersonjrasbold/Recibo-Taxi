@@ -3363,6 +3363,13 @@ try:
     check("segundo recibo do mesmo indicado nao rende de novo",
           store.get_user_by_id(_ind["_id"])["pro_until"] == _ind2["pro_until"])
     h = _ci.get("/indicar").get_data(as_text=True)
+    # "O que já rendeu" usa as classes do cartao escuro do painel dentro de um
+    # cartao claro: sem a regra propria, os numeros saiam creme sobre creme.
+    _css_in = io.open("public/static/css/app.css", encoding="utf-8").read()
+    check("os numeros de /indicar tem cor escura no cartao claro",
+          ".db-card:not(.profile-card) .profile-item-value { color: var(--coal); }" in _css_in
+          and ".db-card:not(.profile-card) .profile-item-label { color: var(--muted); }" in _css_in
+          and 'class="profile-item-value"' in h and 'class="db-card"' in h)
     check("a pagina mostra o colega ativo e o mes ganho",
           "já emitiu recibo" in h and _re.search(r'Meses de Pro ganhos</span>\s*<span class="profile-item-value">1</span>', h) is not None)
     check("a pagina diz o teto de hoje, sem plural torto",

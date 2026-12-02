@@ -1067,6 +1067,11 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 .profile-item-label { font-size: .7rem; font-weight: 900; color: rgba(255,244,236,.42); text-transform: uppercase; letter-spacing: .09em; display: block; }
 .profile-item-value { font-size: .9rem; font-weight: 700; color: var(--paper); display: block; margin-top: .15rem; }
 .profile-item-value.mono { font-family: monospace; letter-spacing: .04em; }
+/* As duas regras acima são do cartão ESCURO do painel (.profile-card). No
+   cartão claro (a página /indicar usa o mesmo bloco em "O que já rendeu") o
+   texto creme sumia no fundo creme: lá o rótulo e o valor levam tinta escura. */
+.db-card:not(.profile-card) .profile-item-label { color: var(--muted); }
+.db-card:not(.profile-card) .profile-item-value { color: var(--coal); }
 
 /* Página do afiliado (/afiliado): números no cartão claro. As classes
    profile-item-* acima são do cartão escuro do painel e somem no claro. */

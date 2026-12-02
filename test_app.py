@@ -6023,6 +6023,31 @@ try:
     check("afiliados: o codigo do app nao fala em afiliado nem em comissao",
           "afiliad" not in _app_af and "comiss" not in _app_af)
 
+    # Conta de afiliado nao se exclui (regra de 01/12/2026): nem pelo site, nem
+    # pelo app, nem pelo painel, enquanto a pessoa estiver marcada.
+    r = _caf.post("/excluir-conta", data={"confirmacao": "EXCLUIR", "senha": "senha12345"}, follow_redirects=True)
+    check("afiliados: o afiliado nao exclui a propria conta pelo site, e a tela diz por que",
+          store.get_user_by_id(_af["_id"]) is not None and "conta é de afiliado" in r.get_data(as_text=True))
+    r = A.app.test_client().post("/api/login", json={"email": _af["email"], "senha": "senha12345"})
+    _cab_af = {"Authorization": f"Bearer {(r.get_json() or {}).get('access_token', '')}"}
+    r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af, json={"senha": "senha12345"})
+    check("afiliados: pelo app a exclusao responde 409 conta_de_afiliado, com a mensagem",
+          r.status_code == 409 and (r.get_json() or {}).get("erro") == "conta_de_afiliado"
+          and "parceria" in (r.get_json() or {}).get("mensagem", "") and store.get_user_by_id(_af["_id"]) is not None,
+          f"{r.status_code} {r.get_data(as_text=True)[:120]}")
+    r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af, json={"senha": "errada"})
+    check("afiliados: senha errada continua respondendo senha_incorreta, antes da trava",
+          r.status_code == 403 and (r.get_json() or {}).get("erro") == "senha_incorreta")
+    _pg_ficha_af = _cadm_af.get(f"/admin/motoristas/{_af['_id']}").get_data(as_text=True)
+    check("afiliados: a ficha do afiliado nao oferece o formulario de exclusao",
+          'id="formExcluirMotorista"' not in _pg_ficha_af and "conta de afiliado não é excluída" in _pg_ficha_af)
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
+                      follow_redirects=True)
+    check("afiliados: o painel recusa excluir a conta de um afiliado",
+          store.get_user_by_id(_af["_id"]) is not None and "conta de afiliado não é excluída" in r.get_data(as_text=True))
+    check("afiliados: a pagina do afiliado avisa que a conta nao pode ser excluida",
+          "a sua conta não pode ser excluída" in _caf.get("/afiliado").get_data(as_text=True))
+
     # Desmarcar: ele deixa de ver a pagina; o painel continua mostrando o que ficou.
     _cadm_af.post(f"/admin/motoristas/{_af['_id']}/afiliado", data={"csrf": _csrf_af, "afiliado": "0"})
     check("afiliados: desmarcado, o motorista perde a pagina e os indicados novos nao geram comissao",
@@ -6032,6 +6057,21 @@ try:
     _pg_adm = _cadm_af.get("/admin/afiliados").get_data(as_text=True)
     check("afiliados: o painel continua listando o desmarcado com as comissoes dele",
           _comissao_de(_r8["_id"]) is None and _af["email"] in _pg_adm and "(desmarcado)" in _pg_adm)
+    # Desmarcado, mas com comissoes registradas: o painel continua sem excluir
+    # (apagaria o historico do que foi pago). A trava do proprio motorista cai.
+    r = _cadm_af.post(f"/admin/motoristas/{_af['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"},
+                      follow_redirects=True)
+    check("afiliados: ex-afiliado com comissoes registradas tambem nao sai pelo painel",
+          A.comissoes_registradas(_af["_id"]) > 0 and store.get_user_by_id(_af["_id"]) is not None
+          and "comissões de afiliado registradas" in r.get_data(as_text=True))
+    r = A.app.test_client().post("/api/excluir-conta", headers=_cab_af, json={"senha": "errada"})
+    check("afiliados: desmarcado, a exclusao pelo app deixa de ser barrada pela trava do afiliado",
+          (r.get_json() or {}).get("erro") == "senha_incorreta")
+    # Quem nunca foi afiliado segue podendo ser excluido pelo painel.
+    _, _r9 = _conta_af("comum")
+    r = _cadm_af.post(f"/admin/motoristas/{_r9['_id']}/excluir", data={"csrf": _csrf_af, "confirmacao": "EXCLUIR"})
+    check("afiliados: motorista comum continua podendo ser excluido pelo painel",
+          store.get_user_by_id(_r9["_id"]) is None, str(r.status_code))
 finally:
     A.send_email, A.get_stripe = _send_af, _stripe_af_orig
     if _seg_af is None:

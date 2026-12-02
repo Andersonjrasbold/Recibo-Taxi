@@ -169,7 +169,9 @@
     <section class="adm-painel adm-perigo">
       <h2 class="adm-h2 adm-falha"><i class="bi bi-exclamation-octagon-fill me-2"></i>Excluir cadastro</h2>
       <p class="adm-suave">Apaga na hora e para sempre o cadastro, o login e {{ 'o recibo' if totais.n == 1 else 'os ' ~ totais.n ~ ' recibos' }} deste motorista. Links de recibo já enviados a passageiros param de funcionar. Não dá para desfazer.</p>
-      {% if assina_loja %}
+      {% if afiliado and afiliado.affiliate_since %}
+      <p class="adm-falha adm-perigo-aviso">É afiliado: conta de afiliado não é excluída. Se a parceria acabou, desmarque o afiliado antes, na seção Assinatura.</p>
+      {% elif assina_loja %}
       <p class="adm-falha adm-perigo-aviso">Assina pela App Store ou pelo Google Play. Ele precisa cancelar na loja antes: o painel não consegue parar essa cobrança.</p>
       {% else %}
       {% if m.stripe_subscription_id %}<p class="adm-suave">A assinatura na Stripe é cancelada antes da exclusão.</p>{% endif %}

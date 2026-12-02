@@ -3172,6 +3172,11 @@ def excluir_conta():
         flash("Senha incorreta. A conta não foi excluída.", "danger")
         return redirect(url_for("dashboard"))
 
+    # Conta de afiliado não se exclui enquanto a parceria estiver ativa.
+    if afiliado_desde(g.user["_id"]):
+        flash(MSG_CONTA_DE_AFILIADO, "danger")
+        return redirect(url_for("dashboard"))
+
     # Quem assinou pela loja cancela na loja: a Apple e a Google não deixam o
     # servidor cancelar por fora, e apagar aqui não para a cobrança de lá.
     # Mesma trava do app e do painel.
@@ -3738,6 +3743,29 @@ def afiliado_desde(driver_id) -> datetime | None:
             app.logger.warning("não consegui ler a marca de afiliado de %s: %s", driver_id, exc)
         return None
     return _instante(linha["affiliate_since"]) if linha and linha["affiliate_since"] else None
+
+
+# Conta de afiliado não se exclui (regra do Anderson, 01/12/2026): a exclusão
+# levaria junto as comissões, as pagas e as a pagar. Vale no site, no app e no
+# painel, enquanto a pessoa estiver marcada como afiliada. Sair do programa é
+# com o suporte: o painel desmarca, e a exclusão volta a funcionar.
+MSG_CONTA_DE_AFILIADO = ("Sua conta é de afiliado e não pode ser excluída enquanto a parceria estiver ativa. "
+                         "Fale com o suporte do Recibo Táxi para sair do programa; depois disso a exclusão "
+                         "volta a funcionar.")
+
+
+def comissoes_registradas(afiliado_id) -> int:
+    """Quantas comissões este motorista tem como afiliado (0 sem a migração)."""
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                "select count(*) as n from public.affiliate_commissions where affiliate_id = %s",
+                (str(afiliado_id),)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("não consegui contar as comissões de %s: %s", afiliado_id, exc)
+        return 0
+    return int(linha["n"]) if linha else 0
 
 
 def reais_de_centavos(centavos) -> str:
@@ -5118,6 +5146,12 @@ def api_excluir_conta():
         return jsonify({"erro": "muitas_tentativas", "mensagem": MSG_MUITAS_TENTATIVAS}), 429
     if senha == "errada":
         return jsonify({"erro": "senha_incorreta"}), 403
+
+    # Conta de afiliado nao se exclui enquanto a parceria estiver ativa. O app
+    # ate a 1.8 nao conhece este codigo e mostra o aviso generico; a mensagem
+    # vai junto para a versao que souber mostrar.
+    if afiliado_desde(g.user["_id"]):
+        return jsonify({"erro": "conta_de_afiliado", "mensagem": MSG_CONTA_DE_AFILIADO}), 409
 
     # Apagar sem conseguir parar a cobranca deixaria assinatura orfa, cobrando
     # alguem que ja nao tem como cancelar. Mesma regra do site.
@@ -8666,6 +8700,18 @@ def admin_excluir_motorista(driver_id):
 
     if request.form.get("confirmacao", "").strip().upper() != "EXCLUIR":
         flash("Digite EXCLUIR para confirmar. Nada foi apagado.", "danger")
+        return voltar
+
+    # Conta de afiliado não se exclui. E quem já foi afiliado e tem comissões
+    # registradas também não sai pelo painel: a exclusão apagaria o histórico
+    # do que foi pago.
+    if afiliado_desde(did):
+        flash("Este motorista é afiliado: conta de afiliado não é excluída. "
+              "Se a parceria acabou, desmarque o afiliado antes.", "danger")
+        return voltar
+    if comissoes_registradas(did):
+        flash("Este motorista tem comissões de afiliado registradas. Excluir apagaria "
+              "esse histórico, então o painel não exclui.", "danger")
         return voltar
 
     # Apagar sem parar a cobrança deixaria uma assinatura órfã, cobrando

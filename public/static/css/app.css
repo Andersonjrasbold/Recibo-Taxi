@@ -18,6 +18,7 @@
   /* O gradiente é da marca, mas o guia restringe seu uso ao fundo do ícone.
      Fica aqui para o selo e o logo, não para superfícies grandes. */
   --coral:         #E0392C;
+  --coral-texto:   #FF6B5E;   /* o coral para texto pequeno sobre o fundo escuro (o mesmo do app) */
   --ember:         #EC6637;
   --orange:        #F7A83E;
   --apricot:       #F7A83E;
@@ -190,7 +191,10 @@ a { color: inherit; text-decoration: none; }
 .alert { border-radius: var(--r-md); font-weight: 600; border: none; }
 
 /* ── Hero ───────────────────────────────────────────────────────────────── */
-.hero-section { padding: 4rem 0 3rem; }
+/* clip, e não hidden: corta só o que passa para o lado (o brilho do recibo e
+   o recuo da grade g-5 davam ~60 px de rolagem lateral no celular), sem virar
+   caixa de rolagem nem cortar o brilho em cima e embaixo. */
+.hero-section { padding: 4rem 0 3rem; overflow-x: clip; }
 
 .hero-eyebrow {
   display: inline-flex;
@@ -406,13 +410,22 @@ a { color: inherit; text-decoration: none; }
   z-index: 1;
 }
 
+/* Sem overflow: clip (Safari até 15; o app ainda atende o iOS 15): contém o
+   brilho e o recuo da g-5 para a home não rolar para o lado. */
+@supports not (overflow-x: clip) {
+  .hero-glow { right: 0; }
+  @media (max-width: 575.98px) {
+    .hero-section > .container > .row.g-5 { --bs-gutter-x: 1.5rem; }
+  }
+}
+
 /* ── Steps ──────────────────────────────────────────────────────────────── */
 .steps-section { padding: 4rem 0; }
 
 .section-label {
   display: block;
   margin-bottom: .6rem;
-  color: var(--coral);
+  color: var(--coral-texto);
   font-size: .72rem;
   font-weight: 900;
   letter-spacing: .18em;
@@ -449,6 +462,201 @@ a { color: inherit; text-decoration: none; }
 .step-icon   { font-size: 1.75rem; margin-bottom: 1rem; color: var(--orange); }
 .step-title  { font-size: 1.1rem; color: var(--paper); margin-bottom: .5rem; }
 .step-text   { font-size: .9rem; color: rgba(255,244,236,.65); margin: 0; }
+
+/* ── No app: Caixa do dia, Fazer corrida, recibo completo (bento) ───────────
+   O Caixa é o bloco dominante (a linha inteira, texto e maquete lado a lado);
+   a corrida e o recibo vêm embaixo, lado a lado na tela larga. As maquetes
+   copiam o app 1.8 (mobile/www/app.css): fundo --coal, cartão do caixa, verde
+   da receita (#5BD68A), barra da meta em âmbar. Os cards não são clicáveis,
+   então não sobem no hover. */
+.vantagens-section { padding: 2rem 0 3rem; }
+
+.bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  margin-top: 2rem;
+}
+@media (min-width: 992px) {
+  .bento {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "caixa caixa" "corrida recibo";
+  }
+  .bento-caixa   { grid-area: caixa; }
+  .bento-corrida { grid-area: corrida; }
+  .bento-recibo  { grid-area: recibo; }
+}
+
+.bento-card {
+  position: relative;
+  padding: 1.75rem;
+  border-radius: var(--r-xl);
+  border: 1px solid rgba(255,244,236,.09);
+  background-color: rgba(255,244,236,.04);
+  box-shadow: inset 0 1px 0 rgba(255,244,236,.06);
+}
+.bento-caixa {
+  display: grid;
+  /* minmax(0, …): sem isto a coluna cresce até a largura mínima da maquete e
+     o card passa da borda em tela estreita ou com letra grande. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.75rem;
+  align-content: start;
+  border-color: rgba(255,197,49,.24);
+  background: linear-gradient(160deg, rgba(255,197,49,.10), rgba(255,244,236,.035) 48%);
+}
+@media (min-width: 768px) {
+  .bento-caixa {
+    grid-template-columns: minmax(0, 34rem) minmax(0, 340px);
+    justify-content: space-between;
+    align-items: center;
+    gap: 2.5rem;
+    padding: 2.25rem 2.5rem;
+  }
+}
+.bento-recibo { display: flex; flex-direction: column; }
+
+.bento-selo {
+  display: inline-block;
+  padding: .2rem .6rem;
+  border-radius: 999px;
+  font-size: .68rem;
+  font-weight: 900;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: #1a1210;
+  background: var(--ambar);
+}
+.bento-titulo { font-size: 1.35rem; color: var(--paper); margin: .6rem 0 .5rem; }
+.bento-caixa .bento-titulo { font-size: clamp(1.5rem, 2.6vw, 1.9rem); }
+.bento-texto { font-size: .93rem; color: rgba(255,244,236,.7); margin: 0; }
+/* Dois parágrafos no mesmo card (o da estimativa, no Fazer corrida): sem isto
+   o segundo cola no primeiro e os dois viram um bloco só. */
+.bento-texto + .bento-texto { margin-top: .6rem; }
+.bento-nota  { font-size: .78rem; color: rgba(255,244,236,.55); margin: .9rem 0 0; }
+
+.bento-lista { list-style: none; padding: 0; margin: 1.1rem 0 0; display: grid; gap: .55rem; }
+.bento-lista li { display: flex; align-items: flex-start; gap: .6rem; font-size: .9rem; color: rgba(255,244,236,.84); }
+.bento-lista .bi { color: var(--ambar); margin-top: 2px; flex-shrink: 0; }
+
+/* No celular, menos recuo no card: a maquete ganha largura. */
+@media (max-width: 575.98px) {
+  .bento-card { padding: 1.5rem 1.15rem; }
+}
+
+/* O QR do recibo, em papel: o passageiro abre o recibo online por ele. */
+.recibo-qr-ex {
+  display: flex; align-items: center; gap: .9rem;
+  margin-top: auto;
+  padding: 1.1rem 1.25rem;
+  border-radius: 18px;
+  color: var(--ink);
+  background: var(--paper);
+  font-size: .88rem; font-weight: 600; line-height: 1.45;
+}
+/* O auto empurra o QR para o pé do card; a margem dos chips garante o respiro. */
+.bento-recibo .bento-lista { margin-bottom: .2rem; }
+.bento-nota-recibo { margin: .75rem 0 1.25rem; }
+.recibo-qr-ex .bi { font-size: 3rem; line-height: 1; flex-shrink: 0; }
+.recibo-qr-ex strong { display: block; font-family: "Sora", sans-serif; font-size: 1rem; font-weight: 700; margin-bottom: .15rem; }
+
+/* Maquete do início do app: a tela, o cartão "Caixa de hoje" e os dois caminhos. */
+.tela-app {
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+  padding: 1rem;
+  display: grid;
+  gap: .7rem;
+  border-radius: 28px;
+  background: #0E1013;
+  border: 1px solid rgba(255,244,236,.12);
+  box-shadow: var(--shadow-strong), inset 0 1px 0 rgba(255,244,236,.08);
+}
+.caixa-ex {
+  display: grid;
+  gap: .15rem;
+  padding: .8rem 1rem .95rem;
+  border-radius: 16px;
+  background: rgba(247,245,242,.06);
+  border: 1px solid rgba(247,245,242,.14);
+}
+/* O "+ Lançamento" só desce de linha quando nem "CAIXA" + olho + botão cabem
+   (abaixo de ~340 px ou com letra grande): base 0 no rótulo, que depois cresce
+   até a própria largura. */
+.caixa-ex-topo { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; min-height: 44px; }
+.caixa-ex-rotulo { flex: 1 1 0; max-width: max-content; font-size: .72rem; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; color: rgba(247,245,242,.62); }
+.caixa-ex-olho {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; flex-shrink: 0; margin: 0 0 0 -.3rem; padding: 0;
+  border: 0; border-radius: 12px; background: transparent;
+  color: var(--paper); font-size: 1.15rem; cursor: pointer;
+}
+.caixa-ex-olho:hover { background: rgba(247,245,242,.08); }
+.caixa-ex-olho:focus-visible { outline: 2px solid var(--ambar); outline-offset: 1px; }
+.caixa-ex-lancar {
+  margin-left: auto;
+  display: inline-flex; align-items: center;
+  min-height: 40px; padding: 0 .85rem;
+  font-size: .85rem; font-weight: 800; white-space: nowrap;
+  color: var(--ambar); background: #0E1013;
+  border: 1px solid rgba(255,197,49,.45); border-radius: 12px;
+}
+.caixa-ex-valor { font-family: "Manrope", sans-serif; font-size: 1.55rem; font-weight: 800; line-height: 1.25; color: #5BD68A; font-variant-numeric: tabular-nums; }
+.caixa-ex-linha { font-size: .78rem; color: rgba(247,245,242,.62); font-variant-numeric: tabular-nums; }
+.caixa-ex-meta { display: flex; align-items: center; gap: .7rem; margin-top: .55rem; }
+.caixa-ex-barra { flex: 1; height: 10px; border-radius: 999px; overflow: hidden; background: rgba(247,245,242,.1); }
+.caixa-ex-barra > span { display: block; width: 62%; height: 100%; border-radius: inherit; background: var(--ambar); }
+.caixa-ex-meta-texto { font-size: .8rem; font-weight: 700; color: rgba(247,245,242,.8); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Coberto, o líquido fica na cor do texto: o verde contaria que o dia foi bom. */
+.tela-app.coberto .caixa-ex-valor { color: var(--paper); }
+
+.caminho-ex {
+  display: flex; align-items: center; gap: .85rem;
+  padding: .85rem .9rem;
+  border-radius: 18px;
+  background: #171A1F;
+  border: 1px solid rgba(247,245,242,.12);
+}
+.caminho-ex > .bi {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 42px; height: 42px; border-radius: 13px;
+  font-size: 1.2rem; color: var(--ambar); background: rgba(255,197,49,.14);
+}
+.caminho-ex strong { display: block; font-size: .92rem; color: var(--paper); }
+.caminho-ex small  { display: block; font-size: .74rem; line-height: 1.35; color: rgba(247,245,242,.6); }
+
+/* Maquete do fim da corrida (app 1.8): resumo, valor e as três saídas. */
+.corrida-ex {
+  display: grid;
+  gap: .55rem;
+  margin-top: 1.2rem;
+  padding: 1rem;
+  border-radius: 20px;
+  background: #0E1013;
+  border: 1px solid rgba(255,244,236,.12);
+}
+.corrida-ex-titulo { font-family: "Sora", sans-serif; font-size: 1rem; color: var(--paper); }
+.corrida-ex-resumo {
+  padding: .55rem .75rem; border-radius: 12px;
+  font-size: .8rem; color: rgba(247,245,242,.8); background: rgba(247,245,242,.06);
+  font-variant-numeric: tabular-nums;
+}
+.corrida-ex-campos { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: .5rem; }
+.corrida-ex-campos span {
+  display: grid; gap: .1rem; padding: .5rem .75rem; border-radius: 12px;
+  background: #171A1F; border: 1px solid rgba(247,245,242,.12);
+}
+.corrida-ex-campos small { font-size: .72rem; color: rgba(247,245,242,.6); }
+.corrida-ex-campos strong { font-size: 1.05rem; font-weight: 800; color: var(--paper); font-variant-numeric: tabular-nums; }
+.corrida-ex-botao {
+  display: flex; align-items: center; justify-content: center;
+  min-height: 42px; padding: .35rem .75rem; border-radius: 12px;
+  font-size: .85rem; font-weight: 800;
+  color: var(--paper); border: 1px solid rgba(247,245,242,.14);
+}
+.corrida-ex-botao.principal { color: #17191D; background: var(--ambar); border-color: var(--ambar); }
+.corrida-ex-texto { text-align: center; font-size: .82rem; font-weight: 700; color: rgba(247,245,242,.7); padding: .15rem 0; }
 
 /* ── App banner (App Store e Google Play) ────────────────────────────────── */
 .app-cta-section { padding: 2rem 0; }

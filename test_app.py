@@ -1660,6 +1660,48 @@ check("pagina do passageiro nao tem banner do app", "apple-itunes-app" not in _h
 check("pagina do passageiro tem previa neutra", 'content="Recibo de corrida"' in _html_rec)
 check("planos tem descricao propria",
       'content="Planos do Recibo Táxi' in A.app.test_client().get("/planos").get_data(as_text=True))
+
+# -- Landing com o que o app faz alem do recibo (Caixa 1.8, Fazer corrida) --
+_r_home = A.app.test_client().get("/")
+_h_home = _r_home.get_data(as_text=True)
+check("home mostra o Caixa do dia e o Fazer corrida",
+      'id="no-app"' in _h_home and "Caixa do dia" in _h_home and "Fazer corrida" in _h_home)
+# A estimativa do Fazer corrida depende da GOOGLE_MAPS_API_KEY. Ela entrou em
+# producao em 30/11/2026 e o /api/estimativa foi testado de ponta a ponta em
+# 01/12: a landing volta a cita-la, como referencia e nao como preco (o valor do
+# recibo e o que o motorista digita). Se a chave sair, a frase sai junto.
+check("home apresenta a estimativa da corrida como referencia, nao como preco",
+      "estima uma faixa de valor" in _h_home and "É só uma referência" in _h_home
+      and "valor a pagar" not in _h_home.lower())
+# O Caixa fica no aparelho (o app 1.8 nao traz a copia do servidor de volta) e
+# a meta tambem: a landing nao pode dizer que o app "sincroniza tudo".
+check("home: a faixa do app nao promete sincronizar o Caixa",
+      "sincroniza tudo" not in _h_home and "sobe para a sua conta quando o sinal volta" in _h_home)
+check("home: o selo Novo do Caixa vale ate a data marcada",
+      ('class="bento-selo">Novo<' in _h_home) == (A.datetime.now(A.BR_TZ) < A.CAIXA_NOVO_ATE))
+check("home: o recibo completo avisa que nao substitui nota fiscal", "não substitui nota fiscal" in _h_home)
+_h_cad = A.app.test_client().get("/cadastro").get_data(as_text=True)
+check("cadastro nao diz que o CPF do motorista sai no recibo (ele nao sai)",
+      "CPF e placa, que saem no recibo" not in _h_cad and "antes do primeiro recibo" in _h_cad)
+check("home: o fim da corrida leva ao recibo ou so ao caixa",
+      "Gerar recibo" in _h_home and "Só lançar no caixa" in _h_home and "não gasta recibo do plano Grátis" in _h_home)
+check("home nao chama a estimativa de taximetro (Inmetro)", "taxímetro" not in _h_home.lower())
+check("home: o Caixa do Gratis e o mes atual, e os anteriores sao do Pro",
+      "Mês atual no Grátis; meses anteriores no Pro" in _h_home
+      and "Caixa do mês atual, no app" in _h_home
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "mensal")
+      and "Caixa com todos os meses lançados no celular" in _card(_h_home, "anual"))
+check("home: o passo 1 nao promete cadastro so com e-mail e senha",
+      "Só e-mail e senha" not in _h_home and "Seus dados e a placa do carro" in _h_home)
+check("home: o recibo de exemplo do topo leva a data de hoje",
+      A.datetime.now(A.BR_TZ).strftime("%d/%m/%Y") + " · 09:30" in _h_home)
+_nonce_home = _re.search(r"'nonce-([^']+)'", _r_home.headers.get("Content-Security-Policy", ""))
+check("home: o script do olho da maquete leva o nonce da CSP",
+      bool(_nonce_home) and f'<script nonce="{_nonce_home.group(1)}">' in _h_home and "data-caixa-exemplo" in _h_home)
+_h_planos = A.app.test_client().get("/planos").get_data(as_text=True)
+check("planos: o Caixa e a corrida aparecem nos planos",
+      "Caixa do mês atual, no app" in _h_planos and "Caixa com todos os meses lançados no celular" in _h_planos
+      and "Fazer corrida com recibo preenchido, no app" in _h_planos)
 r = A.app.test_client().get("/robots.txt"); _robots = r.get_data(as_text=True)
 check("robots.txt aponta o sitemap e fecha o painel",
       r.status_code == 200 and f"Sitemap: {A.SITE_URL}/sitemap.xml" in _robots and "Disallow: /admin" in _robots, r.status_code)

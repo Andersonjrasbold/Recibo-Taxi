@@ -115,6 +115,8 @@ Schema em `supabase/migrations/`. Tabelas principais:
   (migração 0012; ver "Planos")
 - `ledger_entries` — cópia dos lançamentos do Caixa do app (migração 0022; ver
   "Caixa (app 1.8)")
+- `affiliate_commissions` e `affiliate_settings` — comissões e valores do
+  programa de afiliados (migração 0023; ver "Afiliados")
 
 **Toda tabela de `public` tem RLS ligado e nenhuma policy** (migração 0006). O
 app conecta como `postgres`, dono das tabelas, e não é afetado; o que o RLS
@@ -379,6 +381,41 @@ gravam cada evento como chegou e o que o servidor fez (`outcome`: `pro`,
 derruba o webhook. O painel mostra assinaturas novas por mês (loja × site,
 mensal × anual, sem sandbox) e os últimos eventos; a ficha do motorista, os
 dele.
+
+## Afiliados
+
+Comissão em dinheiro para quem o dono marca como afiliado (migração 0023;
+regras de 2026-12-01). O afiliado usa o código de indicação que todo motorista
+já tem; a recompensa antiga (mês de Pro por colega ativo) continua igual.
+
+- **Quem é afiliado:** `drivers.affiliate_since`, marcado na ficha do motorista
+  no painel (`POST /admin/motoristas/<id>/afiliado`). Só pagamento posterior à
+  marca gera comissão.
+- **Quando nasce a comissão:** no primeiro pagamento confirmado do Pro de quem
+  tem `referred_by` apontando para um afiliado. Os dois webhooks chamam
+  `registrar_comissao_de_afiliado`: checkout da Stripe pago e de valor maior
+  que zero em `livemode` (assinatura ou anual pago uma vez) e
+  `INITIAL_PURCHASE`/`RENEWAL` cobrados pela loja, em produção, de produto
+  `br.com.recibotaxi.*`. Uma por indicado (índice único), com o valor do dia
+  congelado na linha. Não geram: cadastro, cortesia, mês de indicação,
+  sandbox, conta interna e autoindicação (mesmo CPF, e-mail ou WhatsApp do
+  afiliado).
+- **Valores:** `affiliate_settings`, editada em `/admin/afiliados` (comissão do
+  anual e do mensal, mínimo para pagar, dias até liberar). O padrão está em
+  `AFILIADO_PADRAO` (R$ 9, R$ 5, R$ 50 e 30 dias). **Os valores não aparecem
+  no app**, só em `/afiliado` e no painel, para mudar sem versão nova.
+- **Estorno:** `charge.refunded` total da Stripe (o evento precisa estar
+  marcado no endpoint do webhook) e `CANCELLATION` com
+  `cancel_reason = CUSTOMER_SUPPORT` da loja desfazem a comissão, se a cobrança
+  estornada for a de origem (até `AFILIADO_JANELA_DO_ESTORNO` de distância).
+  Contestação no cartão não chega: "Estornar" no painel. Estornada depois de
+  paga fica marcada à parte, para descontar.
+- **Pagamento:** Pix por fora. `/admin/afiliados` soma o que está liberado e,
+  no mínimo, oferece "Marcar como pago" (grava quem e quando).
+- **Página do afiliado:** `/afiliado` (com login; 404 para quem não é
+  afiliado). Mostra código, link, regras com os valores de hoje e as comissões
+  só com data, plano, valor e situação: nada do motorista indicado.
+- Sem a migração 0023 o programa fica desligado e o resto do site não muda.
 
 ## Caixa (app 1.8)
 

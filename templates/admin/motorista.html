@@ -50,6 +50,12 @@
             <input type="hidden" name="interna" value="{{ '0' if interna else '1' }}">
             <button type="submit" class="adm-botao" title="Dono, equipe ou teste com cartão real">{% if interna %}<i class="bi bi-arrow-counterclockwise me-1"></i>Voltar a contar no faturamento{% else %}<i class="bi bi-house-gear me-1"></i>Marcar como interna{% endif %}</button>
           </form></td></tr>
+        <tr><td>Afiliado</td><td>{% if afiliado is none %}-<br><small class="adm-suave">falta a migração 0023</small>{% else %}{% if afiliado.affiliate_since %}<strong>sim</strong>, desde {{ afiliado.affiliate_since | data_br(false) }} · <a href="{{ url_for('admin_afiliados') }}#a-{{ m['_id'] }}" class="adm-link">comissões</a>{% else %}não{% endif %}
+          <form action="{{ url_for('admin_marcar_afiliado', driver_id=m['_id']) }}" method="post" class="mt-1">
+            <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+            <input type="hidden" name="afiliado" value="{{ '0' if afiliado.affiliate_since else '1' }}">
+            <button type="submit" class="adm-botao" title="Recebe comissão quando um indicado dele assina o Pro">{% if afiliado.affiliate_since %}<i class="bi bi-arrow-counterclockwise me-1"></i>Desmarcar afiliado{% else %}<i class="bi bi-megaphone me-1"></i>Marcar como afiliado{% endif %}</button>
+          </form>{% endif %}</td></tr>
         {% if m.pro_until %}<tr><td>Pro pré-pago até</td><td>{{ m.pro_until | data_br(false) }}{% if m.subscription_status not in ('prepago', 'indicacao', 'cortesia') %} <small class="adm-suave">(guardado; vale quando a assinatura acabar)</small>{% endif %}</td></tr>{% endif %}
         <tr><td>Indicado por</td><td>{% if indicacoes is none %}-{% elif indicacoes.por %}<a href="{{ url_for('admin_motorista', driver_id=indicacoes.por.id) }}" class="adm-link">{{ indicacoes.por.full_name or '(sem nome)' }}</a>{% else %}ninguém{% endif %}</td></tr>
         <tr><td>Indicou</td><td>{% if indicacoes is none %}-{% else %}{{ indicacoes.n }} colega(s), {{ indicacoes.ativas }} com recibo · cupom {% if m.referral_coupon_used_at %}usado{% elif m.referral_coupon_granted_at %}liberado{% else %}não{% endif %}{% if m.referral_code %} · código <code>{{ m.referral_code }}</code>{% endif %}{% endif %}</td></tr>
@@ -163,7 +169,9 @@
     <section class="adm-painel adm-perigo">
       <h2 class="adm-h2 adm-falha"><i class="bi bi-exclamation-octagon-fill me-2"></i>Excluir cadastro</h2>
       <p class="adm-suave">Apaga na hora e para sempre o cadastro, o login e {{ 'o recibo' if totais.n == 1 else 'os ' ~ totais.n ~ ' recibos' }} deste motorista. Links de recibo já enviados a passageiros param de funcionar. Não dá para desfazer.</p>
-      {% if assina_loja %}
+      {% if afiliado and afiliado.affiliate_since %}
+      <p class="adm-falha adm-perigo-aviso">É afiliado: conta de afiliado não é excluída. Se a parceria acabou, desmarque o afiliado antes, na seção Assinatura.</p>
+      {% elif assina_loja %}
       <p class="adm-falha adm-perigo-aviso">Assina pela App Store ou pelo Google Play. Ele precisa cancelar na loja antes: o painel não consegue parar essa cobrança.</p>
       {% else %}
       {% if m.stripe_subscription_id %}<p class="adm-suave">A assinatura na Stripe é cancelada antes da exclusão.</p>{% endif %}

@@ -48,11 +48,12 @@ const Guardado = {
   del: (k) => { try { localStorage.removeItem(k); } catch {} },
 };
 
-// Versao 2 (app 1.8): a loja dos lancamentos do caixa. Quem vem da 1 ganha a
-// loja nova e fica com os recibos como estavam.
+// Versao 2 (app 1.8): a loja dos lancamentos do caixa. Versao 3 (app 1.9): a
+// dos logos do motorista. Quem vem de uma anterior ganha a loja nova e fica
+// com o resto como estava.
 function abrirBanco() {
   return new Promise((ok, falha) => {
-    const req = indexedDB.open('recibo-taxi', 2);
+    const req = indexedDB.open('recibo-taxi', 3);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('recibos')) {
@@ -63,6 +64,10 @@ function abrirBanco() {
       // "pendente" nao acharia nada). Le tudo e filtra; o volume e pequeno.
       if (!db.objectStoreNames.contains('lancamentos')) {
         db.createObjectStore('lancamentos', { keyPath: 'id' });
+      }
+      // O JPEG do logo, por id (o mesmo id que o recibo guarda em logo_id).
+      if (!db.objectStoreNames.contains('logos')) {
+        db.createObjectStore('logos', { keyPath: 'id' });
       }
     };
     req.onsuccess = () => {
@@ -208,6 +213,172 @@ async function limparRecibosLocais() {
     tx.oncomplete = () => ok();
     tx.onerror = () => falha(tx.error);
   });
+}
+
+// ── Logo do motorista no recibo (app 1.9) ──────────────────────────────────
+//
+// So no Pro, e so depois de a equipe aprovar a imagem (o servidor decide; ver
+// /api/logo). A regra do app e a mesma dos recibos: funciona sem sinal.
+//   * O JPEG do logo aprovado fica guardado no aparelho, por id e por dono.
+//   * O recibo guarda o `logo_id` na EMISSAO (logo aprovado + Pro naquela
+//     hora) e o manda ao servidor: a pagina online sai igual ao PDF que o
+//     passageiro ja recebeu, mesmo que o Pro acabe ou o logo mude depois.
+//   * Nenhum logo usado por recibo deste aparelho e apagado; os outros somem
+//     no "Sair" e quando o logo muda.
+// `logo_atual` ({id, dono}) e o logo que sai nos recibos novos, pelo que a
+// ultima sessao disse; `logo_estado` e a resposta do /api/logo (sem a
+// imagem), para a tela "Meus dados" desenhar o bloco tambem sem sinal.
+const logosNaMemoria = new Map();   // id → { id, dono, largura, altura, base64 }
+
+async function guardarLogo(logo) {
+  const db = await abrirBanco();
+  await new Promise((ok, falha) => {
+    const tx = transacao(db, 'logos', 'readwrite');
+    tx.objectStore('logos').put({ ...logo, guardado_em: new Date().toISOString() });
+    tx.oncomplete = () => ok();
+    tx.onerror = () => falha(tx.error);
+    tx.onabort = () => falha(abortadaDoLogo(tx));
+  });
+  logosNaMemoria.set(logo.id, logo);
+  return logo;
+}
+const abortadaDoLogo = (tx) => tx.error || new DOMException('Transação abortada', 'AbortError');
+
+async function todosOsLogos() {
+  const db = await abrirBanco();
+  return new Promise((ok, falha) => {
+    const req = transacao(db, 'logos', 'readonly').objectStore('logos').getAll();
+    req.onsuccess = () => ok(req.result || []);
+    req.onerror = () => falha(req.error);
+  });
+}
+
+// O logo de um id: da memoria, ou do banco do aparelho (e ai fica na memoria,
+// para a tela do recibo desenhar sem esperar). null se nao esta no aparelho.
+async function lerLogo(id) {
+  if (!id) return null;
+  if (logosNaMemoria.has(id)) return logosNaMemoria.get(id);
+  const db = await abrirBanco();
+  const logo = await new Promise((ok, falha) => {
+    const req = transacao(db, 'logos', 'readonly').objectStore('logos').get(String(id));
+    req.onsuccess = () => ok(req.result || null);
+    req.onerror = () => falha(req.error);
+  });
+  if (logo && logo.base64) logosNaMemoria.set(logo.id, logo);
+  return logo && logo.base64 ? logo : null;
+}
+
+async function apagarLogos(ids) {
+  if (!ids.length) return;
+  const db = await abrirBanco();
+  await new Promise((ok, falha) => {
+    const tx = transacao(db, 'logos', 'readwrite');
+    ids.forEach((id) => tx.objectStore('logos').delete(id));
+    tx.oncomplete = () => ok();
+    tx.onerror = () => falha(tx.error);
+  });
+  ids.forEach((id) => logosNaMemoria.delete(id));
+}
+
+// Fica o logo que sai nos recibos novos de quem esta na conta e todo logo que
+// algum recibo do aparelho usa (de qualquer motorista: a fila de quem saiu
+// continua aqui, e o PDF dela e refeito na hora de compartilhar).
+async function apagarLogosSemUso() {
+  const usados = new Set((await todosOsRecibos()).map((r) => r.dados && r.dados.logo_id).filter(Boolean));
+  const atual = Guardado.get('logo_atual');
+  if (atual && atual.id) usados.add(String(atual.id));
+  await apagarLogos((await todosOsLogos()).map((l) => l.id).filter((id) => !usados.has(id)));
+}
+
+// Ao abrir o app, os logos guardados vao para a memoria: o historico e a tela
+// do recibo ja desenham com eles, sem piscar a marca do Recibo Taxi antes.
+todosOsLogos().then((logos) => logos.forEach((l) => { if (l && l.base64) logosNaMemoria.set(l.id, l); })).catch(() => {});
+
+// O logo que o recibo levou na emissao, se a imagem esta na memoria. A tela
+// do recibo e desenhada de uma vez (sem esperar o banco): quando a imagem
+// ainda nao foi lida, mostrarRecibo busca e redesenha.
+const logoDoRecibo = (recibo) => logosNaMemoria.get(String((recibo.dados || {}).logo_id || '')) || null;
+
+// Qual logo vai no recibo que esta sendo emitido AGORA: o aprovado, se o
+// motorista esta no Pro e a imagem esta no aparelho (sem ela o PDF sairia sem
+// logo, e a pagina tem de sair igual ao PDF). '' quando nao ha. Nunca falha:
+// roda dentro da emissao, com o passageiro esperando.
+async function logoParaEmitir() {
+  try {
+    const atual = Guardado.get('logo_atual');
+    if (!atual || !atual.id || String(atual.dono) !== String(donoAtual()) || !ehPro()) return '';
+    const logo = await lerLogo(String(atual.id));
+    return logo ? String(atual.id) : '';
+  } catch { return ''; }
+}
+
+// O estado do logo de quem esta na conta, como o /api/logo devolveu da ultima
+// vez; null se nunca veio (ou e de outro motorista).
+function estadoDoLogo() {
+  const e = Guardado.get('logo_estado');
+  return e && String(e.dono) === String(donoAtual()) ? e : null;
+}
+
+// Guarda o que o servidor disse do logo: a imagem do aprovado vai para o
+// banco do aparelho, o resto (sem a imagem) para a tela "Meus dados".
+async function receberEstadoDoLogo(corpo) {
+  if (!corpo || typeof corpo !== 'object' || !('disponivel' in corpo)) return;
+  const dono = String(donoAtual());
+  const atual = corpo.atual && corpo.atual.id ? corpo.atual : null;
+  if (atual && atual.jpeg_base64) {
+    try {
+      await guardarLogo({ id: String(atual.id), dono, largura: atual.largura, altura: atual.altura, base64: atual.jpeg_base64 });
+    } catch { /* aparelho sem espaco: o recibo sai com a marca do Recibo Taxi */ }
+  }
+  const semImagem = atual ? { id: String(atual.id), largura: atual.largura, altura: atual.altura } : null;
+  Guardado.set('logo_estado', {
+    disponivel: !!corpo.disponivel, pode_enviar: !!corpo.pode_enviar, sai_nos_recibos: !!corpo.sai_nos_recibos,
+    atual: semImagem,
+    pendente: corpo.pendente && corpo.pendente.id ? { id: String(corpo.pendente.id) } : null,
+    recusado: corpo.recusado ? { motivo: String(corpo.recusado.motivo || '') } : null,
+    dono,
+  });
+  if (semImagem && corpo.sai_nos_recibos) Guardado.set('logo_atual', { id: semImagem.id, dono });
+  else Guardado.del('logo_atual');
+  const previa = Guardado.get('logo_previa');
+  if (previa && (!corpo.pendente || String(corpo.pendente.id) !== String(previa.id))) Guardado.del('logo_previa');
+  try { await apagarLogosSemUso(); } catch { /* fica para a proxima */ }
+}
+
+// Busca o estado do logo (e a imagem do aprovado, se ainda nao esta no
+// aparelho). null sem sinal, com o servidor fora do ar ou se a sessao mudou.
+async function buscarLogo() {
+  const geracao = geracaoDaSessao;
+  try {
+    const atual = (estadoDoLogo() || {}).atual || Guardado.get('logo_atual');
+    const temImagem = atual && atual.id ? !!(await lerLogo(String(atual.id))) : false;
+    let resp = await api('/api/logo' + (temImagem ? '?imagem=0' : ''));
+    if (geracao !== geracaoDaSessao || !resp.ok) return null;
+    let corpo = await resp.json();
+    // Pediu sem a imagem e o logo aprovado e outro: busca de novo, com ela.
+    if (temImagem && corpo.atual && String(corpo.atual.id) !== String(atual.id)) {
+      resp = await api('/api/logo');
+      if (geracao !== geracaoDaSessao || !resp.ok) return null;
+      corpo = await resp.json();
+    }
+    if (geracao !== geracaoDaSessao) return null;
+    await receberEstadoDoLogo(corpo);
+    return corpo;
+  } catch { return null; }
+}
+
+// A cada /api/sessao: o logo que sai nos recibos novos e o que ela diz. Sem
+// a chave `logo` (servidor anterior a esta versao), nada muda.
+function acompanharLogoDaSessao(s) {
+  if (!s || !('logo' in s)) return;
+  if (s.logo && s.logo.id) {
+    const id = String(s.logo.id);
+    Guardado.set('logo_atual', { id, dono: String(s.id) });
+    // A imagem so e buscada quando ainda nao esta no aparelho.
+    lerLogo(id).then((tem) => { if (!tem) return buscarLogo(); return null; }).catch(() => {});
+  } else {
+    Guardado.del('logo_atual');
+  }
 }
 
 // ── Caixa: lançamentos no aparelho ─────────────────────────────────────────
@@ -1130,27 +1301,48 @@ function estadoDoRecibo(recibo) {
   return '✓ Sincronizado';
 }
 
+// Saida e chegada em linha do tempo, cada uma com a sua hora: o mesmo desenho
+// da pagina do recibo e do PDF.
+function paradaDoRecibo(classe, rotulo, hora, onde) {
+  return `
+      <li class="recibo-parada ${classe}">
+        <span class="recibo-parada-marca" aria-hidden="true"></span>
+        <div class="recibo-parada-texto">
+          <div>${hora ? `<span class="recibo-parada-hora">${hora}</span>` : ''}<span class="recibo-parada-rotulo">${rotulo}</span></div>
+          <div class="recibo-parada-onde">${onde || '-'}</div>
+        </div>
+      </li>`;
+}
+
 function montarRecibo(recibo) {
   const d = recibo.dados, m = recibo.motorista || {};
+  // Com o logo do motorista (o que o recibo levou na emissao), ele ocupa o
+  // lugar da nossa marca, como na pagina online e no PDF.
+  const logo = logoDoRecibo(recibo);
+  const duracao = duracaoDaCorrida(d);
   return `
     <div class="recibo-topo">
-      <img class="recibo-marca" src="img/marca-recibo.png" alt="Recibo Táxi">
+      ${logo
+        ? `<img class="recibo-logo" src="data:image/jpeg;base64,${logo.base64}" alt="Logotipo do motorista">`
+        : '<img class="recibo-marca" src="img/marca-recibo.png" alt="Recibo Táxi">'}
       <div class="recibo-topo-id">
-        <span class="recibo-rotulo">Recibo</span>
+        <span class="recibo-rotulo">Recibo de corrida</span>
         <span class="recibo-id">#${recibo.rid}</span>
       </div>
     </div>
     <div class="recibo-valor">${simboloDe(d)} ${d.valor_exibido}</div>
     ${blocoQr(recibo)}
+    <ol class="recibo-trajeto">
+      ${paradaDoRecibo('recibo-parada-inicio', 'Saída', d.hora, d.origem)}
+      ${paradaDoRecibo('recibo-parada-fim', 'Chegada', d.hora_fim, d.destino)}
+    </ol>
     <dl class="recibo-dados">
       ${d.passageiro ? `<dt>Passageiro</dt><dd>${d.passageiro}</dd>` : ''}
       ${d.documento_passageiro ? `<dt>${rotuloDocumentoDe(d)}</dt><dd>${d.documento_passageiro}</dd>` : ''}
       ${d.razao_social ? `<dt>Razão social</dt><dd>${d.razao_social}</dd>` : ''}
       <dt>Data</dt><dd>${formatarBR(d.data)}</dd>
-      ${horarioDe(d) ? `<dt>Horário</dt><dd>${horarioDe(d)}</dd>` : ''}
-      <dt>Origem</dt><dd>${d.origem}</dd>
-      <dt>Destino</dt><dd>${d.destino}</dd>
       ${d.km ? `<dt>Distância</dt><dd>${kmTexto(d.km)}</dd>` : ''}
+      ${duracao ? `<dt>Duração</dt><dd>${duracao}</dd>` : ''}
       <dt>Pagamento</dt><dd>${d.forma_pagamento}</dd>
       <dt>Motorista</dt><dd>${m.full_name || ''}</dd>
       <dt>Placa</dt><dd>${m.plate || ''}</dd>
@@ -1191,6 +1383,14 @@ function mostrarRecibo(recibo) {
   } else {
     // Sem isto o href do recibo ANTERIOR continuava no botao.
     $('btn-whats').removeAttribute('href');
+  }
+  // O recibo tem logo e a imagem ainda nao foi lida do banco do aparelho (o
+  // app acabou de abrir): le e redesenha, se a tela ainda mostra este recibo.
+  const logoId = String((recibo.dados || {}).logo_id || '');
+  if (logoId && !logosNaMemoria.has(logoId)) {
+    lerLogo(logoId).then((logo) => {
+      if (logo && caixa.dataset.rid === recibo.rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
+    }).catch(() => {});
   }
 }
 
@@ -1755,6 +1955,10 @@ $('form-recibo').addEventListener('submit', async (ev) => {
       // Para medir quantos recibos saem do caminho da corrida. O servidor
       // ainda ignora o campo; passa a guardar quando a coluna existir.
       ...(reciboDaCorrida ? { via_corrida: true } : {}),
+      // O logo que vale AGORA (aprovado, Pro e com a imagem no aparelho), ou
+      // vazio. Vai sempre: e com a chave que o servidor sabe que este app
+      // imprime o logo no PDF e usa na pagina o mesmo que saiu aqui.
+      logo_id: await logoParaEmitir(),
     },
   };
 
@@ -1881,7 +2085,12 @@ $('btn-compartilhar').addEventListener('click', async () => {
       const nomeArquivo = `recibo-${rid}.pdf`;
       const escrito = await Filesystem.writeFile({
         path: nomeArquivo,
-        data: pdfDoRecibo(recibo, { link: linkDoRecibo(recibo), qr: qrDoRecibo(recibo) }),
+        // O logo que o recibo levou na emissao, se a imagem esta no aparelho;
+        // sem ela, o PDF sai com a marca do Recibo Taxi.
+        data: pdfDoRecibo(recibo, {
+          link: linkDoRecibo(recibo), qr: qrDoRecibo(recibo),
+          logo: await lerLogo(String(recibo.dados.logo_id || '')).catch(() => null),
+        }),
         directory: 'CACHE',
       });
       await Share.share({
@@ -2737,6 +2946,10 @@ function encerrarSessao() {
   Guardado.del('plano'); Guardado.del('limite'); Guardado.del('usados');
   Guardado.del('codigo_indicacao'); Guardado.del('link_indicacao'); Guardado.del('pro_until');
   Guardado.del('cupom_indicacao'); Guardado.del('origem_assinatura');
+  // O logo era de quem saiu. As imagens que nenhum recibo do aparelho usa
+  // somem; as dos recibos que ficam (a fila nao e apagada) continuam.
+  Guardado.del('logo_atual'); Guardado.del('logo_estado'); Guardado.del('logo_previa');
+  apagarLogosSemUso().catch(() => {});
   ['moeda', 'moeda_simbolo', 'moeda_casas', 'pais', 'ddi'].forEach((k) => Guardado.del(k));
   aplicarMoedaNaTela();
   // A vitrine e o "ja assina" eram do motorista que saiu. A busca da loja
@@ -2833,6 +3046,7 @@ async function atualizarSessao() {
     Guardado.set('link_indicacao', s.link_indicacao || '');
     Guardado.set('pro_until', s.pro_until || '');
     Guardado.set('origem_assinatura', s.origem_assinatura || '');
+    acompanharLogoDaSessao(s);
     // O id acabou de chegar (ou mudou de e-mail para id): os recibos deste
     // motorista, inclusive os de antes desta versao, passam a levar o dono.
     // Banco local com defeito nao pode derrubar o resto da sessao.
@@ -3049,6 +3263,7 @@ let ultimoSalvar = 0;
 // (os campos ficam no DOM, escondidos) e nao fica travada por um salvamento
 // que era da sessao anterior.
 function limparPerfil() {
+  limparBlocoDoLogo();
   camposTocados.clear();
   salvandoPerfil = false;
   CAMPOS_DO_PERFIL.forEach(([id]) => { $(id).value = ''; });
@@ -3067,6 +3282,292 @@ function avisoPerfil(texto, ehErro = false) {
   aviso.hidden = !texto;
 }
 
+// ── Bloco "Seu logo no recibo" (Meus dados) ────────────────────────────────
+// O estado e o do servidor (estadoDoLogo); aqui so se desenha e se pede.
+// `logoEscolhido` e a imagem que o motorista acabou de escolher e ainda nao
+// enviou: { dataUrl (o que sobe), previa (pequena, para guardar) }.
+let logoEscolhido = null;
+let enviandoLogo = false;
+let remocaoArmada = null;            // o "toque de novo" do Remover
+
+const LOGO_LADO_MAX = 1320;          // o dobro da caixa do servidor (660 x 192)
+const LOGO_BYTES_MAX = 1500000;      // o servidor aceita 2 MB; sobra para o JSON
+
+function avisoLogo(texto, ehErro = false) {
+  const aviso = $('aviso-logo');
+  aviso.textContent = texto;
+  aviso.classList.toggle('erro', ehErro);
+  aviso.hidden = !texto;
+}
+
+// Reduz a imagem escolhida antes de subir: foto de celular tem 4 MB ou mais,
+// e o recibo usa uma caixa de 660 x 192. PNG continua PNG (o fundo
+// transparente e o melhor para o papel creme); o resto vira JPEG sobre branco.
+// Recusa aqui, com a mesma frase do servidor, o que ele recusaria la.
+async function reduzirLogo(arquivo) {
+  const recusa = (mensagem) => Object.assign(new Error(mensagem), { mensagem });
+  const formato = /png/i.test(arquivo.type || '') ? 'image/png' : 'image/jpeg';
+  const endereco = URL.createObjectURL(arquivo);
+  try {
+    const img = new Image();
+    img.src = endereco;
+    try { await img.decode(); } catch { throw recusa('Não consegui ler o arquivo. Escolha o logotipo em PNG ou JPG.'); }
+    const larg = img.naturalWidth, alt = img.naturalHeight;
+    if (!larg || !alt) throw recusa('Não consegui ler o arquivo. Escolha o logotipo em PNG ou JPG.');
+    if (larg / alt > 6) {
+      throw recusa('O logotipo é comprido demais para o recibo. Use uma imagem menos larga, com no máximo 6 vezes a altura.');
+    }
+    if (alt / larg > 3) {
+      throw recusa('O logotipo é alto demais para o recibo. Use uma imagem menos alta, com no máximo 3 vezes a largura.');
+    }
+    if (Math.max(larg, alt) < 120) {
+      throw recusa('A imagem é pequena demais e sairia borrada. Escolha uma com pelo menos 120 pixels.');
+    }
+    const desenhar = (lado, qualidade) => {
+      const fator = Math.min(1, lado / Math.max(larg, alt));
+      const tela = document.createElement('canvas');
+      tela.width = Math.max(1, Math.round(larg * fator));
+      tela.height = Math.max(1, Math.round(alt * fator));
+      const ctx = tela.getContext('2d');
+      if (formato === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, tela.width, tela.height); }
+      ctx.drawImage(img, 0, 0, tela.width, tela.height);
+      return tela.toDataURL(formato, qualidade);
+    };
+    const bytesDe = (dataUrl) => Math.floor((dataUrl.length - dataUrl.indexOf(',') - 1) * 3 / 4);
+    let dataUrl = '';
+    for (const lado of [LOGO_LADO_MAX, 1000, 760, 520]) {
+      dataUrl = desenhar(lado, 0.9);
+      if (bytesDe(dataUrl) <= LOGO_BYTES_MAX) break;
+    }
+    if (bytesDe(dataUrl) > LOGO_BYTES_MAX) throw recusa('A imagem é grande demais. Escolha outra, mais simples.');
+    return { dataUrl, previa: desenhar(440, 0.85) };
+  } finally {
+    URL.revokeObjectURL(endereco);
+  }
+}
+
+function desenharLogo() {
+  const bloco = $('logo-bloco');
+  const e = estadoDoLogo();
+  // Servidor sem o logo, ou estado que ainda nao chegou: o bloco nao aparece.
+  if (!e || !e.disponivel) { bloco.hidden = true; return; }
+  bloco.hidden = false;
+  const pro = !!e.pode_enviar;
+  const atual = e.atual, pendente = e.pendente;
+  const recusado = e.recusado && !pendente ? e.recusado : null;
+
+  $('logo-selo').textContent = pro ? 'Pro' : 'Só no Pro';
+  $('logo-selo').classList.toggle('logo-selo-travado', !pro);
+
+  // Previa: a imagem escolhida agora; senao a que este aparelho mandou para
+  // analise; senao o logo aprovado; senao o lugar vazio.
+  const guardada = Guardado.get('logo_previa');
+  const naMemoria = atual ? logosNaMemoria.get(String(atual.id)) : null;
+  const previa = logoEscolhido ? logoEscolhido.dataUrl
+    : (pendente && guardada && String(guardada.id) === String(pendente.id) && guardada.dataUrl)
+    || (naMemoria ? `data:image/jpeg;base64,${naMemoria.base64}` : '');
+  $('logo-previa-img').hidden = !previa;
+  $('logo-previa-vazia').hidden = !!previa;
+  if (previa) $('logo-previa-img').src = previa; else $('logo-previa-img').removeAttribute('src');
+  $('logo-previa-vazia').textContent = pendente && !previa ? 'Logo em análise' : 'Seu logo aqui';
+
+  // Estado, na ordem do que mais importa para ele agora.
+  let chip = '', texto = '', ok = false;
+  if (logoEscolhido) {
+    // escolheu e ainda nao enviou: sem estado, so os botoes
+  } else if (pendente) {
+    chip = 'Em análise';
+    texto = 'Conferimos cada logo antes de ele aparecer nos recibos. Costuma levar 1 dia útil, e a gente avisa por e-mail. '
+      + (atual ? 'Até lá, os recibos saem com o seu logo atual.' : 'Até lá, os recibos saem com a marca do Recibo Táxi.');
+  } else if (atual && e.sai_nos_recibos) {
+    chip = 'Aprovado'; ok = true;
+    texto = 'Sai nos recibos novos. Os já emitidos continuam como saíram.';
+  } else if (atual) {
+    chip = 'Guardado';
+    texto = 'O seu logo está guardado. Ele volta a sair nos recibos quando você assinar o Pro.';
+  }
+  $('logo-estado').hidden = !chip;
+  $('logo-chip').textContent = chip;
+  $('logo-chip').classList.toggle('logo-chip-ok', ok);
+  $('logo-estado-texto').textContent = texto;
+
+  $('logo-recusa').hidden = !recusado || !!logoEscolhido;
+  $('logo-recusa').textContent = recusado
+    ? `Seu último envio não foi aprovado: ${recusado.motivo || 'a imagem não pôde ser usada.'} Você pode enviar outro.` : '';
+
+  // No Gratis o bloco explica e leva a assinatura do app; a escolha de
+  // arquivo vira uma previa que nao sai do aparelho.
+  $('logo-texto').hidden = pro || !!atual;
+  $('logo-texto').textContent = pro ? '' : 'No Pro, o seu logotipo sai no lugar do nosso, na página do recibo e no PDF.';
+  $('btn-logo-escolher').textContent = !pro ? 'Ver como fica com o meu logo'
+    : (logoEscolhido ? 'Escolher outra imagem' : (atual || pendente ? 'Trocar imagem' : 'Escolher imagem'));
+  $('logo-aceite-linha').hidden = !(pro && logoEscolhido);
+  $('btn-logo-enviar').hidden = !(pro && logoEscolhido);
+  $('btn-logo-assinar').hidden = pro;
+  $('logo-ajuda').textContent = pro
+    ? 'PNG ou JPG, de preferência na horizontal. Sai colorido na página do recibo e no PDF.'
+    : (logoEscolhido ? 'A prévia fica só neste aparelho. O logo passa a sair nos recibos depois que você assina.' : '');
+  $('logo-ajuda').hidden = !$('logo-ajuda').textContent;
+
+  const podeRemover = !logoEscolhido && !!(atual || pendente);
+  $('logo-remover-area').hidden = !podeRemover;
+  $('logo-dos-emitidos-linha').hidden = !atual;
+  if (!remocaoArmada) $('btn-logo-remover').textContent = atual ? 'Remover logo' : 'Cancelar envio';
+}
+
+function desarmarRemocaoDoLogo() {
+  if (remocaoArmada) { clearTimeout(remocaoArmada); remocaoArmada = null; }
+}
+
+// "Sair" e o login de outro motorista: nada do logo de quem saiu fica na tela.
+function limparBlocoDoLogo() {
+  logoEscolhido = null; enviandoLogo = false;
+  desarmarRemocaoDoLogo();
+  $('logo-bloco').hidden = true;
+  $('logo-previa-img').removeAttribute('src');
+  $('logo-arquivo').value = '';
+  $('logo-aceite').checked = false; $('logo-dos-emitidos').checked = false;
+  $('btn-logo-enviar').disabled = false; $('btn-logo-remover').disabled = false;
+  avisoLogo('');
+}
+
+$('btn-logo-escolher').addEventListener('click', () => {
+  vibrar('LIGHT');
+  $('logo-arquivo').value = '';       // escolher o mesmo arquivo de novo tambem avisa
+  $('logo-arquivo').click();
+});
+
+$('logo-arquivo').addEventListener('change', async () => {
+  const arquivo = $('logo-arquivo').files && $('logo-arquivo').files[0];
+  if (!arquivo) return;
+  avisoLogo('');
+  desarmarRemocaoDoLogo();
+  try {
+    logoEscolhido = await reduzirLogo(arquivo);
+  } catch (e) {
+    logoEscolhido = null;
+    avisoLogo((e && e.mensagem) || 'Não consegui ler o arquivo. Escolha o logotipo em PNG ou JPG.', true);
+  }
+  $('logo-aceite').checked = false;
+  desenharLogo();
+});
+
+$('btn-logo-assinar').addEventListener('click', () => {
+  vibrar('LIGHT');
+  abrirAssinatura('O logo no recibo é do plano Pro.');
+});
+
+$('btn-logo-enviar').addEventListener('click', async () => {
+  if (enviandoLogo || !logoEscolhido) return;
+  if (!$('logo-aceite').checked) {
+    avisoLogo('Marque a caixa acima: é preciso confirmar que você pode usar esta marca.', true);
+    return;
+  }
+  enviandoLogo = true;
+  const geracao = geracaoDaSessao;
+  const daMesmaSessao = () => geracao === geracaoDaSessao;
+  $('btn-logo-enviar').disabled = true;
+  try {
+    if (!(await temRede())) {
+      avisoLogo('Enviar o logo precisa de internet. O resto do app funciona sem sinal.', true);
+      return;
+    }
+    avisoLogo('Enviando…');
+    // Quem acabou de assinar na loja: o servidor pode ainda nao saber. Rele a
+    // sessao antes, para o envio nao voltar com "so no Pro".
+    if (!assinaPeloServidor()) await atualizarSessao();
+    if (!daMesmaSessao()) return;
+    const resp = await api('/api/logo', {
+      method: 'POST',
+      body: JSON.stringify({ imagem_base64: logoEscolhido.dataUrl, aceite: true }),
+    });
+    if (!daMesmaSessao()) return;
+    const corpo = await resp.json().catch(() => ({}));
+    if (resp.status === 201) {
+      if (corpo.pendente && corpo.pendente.id) {
+        Guardado.set('logo_previa', { id: String(corpo.pendente.id), dataUrl: logoEscolhido.previa });
+      }
+      logoEscolhido = null;
+      $('logo-aceite').checked = false;
+      await receberEstadoDoLogo(corpo);
+      if (!daMesmaSessao()) return;
+      desenharLogo();
+      vibrar('HEAVY');
+      avisoLogo(corpo.mensagem || 'Logo recebido. Ele passa por uma análise antes de aparecer nos recibos.');
+      return;
+    }
+    // O api() ja tentou renovar a sessao: 401 aqui e sessao morta de verdade.
+    if (resp.status === 401) { encerrarSessao(); return; }
+    const porStatus = {
+      402: 'O logo no recibo é do plano Pro.'
+        + (proPelaLoja ? ' Sua assinatura ainda está sendo confirmada: tente de novo em instantes.' : ''),
+      413: 'A imagem é grande demais. Escolha outra, mais simples.',
+      503: 'O logo no recibo ainda não está disponível. Tente de novo mais tarde.',
+    };
+    avisoLogo((resp.status !== 402 && corpo.mensagem) || porStatus[resp.status]
+      || 'Não foi possível enviar agora. Tente de novo.', true);
+    if (resp.status === 402) { await buscarLogo(); if (daMesmaSessao()) desenharLogo(); }
+  } catch {
+    if (daMesmaSessao()) avisoLogo('Sem conexão. Enviar o logo precisa de internet.', true);
+  } finally {
+    if (daMesmaSessao()) { enviandoLogo = false; $('btn-logo-enviar').disabled = false; }
+  }
+});
+
+// Remover apaga para valer: o primeiro toque arma, o segundo (em ate 4 s) faz.
+$('btn-logo-remover').addEventListener('click', async () => {
+  const e = estadoDoLogo() || {};
+  const rotulo = e.atual ? 'Remover logo' : 'Cancelar envio';
+  if (!remocaoArmada) {
+    $('btn-logo-remover').textContent = `Toque de novo para ${e.atual ? 'remover' : 'cancelar'}`;
+    remocaoArmada = setTimeout(() => { remocaoArmada = null; $('btn-logo-remover').textContent = rotulo; }, 4000);
+    return;
+  }
+  desarmarRemocaoDoLogo();
+  $('btn-logo-remover').textContent = rotulo;
+  const geracao = geracaoDaSessao;
+  const daMesmaSessao = () => geracao === geracaoDaSessao;
+  const tambemDosEmitidos = !!e.atual && $('logo-dos-emitidos').checked;
+  const idAtual = e.atual ? String(e.atual.id) : '';
+  $('btn-logo-remover').disabled = true;
+  try {
+    if (!(await temRede())) {
+      avisoLogo('Remover o logo precisa de internet.', true);
+      return;
+    }
+    avisoLogo('Removendo…');
+    const resp = await api('/api/logo/remover', {
+      method: 'POST', body: JSON.stringify({ tambem_dos_emitidos: tambemDosEmitidos }),
+    });
+    if (!daMesmaSessao()) return;
+    const corpo = await resp.json().catch(() => ({}));
+    if (resp.status === 401) { encerrarSessao(); return; }
+    if (!resp.ok) {
+      avisoLogo(corpo.mensagem || 'Não foi possível remover agora. Tente de novo.', true);
+      return;
+    }
+    await receberEstadoDoLogo(corpo);
+    const feito = corpo.removido || {};
+    // Tirado tambem dos emitidos: a imagem sai do aparelho, e o PDF dos
+    // recibos antigos volta a marca do Recibo Taxi, como a pagina online.
+    if (tambemDosEmitidos && idAtual) {
+      try { await apagarLogos([idAtual]); } catch { /* fica para a proxima limpeza */ }
+    }
+    if (!daMesmaSessao()) return;
+    $('logo-dos-emitidos').checked = false;
+    desenharLogo();
+    avisoLogo(tambemDosEmitidos && feito.retirados
+      ? 'Logo removido. Os recibos já emitidos também voltaram à marca do Recibo Táxi.'
+      : feito.dos_novos ? 'Logo removido dos próximos recibos. Os já emitidos continuam como saíram.'
+        : feito.cancelados ? 'Envio cancelado. O logo que estava em análise foi apagado.'
+          : 'Logo removido.');
+  } catch {
+    if (daMesmaSessao()) avisoLogo('Sem conexão. Remover o logo precisa de internet.', true);
+  } finally {
+    if (daMesmaSessao()) $('btn-logo-remover').disabled = false;
+  }
+});
+
 async function abrirPerfil() {
   // Salvamento em curso: so mostra a tela como esta. Zerar a senha e os
   // campos aqui mudava o que o Salvar ia mandar.
@@ -3076,12 +3577,22 @@ async function abrirPerfil() {
   avisoPerfil('');
   camposTocados.clear();
   preencherPerfil(Guardado.get('motorista') || {});
+  // O bloco do logo abre com o que o aparelho ja sabe (funciona sem sinal) e
+  // se corrige quando o servidor responder.
+  if (!enviandoLogo) { logoEscolhido = null; avisoLogo(''); }
+  desarmarRemocaoDoLogo();
+  const idDoLogo = ((estadoDoLogo() || {}).atual || {}).id;
+  if (idDoLogo) { try { await lerLogo(String(idDoLogo)); } catch { /* sem a previa */ } }
+  desenharLogo();
   mostrar('tela-perfil');
   // Os dados de agora (podem ter mudado no site). Chegam depois de a tela
   // abrir; sem sinal, fica o que estava guardado, e o Salvar busca de novo.
   const s = await atualizarSessao();
   if ($('tela-perfil').hidden) return;
   if (s) preencherPerfil(Guardado.get('motorista') || {}, { soNaoTocados: true });
+  // O estado do logo de agora (a analise pode ter terminado). Se ele ja
+  // escolheu uma imagem enquanto a resposta vinha, a escolha fica.
+  buscarLogo().then((novo) => { if (novo && !$('tela-perfil').hidden) desenharLogo(); });
   if (!(Guardado.get('motorista') || {}).full_name) {
     avisoPerfil('Conecte à internet uma vez para o app buscar os seus dados.', true);
   }

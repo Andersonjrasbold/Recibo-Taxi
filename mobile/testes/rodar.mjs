@@ -152,6 +152,14 @@ if (modo === 'fotos') {
     ['c=caixa&passo=10', '24-caixa-meta'], ['c=caixa&passo=11', '25-inicio-sem-lancamento'],
     ['c=caixa&passo=12', '26-inicio-olho-aberto'], ['c=caixa&passo=13', '27-caixa-coberto'],
     ['c=caixa&passo=14', '28-mes-coberto'], ['c=caixa&passo=15', '29-lancamento-novo'],
+    // Logo do motorista no recibo (1.9): o bloco de "Meus dados" no Gratis
+    // (travado e com a previa), no Pro (sem logo, imagem escolhida, em analise,
+    // aprovado e recusado), e a tela do recibo com o logo e com a nossa marca.
+    ['c=logo&passo=0', '30-logo-gratis'], ['c=logo&passo=1', '31-logo-gratis-previa'],
+    ['c=logo&passo=2', '32-logo-pro-sem-logo'], ['c=logo&passo=3', '33-logo-escolhido'],
+    ['c=logo&passo=4', '34-logo-em-analise'], ['c=logo&passo=5', '35-logo-aprovado'],
+    ['c=logo&passo=6', '36-logo-recusado'], ['c=logo&passo=7', '37-recibo-com-logo'],
+    ['c=logo&passo=8', '38-recibo-sem-logo'],
   ];
   for (const [hash, nome] of casos) {
     await abrir(hash);
@@ -173,7 +181,7 @@ if (modo === 'fotos') {
 // Depois, o menu do perfil em telas baixas, cada uma no seu tamanho: o iPhone
 // SE/8 (375 x 647 uteis) e um Android pequeno, com o e-mail em duas linhas.
 const partes = [];
-for (const [hash, nome, [largura, altura] = [390, 844]] of [['c=asserts', 'fluxo'], ['c=rede', 'rede simulada'], ['c=caixa', 'caixa'],
+for (const [hash, nome, [largura, altura] = [390, 844]] of [['c=asserts', 'fluxo'], ['c=rede', 'rede simulada'], ['c=caixa', 'caixa'], ['c=logo', 'logo no recibo'],
   ['c=menu&sem_rolar=1', 'menu no iPhone SE', [375, 647]], ['c=menu&email=longo', 'menu em tela pequena', [360, 568]]]) {
   await cdp('Emulation.setDeviceMetricsOverride', { width: largura, height: altura, deviceScaleFactor: 2, mobile: true });
   await abrir(hash);

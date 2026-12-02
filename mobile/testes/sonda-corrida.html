@@ -8,6 +8,9 @@
 //   #c=caixa               as telas do caixa (1.8): dia, mes, lancamento, cartao do
 //                          inicio e fim da corrida, conferidos pelos botoes
 //   #c=caixa&passo=N       para na tela N do caixa (fotos)
+//   #c=logo                o logo do motorista no recibo (1.9): bloco de "Meus dados",
+//                          envio, remocao, logo no aparelho, recibo e PDF
+//   #c=logo&passo=N        para numa tela do logo (fotos)
 //   #c=menu                o menu do perfil na tela que o rodar.mjs escolheu (telas
 //                          baixas): o "Excluir minha conta" tem de aparecer e receber
 //                          o toque. &sem_rolar=1: sem rolar o menu; &email=longo
@@ -26,7 +29,10 @@ if (REDE) localStorage.setItem('access_token', JSON.stringify('token-falso'));
 // sonda limpar o banco (ver o fim): sem ela, o app para no login e nao mexe
 // nele enquanto o que as outras partes deixaram e apagado.
 const CAIXA = H.get('c') === 'caixa';
-const SERVIDOR = REDE || CAIXA;
+// Modo logo (1.9): o bloco "Seu logo no recibo", o logo guardado no aparelho,
+// o logo_id no recibo, a tela do recibo e o PDF. Mesmo servidor simulado.
+const LOGO = H.get('c') === 'logo';
+const SERVIDOR = REDE || CAIXA || LOGO;
 // Modo menu: com sessao e plano Gratis guardados (a linha "2 de 6 recibos"),
 // como o motorista abre o menu para excluir a conta.
 const MENU = H.get('c') === 'menu';
@@ -50,6 +56,11 @@ window.__ordem = [];                    // 'recibo' e 'perfil', na ordem em que 
 window.__sessaoAtraso = 0;              // ms ate o GET /api/sessao responder
 window.__pedidos = [];
 window.__regraCaixa = () => ({});       // como responder a cada POST /api/lancamentos (caixa, 1.8)
+window.__logo = null;                   // corpo do GET /api/logo (com atual.jpeg_base64); null = 503
+window.__logoEnvio = null;              // {status, corpo, falhar} do POST /api/logo
+window.__logoRemover = null;            // {status, corpo} do POST /api/logo/remover
+window.__logoPedidos = [];              // 'GET', 'GET?imagem=0' e {rota: 'enviar'|'remover', corpo}
+window.__ordemDoLogo = [];              // 'sessao' e 'logo', na ordem em que chegaram
 // A copia do caixa no servidor so comeca em 15/12/2026 (window.CAIXA_A_PARTIR,
 // no config.js): antes da data, o app nem manda o POST. A sonda roda antes do
 // config.js e poe a data no passado, para conferir o envio em qualquer dia; as
@@ -101,7 +112,25 @@ window.fetch = async (url, op) => {
     return json(regra.corpo || { rid: corpo.rid, url: 'https://exemplo.invalid/recibo/' + corpo.rid, criado_agora: true },
                 regra.status || 201);
   }
+  // Logo do motorista (1.9). O GET devolve o estado; com ?imagem=0, sem o JPEG.
+  if (SERVIDOR && /\/api\/logo(\?imagem=0)?$/.test(String(url)) && (!op || !op.method || op.method === 'GET')) {
+    const semImagem = String(url).endsWith('?imagem=0');
+    window.__logoPedidos.push(semImagem ? 'GET?imagem=0' : 'GET');
+    if (!window.__logo) return json({ erro: 'indisponivel' }, 503);
+    const corpo = JSON.parse(JSON.stringify(window.__logo));
+    if (semImagem && corpo.atual) delete corpo.atual.jpeg_base64;
+    return json(corpo, 200);
+  }
+  if (SERVIDOR && /\/api\/logo(\/remover)?$/.test(String(url)) && op && op.method === 'POST') {
+    const rota = String(url).endsWith('/remover') ? 'remover' : 'enviar';
+    window.__logoPedidos.push({ rota, corpo: JSON.parse(op.body) });
+    window.__ordemDoLogo.push('logo');
+    const regra = (rota === 'remover' ? window.__logoRemover : window.__logoEnvio) || { status: 503, corpo: { erro: 'indisponivel' } };
+    if (regra.falhar) throw new TypeError('sonda: a conexao caiu');
+    return json(regra.corpo || {}, regra.status);
+  }
   if (SERVIDOR && String(url).endsWith('/api/sessao')) {
+    window.__ordemDoLogo.push('sessao');
     await new Promise((ok) => setTimeout(ok, window.__sessaoAtraso || 0));
     return window.__sessao ? json(window.__sessao, 200) : json({}, 503);
   }
@@ -1326,8 +1355,10 @@ window.addEventListener('load', async () => {
       Guardado.set('motorista', retratoV);
       const recibosV1 = await todosOsRecibos();
       const bancoV2 = await abrirBanco();
-      ok('caixa: o banco da versao 1 sobe para a 2 sem perder recibo', recibosV1.length === 8 && bancoV2.version === 2
-         && bancoV2.objectStoreNames.contains('lancamentos'), `${recibosV1.length} recibos, versao ${bancoV2.version}`);
+      // A versao de agora e a 3 (app 1.9, a loja dos logos): quem vem da 1 ganha as duas lojas novas.
+      ok('caixa: o banco da versao 1 sobe para a atual sem perder recibo', recibosV1.length === 8 && bancoV2.version === 3
+         && bancoV2.objectStoreNames.contains('lancamentos') && bancoV2.objectStoreNames.contains('logos'),
+         `${recibosV1.length} recibos, versao ${bancoV2.version}`);
       // Os recibos antigos viram receitas, com o decimalDoValor de verdade.
       const criadosV1 = await completarCaixaComRecibos();
       let doCaixa = await listarLancamentos();
@@ -3211,6 +3242,440 @@ window.addEventListener('load', async () => {
       }
     } catch (e) {
       r.push(`FALHA caixa: excecao: ${e && e.stack || e}`);
+    }
+    terminar(r);
+    return;
+  }
+
+  if (LOGO) {
+    // ── Logo do motorista no recibo (app 1.9) ───────────────────────────────
+    // O bloco de "Meus dados" em cada estado, o envio e a remocao com o
+    // servidor simulado, o logo guardado no aparelho, o logo_id no recibo, a
+    // tela do recibo e o PDF. Com &passo=N, para numa tela (fotos).
+    const r = [];
+    const ok = (nome, cond, extra = '') => r.push(`${cond ? 'OK   ' : 'FALHA'} logo: ${nome}${cond ? '' : ' :: ' + extra}`);
+    const visivel = (id) => !!q(id) && !q(id).hidden && !q(id).closest('[hidden]');
+    const textoDe = (id) => q(id).textContent.replace(/\s+/g, ' ').trim();
+    const retrato = { full_name: 'Teste Navegador', email: 'web@teste.invalid', plate: 'WEB1A23' };
+    const sessao = (plano, logo) => ({ id: 'web-motorista', plano, limite_mensal: plano === 'free' ? 6 : null, usados_no_mes: 0,
+                                       passageiro_opcional: true, motorista: retrato, logo });
+    const estadoVazio = (pro) => ({ disponivel: true, pode_enviar: pro, atual: null, pendente: null, recusado: null, sai_nos_recibos: false,
+                                    limites: { bytes: 2097152, proporcao_max: 6, lado_min: 120, formatos: ['png', 'jpeg'], envios_por_dia: 5 } });
+    // Uma imagem de verdade, desenhada aqui: um "logo" com fundo e letras.
+    const desenho = (larg, alt, cor, texto = 'TÁXI EXEMPLO') => {
+      const tela = document.createElement('canvas');
+      tela.width = larg; tela.height = alt;
+      const c = tela.getContext('2d');
+      c.fillStyle = '#ffffff'; c.fillRect(0, 0, larg, alt);
+      c.fillStyle = cor; c.fillRect(Math.round(alt * 0.08), Math.round(alt * 0.08), Math.round(alt * 0.84), Math.round(alt * 0.84));
+      c.fillStyle = '#12336E'; c.font = `800 ${Math.round(alt * 0.34)}px Helvetica, Arial, sans-serif`;
+      c.fillText(texto, Math.round(alt * 1.05), Math.round(alt * 0.62));
+      return tela;
+    };
+    const jpegDe = (larg, alt, cor, texto) => desenho(larg, alt, cor, texto).toDataURL('image/jpeg', 0.9).split(',')[1];
+    const arquivoDe = (larg, alt, tipo = 'image/png', nome = 'logo.png') => new Promise((feito) =>
+      desenho(larg, alt, '#1B4FA8').toBlob((b) => feito(new File([b], nome, { type: tipo })), tipo, 0.9));
+    const escolher = async (arquivo) => {
+      const dt = new DataTransfer();
+      dt.items.add(arquivo);
+      q('logo-arquivo').files = dt.files;
+      q('logo-arquivo').dispatchEvent(new Event('change'));
+      await espera(500);
+    };
+    const medidasDe = (dataUrl) => new Promise((feito) => {
+      const img = new Image();
+      img.onload = () => feito([img.naturalWidth, img.naturalHeight]);
+      img.onerror = () => feito([0, 0]);
+      img.src = dataUrl;
+    });
+    const naLoja = async (lojas, faz) => {
+      const banco = await abrirBanco();
+      await new Promise((ok2, falha) => {
+        const tx = banco.transaction(lojas, 'readwrite');
+        faz(tx);
+        tx.oncomplete = () => { banco.close(); ok2(); };
+        tx.onerror = () => { banco.close(); falha(tx.error); };
+      });
+    };
+    const logosNoBanco = async () => (await todosOsLogos()).map((l) => l.id).sort().join(',');
+    const emitir = async (origem) => {
+      await irParaEmitir(); await espera(100);
+      q('passageiro').value = 'Marina Duarte'; q('origem').value = origem; q('destino').value = 'Av. Eng. Luís Carlos Berrini, 1500';
+      q('valor').value = '68,00'; q('hora').value = '14:12'; q('hora-fim').value = '14:31'; q('km').value = '6,3';
+      q('whats').value = ''; q('email-passageiro').value = '';
+      q('form-recibo').requestSubmit();
+      await espera(900);
+      return (await listarRecibos()).find((x) => x.dados.origem === origem);
+    };
+    const abrirMeusDados = async () => { await abrirPerfil(); await espera(500); };
+    const L1 = jpegDe(660, 172, '#1B4FA8'), L2 = jpegDe(600, 180, '#157A4B', 'ZÉ TRANSFER');
+    const aprovado = (id, jpeg, larg, alt) => ({ ...estadoVazio(true), sai_nos_recibos: true,
+                                                 atual: { id, largura: larg, altura: alt, aprovado_em: '2026-12-01T12:00:00Z', jpeg_base64: jpeg } });
+    const PASSO = H.has('passo') ? Number(H.get('passo')) : null;
+
+    try {
+      await naLoja(['recibos', 'lancamentos', 'logos'], (tx) => ['recibos', 'lancamentos', 'logos'].forEach((l) => tx.objectStore(l).clear()));
+      logosNaMemoria.clear();
+      localStorage.setItem('access_token', JSON.stringify('token-logo'));
+      localStorage.setItem('refresh_token', JSON.stringify('refresh-logo'));
+      vitrineCheiaNestaAbertura = true;   // os planos em tela cheia nao entram no meio
+      window.__sessao = sessao('free', null);
+      window.__logo = estadoVazio(false);
+      await iniciar(); await espera(600);
+
+      // ── Fotos: uma tela por passo ────────────────────────────────────────
+      if (PASSO !== null) {
+        const arquivo = await arquivoDe(920, 240);
+        if (PASSO === 0) { await abrirMeusDados(); return; }                       // Gratis, travado
+        if (PASSO === 1) { await abrirMeusDados(); await escolher(arquivo); return; }   // Gratis, com a previa
+        window.__sessao = sessao('pro', null); window.__logo = estadoVazio(true);
+        await atualizarSessao();
+        if (PASSO === 2) { await abrirMeusDados(); return; }                       // Pro, sem logo
+        if (PASSO === 3) { await abrirMeusDados(); await escolher(arquivo); q('logo-aceite').checked = true; return; }   // escolhida
+        if (PASSO === 4) {                                                         // em analise
+          await abrirMeusDados(); await escolher(arquivo); q('logo-aceite').checked = true;
+          window.__logoEnvio = { status: 201, corpo: { ...estadoVazio(true), pendente: { id: 'P1', enviado_em: '2026-12-01T12:00:00Z' },
+            mensagem: 'Logo recebido. Ele passa por uma análise antes de aparecer nos recibos; costuma levar 1 dia útil. A gente avisa por e-mail.' } };
+          clicar('btn-logo-enviar'); await espera(800); return;
+        }
+        if (PASSO === 6) {                                                         // recusado
+          window.__logo = { ...estadoVazio(true), recusado: { motivo: 'Parece a marca de outra empresa. Envie o logotipo da sua.', em: '2026-12-01T12:00:00Z' } };
+          await abrirMeusDados(); return;
+        }
+        window.__logo = aprovado('L1', L1, 660, 172);
+        window.__sessao = sessao('pro', { id: 'L1', largura: 660, altura: 172 });
+        await atualizarSessao(); await espera(500);
+        if (PASSO === 5) { await abrirMeusDados(); return; }                       // aprovado
+        const feito = await emitir('Aeroporto de Congonhas, Av. Washington Luís, s/n');
+        if (PASSO === 7) { mostrarRecibo({ ...feito, pendente: false }); window.scrollTo(0, 0); return; }   // recibo com logo
+        if (PASSO === 8) {                                                         // recibo sem logo (a nossa marca)
+          mostrarRecibo({ ...feito, pendente: false, dados: { ...feito.dados, logo_id: '' } }); window.scrollTo(0, 0); return;
+        }
+        return;
+      }
+
+      // ── 1. Gratis: bloco travado, previa so no aparelho ─────────────────
+      await abrirMeusDados();
+      ok('no Gratis o bloco aparece travado, com o caminho para o Pro',
+         visivel('logo-bloco') && textoDe('logo-selo') === 'Só no Pro' && visivel('btn-logo-assinar')
+         && textoDe('btn-logo-escolher') === 'Ver como fica com o meu logo' && !visivel('btn-logo-enviar') && !visivel('logo-aceite-linha')
+         && textoDe('logo-texto').includes('No Pro, o seu logotipo sai no lugar do nosso'), q('logo-bloco').innerText);
+      ok('o bloco fica fora do formulario dos dados', !q('form-perfil').contains(q('logo-bloco'))
+         && !!(q('logo-bloco').compareDocumentPosition(q('form-perfil')) & Node.DOCUMENT_POSITION_FOLLOWING));
+      ok('o bloco nao tem link para comprar fora do app', [...q('logo-bloco').querySelectorAll('a')].every((a) => /\/termos#logo-no-recibo$/.test(a.getAttribute('href'))));
+      window.__logoPedidos.length = 0;
+      await escolher(await arquivoDe(920, 240));
+      ok('no Gratis, escolher a imagem mostra a previa e nao manda nada ao servidor',
+         visivel('logo-previa-img') && q('logo-previa-img').src.startsWith('data:image/png;base64,') && !visivel('btn-logo-enviar')
+         && !window.__logoPedidos.some((p) => typeof p === 'object') && textoDe('logo-ajuda').includes('só neste aparelho'),
+         JSON.stringify(window.__logoPedidos));
+      clicar('btn-logo-assinar'); await espera(300);
+      ok('"Assinar o Pro" abre a assinatura do app', !q('tela-assinatura').hidden && textoDe('motivo-pro').includes('plano Pro'));
+      clicar('btn-fechar-pro'); await espera(200);
+
+      // Servidor que ainda nao tem o logo: o bloco nao aparece.
+      localStorage.removeItem('logo_estado');
+      window.__logo = { ...estadoVazio(false), disponivel: false };
+      await abrirMeusDados();
+      ok('servidor sem o logo: o bloco nao aparece', !visivel('logo-bloco'));
+      localStorage.removeItem('logo_estado');
+      window.__logo = null;      // 503
+      await abrirMeusDados();
+      ok('sem resposta do servidor e sem estado guardado: o bloco nao aparece', !visivel('logo-bloco'));
+
+      // ── 2. Pro sem logo: escolher, aceitar, enviar ───────────────────────
+      window.__sessao = sessao('pro', null); window.__logo = estadoVazio(true);
+      await abrirMeusDados();
+      ok('no Pro sem logo: escolher imagem, sem estado e sem remover',
+         visivel('logo-bloco') && textoDe('logo-selo') === 'Pro' && textoDe('btn-logo-escolher') === 'Escolher imagem'
+         && !visivel('logo-estado') && !visivel('logo-remover-area') && !visivel('btn-logo-assinar') && !visivel('btn-logo-enviar'));
+      await escolher(await arquivoDe(920, 240));
+      ok('escolhida a imagem: previa, caixa de aceite com os Termos e o botao de enviar',
+         visivel('logo-previa-img') && visivel('logo-aceite-linha') && visivel('btn-logo-enviar') && !q('logo-aceite').checked
+         && !!q('logo-aceite-linha').querySelector('a[href$="/termos#logo-no-recibo"]'));
+      window.__logoPedidos.length = 0;
+      clicar('btn-logo-enviar'); await espera(400);
+      ok('sem marcar o aceite, nada e enviado e a tela diz por que',
+         !window.__logoPedidos.some((p) => typeof p === 'object') && visivel('aviso-logo') && q('aviso-logo').classList.contains('erro')
+         && textoDe('aviso-logo').includes('Marque a caixa'), textoDe('aviso-logo'));
+      q('logo-aceite').checked = true;
+      window.__logoEnvio = { status: 201, corpo: { ...estadoVazio(true), pendente: { id: 'P1', enviado_em: '2026-12-01T12:00:00Z' }, mensagem: 'Logo recebido. Ele passa por uma análise.' } };
+      clicar('btn-logo-enviar'); await espera(900);
+      const enviado = window.__logoPedidos.find((p) => typeof p === 'object' && p.rota === 'enviar');
+      ok('com o aceite, o app manda a imagem em base64 e o aceite',
+         !!enviado && enviado.corpo.aceite === true && /^data:image\/png;base64,/.test(enviado.corpo.imagem_base64), JSON.stringify(enviado && Object.keys(enviado.corpo)));
+      ok('depois do envio: "Em análise", a previa do que foi enviado e a mensagem do servidor',
+         textoDe('logo-chip') === 'Em análise' && textoDe('logo-estado-texto').includes('marca do Recibo Táxi')
+         && visivel('logo-previa-img') && textoDe('aviso-logo').includes('Logo recebido') && !q('aviso-logo').classList.contains('erro')
+         && !visivel('btn-logo-enviar') && textoDe('btn-logo-escolher') === 'Trocar imagem' && textoDe('btn-logo-remover') === 'Cancelar envio',
+         q('logo-bloco').innerText);
+      ok('em analise, o logo ainda NAO sai nos recibos', (await logoParaEmitir()) === '' && !Guardado.get('logo_atual'));
+      const recarregado = Guardado.get('logo_previa');
+      ok('a previa guardada e pequena (nao a imagem inteira)', !!recarregado && recarregado.id === 'P1' && recarregado.dataUrl.length < 200000,
+         String(recarregado && recarregado.dataUrl.length));
+
+      // A imagem e reduzida no aparelho antes de subir.
+      window.__logo = estadoVazio(true); localStorage.removeItem('logo_estado');
+      await abrirMeusDados();
+      await escolher(await arquivoDe(3300, 900));
+      q('logo-aceite').checked = true;
+      window.__logoPedidos.length = 0;
+      window.__logoEnvio = { status: 201, corpo: { ...estadoVazio(true), pendente: { id: 'P2' } } };
+      clicar('btn-logo-enviar'); await espera(1200);
+      const grande = window.__logoPedidos.find((p) => typeof p === 'object' && p.rota === 'enviar');
+      const [largEnviada, altEnviada] = grande ? await medidasDe(grande.corpo.imagem_base64) : [0, 0];
+      ok('foto grande sobe reduzida (lado maior de ate 1320 px, abaixo do teto do servidor)',
+         largEnviada === 1320 && altEnviada === 360 && grande.corpo.imagem_base64.length * 0.75 < 1500000, `${largEnviada}x${altEnviada}`);
+      // JPEG continua JPEG; o que nao e imagem e o que tem proporcao ruim nem chega a ser escolhido.
+      window.__logo = estadoVazio(true); localStorage.removeItem('logo_estado');
+      await abrirMeusDados();
+      await escolher(await arquivoDe(800, 400, 'image/jpeg', 'foto.jpg'));
+      ok('foto em JPEG vira previa em JPEG', q('logo-previa-img').src.startsWith('data:image/jpeg;base64,'));
+      await escolher(new File(['isto nao e uma imagem'], 'nota.png', { type: 'image/png' }));
+      ok('arquivo que nao e imagem: recusado com a frase, sem botao de enviar',
+         textoDe('aviso-logo').includes('Não consegui ler o arquivo') && !visivel('btn-logo-enviar') && !visivel('logo-previa-img'), textoDe('aviso-logo'));
+      await escolher(await arquivoDe(1400, 180));
+      ok('logotipo comprido demais: recusado no aparelho, com a regra', textoDe('aviso-logo').includes('comprido demais') && !visivel('btn-logo-enviar'), textoDe('aviso-logo'));
+      await escolher(await arquivoDe(100, 100));
+      ok('imagem pequena demais: recusada no aparelho', textoDe('aviso-logo').includes('pequena demais') && !visivel('btn-logo-enviar'), textoDe('aviso-logo'));
+
+      // ── 3. Recusas do servidor e falta de sinal ──────────────────────────
+      const tentar = async (envio, rede = true) => {
+        window.__logo = estadoVazio(true); localStorage.removeItem('logo_estado');
+        await abrirMeusDados();
+        await escolher(await arquivoDe(920, 240));
+        q('logo-aceite').checked = true;
+        window.__logoPedidos.length = 0;
+        window.__logoEnvio = envio;
+        window.Capacitor.Plugins.Network.getStatus = async () => ({ connected: rede });
+        clicar('btn-logo-enviar'); await espera(900);
+        window.Capacitor.Plugins.Network.getStatus = async () => ({ connected: true });
+        return { texto: textoDe('aviso-logo'), erro: q('aviso-logo').classList.contains('erro'),
+                 pediu: window.__logoPedidos.some((p) => typeof p === 'object' && p.rota === 'enviar'), aindaEscolhida: visivel('btn-logo-enviar') };
+      };
+      let t = await tentar({ status: 400, corpo: { erro: 'logo_invalido', mensagem: 'O arquivo passa de 2 MB. Envie uma imagem menor.' } });
+      ok('400 do servidor: a frase dele aparece e a imagem continua escolhida', t.erro && t.texto === 'O arquivo passa de 2 MB. Envie uma imagem menor.' && t.aindaEscolhida, JSON.stringify(t));
+      t = await tentar({ status: 402, corpo: { erro: 'so_no_pro', mensagem: 'O logo no recibo é do plano Pro.' } });
+      ok('402: diz que e do Pro', t.erro && t.texto.startsWith('O logo no recibo é do plano Pro.'), JSON.stringify(t));
+      t = await tentar({ status: 413, corpo: {} });
+      ok('413: imagem grande demais, em portugues', t.erro && t.texto.includes('grande demais'), JSON.stringify(t));
+      t = await tentar({ status: 503, corpo: { erro: 'indisponivel', mensagem: 'O logo no recibo ainda não está disponível. Tente de novo mais tarde.' } });
+      ok('503: ainda nao disponivel', t.erro && t.texto.includes('ainda não está disponível'), JSON.stringify(t));
+      t = await tentar({ falhar: true });
+      ok('conexao que cai no envio: avisa e nao perde a imagem', t.erro && t.texto.includes('Sem conexão') && t.aindaEscolhida, JSON.stringify(t));
+      t = await tentar({ status: 201, corpo: estadoVazio(true) }, false);
+      ok('sem sinal: nem tenta, e diz que o resto funciona', t.erro && !t.pediu && t.texto.includes('precisa de internet') && t.aindaEscolhida, JSON.stringify(t));
+
+      // Quem acabou de assinar na loja: a sessao e relida ANTES do envio.
+      window.__sessao = sessao('free', null); window.__logo = estadoVazio(true);
+      await atualizarSessao(); localStorage.removeItem('logo_estado');
+      await abrirMeusDados();
+      await escolher(await arquivoDe(920, 240));
+      q('logo-aceite').checked = true;
+      proPelaLoja = true;
+      window.__sessao = sessao('pro', null);          // o servidor acabou de saber
+      window.__ordemDoLogo.length = 0; window.__logoPedidos.length = 0;
+      window.__logoEnvio = { status: 201, corpo: { ...estadoVazio(true), pendente: { id: 'P3' } } };
+      clicar('btn-logo-enviar'); await espera(900);
+      ok('depois da compra na loja, o app rele a sessao antes de enviar o logo',
+         window.__ordemDoLogo.indexOf('sessao') !== -1 && window.__ordemDoLogo.indexOf('sessao') < window.__ordemDoLogo.indexOf('logo')
+         && Guardado.get('plano') === 'pro' && textoDe('logo-chip') === 'Em análise', window.__ordemDoLogo.join(','));
+      proPelaLoja = false;
+
+      // ── 4. Aprovado: a imagem vai para o aparelho e o recibo leva o logo_id ─
+      window.__logo = aprovado('L1', L1, 660, 172);
+      window.__sessao = sessao('pro', { id: 'L1', largura: 660, altura: 172 });
+      window.__logoPedidos.length = 0;
+      await atualizarSessao(); await espera(600);
+      ok('a sessao avisa do logo aprovado e o app busca a imagem uma vez',
+         window.__logoPedidos.filter((p) => p === 'GET').length === 1 && (await logosNoBanco()) === 'L1'
+         && (Guardado.get('logo_atual') || {}).id === 'L1', `${JSON.stringify(window.__logoPedidos)} ${await logosNoBanco()}`);
+      window.__logoPedidos.length = 0;
+      await atualizarSessao(); await espera(400);
+      ok('com a imagem ja no aparelho, a sessao seguinte nao baixa de novo', window.__logoPedidos.length === 0, JSON.stringify(window.__logoPedidos));
+      await abrirMeusDados();
+      ok('aprovado: o bloco mostra o logo, "Aprovado" e a remocao com a opcao dos ja emitidos',
+         textoDe('logo-chip') === 'Aprovado' && q('logo-chip').classList.contains('logo-chip-ok') && q('logo-previa-img').src.startsWith('data:image/jpeg;base64,')
+         && textoDe('btn-logo-escolher') === 'Trocar imagem' && visivel('logo-remover-area') && visivel('logo-dos-emitidos-linha')
+         && textoDe('btn-logo-remover') === 'Remover logo', q('logo-bloco').innerText);
+      ok('abrir "Meus dados" com a imagem no aparelho pede so o estado, sem a imagem',
+         window.__logoPedidos.includes('GET?imagem=0') && !window.__logoPedidos.includes('GET'), JSON.stringify(window.__logoPedidos));
+
+      window.__corpos = [];
+      window.__regra = (c) => { window.__corpos.push(c); return {}; };
+      const comLogo = await emitir('Aeroporto de Congonhas');
+      ok('o recibo guarda o logo_id na emissao e o manda ao servidor',
+         !!comLogo && comLogo.dados.logo_id === 'L1' && window.__corpos.some((c) => c.rid === comLogo.rid && c.logo_id === 'L1'),
+         JSON.stringify(comLogo && comLogo.dados.logo_id));
+      const imgDoRecibo = q('recibo').querySelector('img.recibo-logo');
+      ok('a tela do recibo mostra o logo do motorista no lugar da marca',
+         !!imgDoRecibo && imgDoRecibo.src === `data:image/jpeg;base64,${L1}` && !q('recibo').querySelector('img.recibo-marca')
+         && (q('recibo').querySelector('.recibo-rotulo') || {}).textContent === 'Recibo de corrida');
+      const paradas = [...q('recibo').querySelectorAll('.recibo-parada')];
+      ok('a tela do recibo traz a saida e a chegada em linha do tempo, com a hora de cada uma',
+         paradas.length === 2 && paradas[0].textContent.replace(/\s+/g, ' ').includes('14:12Saída Aeroporto de Congonhas')
+         && paradas[1].textContent.replace(/\s+/g, ' ').includes('14:31Chegada Av. Eng. Luís Carlos Berrini, 1500')
+         && ![...q('recibo').querySelectorAll('dt')].some((dt) => ['Origem', 'Destino', 'Horário'].includes(dt.textContent)),
+         paradas.map((p) => p.textContent.replace(/\s+/g, ' ')).join(' | '));
+      ok('a tela do recibo mostra a distancia e a duracao',
+         [...q('recibo').querySelectorAll('dd')].some((dd) => dd.textContent === '6,3 km') && [...q('recibo').querySelectorAll('dd')].some((dd) => dd.textContent === '19 min'));
+      ok('o QR continua antes da linha do tempo e dos dados',
+         !!(q('recibo').querySelector('.recibo-qr').compareDocumentPosition(q('recibo').querySelector('.recibo-trajeto')) & Node.DOCUMENT_POSITION_FOLLOWING));
+
+      // O PDF: com o logo, sem ele, e com um logo que nao esta no aparelho.
+      const link = linkDoRecibo(comLogo);
+      const pdfLogo = atob(pdfDoRecibo(comLogo, { link, qr: qrDoRecibo(comLogo), logo: await lerLogo('L1') }));
+      const lidoL1 = dimensoesDoJpeg(L1);
+      ok('o PDF embute o logo do motorista com as medidas do arquivo, em RGB',
+         pdfLogo.includes(`/Width ${lidoL1.largura}/Height ${lidoL1.altura}/ColorSpace/DeviceRGB`) && pdfLogo.includes(atob(L1)) && pdfLogo.includes('/Im1 Do'),
+         JSON.stringify([lidoL1.largura, lidoL1.altura, lidoL1.canais]));
+      const caixaDoLogo = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im1 Do Q/.exec(pdfLogo);
+      ok('no PDF o logo cabe na caixa de 200 x 60 pt, encostado na margem direita',
+         !!caixaDoLogo && Number(caixaDoLogo[1]) <= 200.01 && Number(caixaDoLogo[2]) <= 60.01
+         && Math.abs(Number(caixaDoLogo[3]) + Number(caixaDoLogo[1]) - 539) < 0.02
+         && Math.abs(Number(caixaDoLogo[1]) / Number(caixaDoLogo[2]) - lidoL1.largura / lidoL1.altura) < 0.02, JSON.stringify(caixaDoLogo && caixaDoLogo.slice(1)));
+      ok('com logo, o PDF diz de quem e a imagem e como denunciar',
+         pdfLogo.includes('(Este recibo não é documento fiscal. Logotipo enviado pelo motorista.)') && pdfLogo.includes(`(Para denunciar este recibo: ${link}/denunciar)`));
+      ok('o PDF novo traz a saida e a chegada com a hora, a distancia e a duracao',
+         pdfLogo.includes('(14:12 · SAÍDA)') && pdfLogo.includes('(14:31 · CHEGADA)') && pdfLogo.includes('(6,3 km)') && pdfLogo.includes('(19 min)')
+         && pdfLogo.includes('(DISTÂNCIA)') && pdfLogo.includes('(DURAÇÃO)') && pdfLogo.includes('(Aeroporto de Congonhas)') && !pdfLogo.includes('(HORÁRIO)'));
+      const pdfSem = atob(pdfDoRecibo({ ...comLogo, dados: { ...comLogo.dados, logo_id: '' } }, { link, qr: qrDoRecibo(comLogo) }));
+      ok('sem logo, o PDF leva a marca do Recibo Táxi e nao fala em logotipo',
+         pdfSem.includes(`/Width ${MARCA_JPEG.largura}/Height ${MARCA_JPEG.altura}`) && !pdfSem.includes('Logotipo enviado')
+         && pdfSem.includes('(Este recibo não é documento fiscal.)') && pdfSem.includes(`(Para denunciar este recibo: ${link}/denunciar)`));
+      const pdfLixo = atob(pdfDoRecibo(comLogo, { link, logo: { base64: btoa('isto nao e um jpeg') } }));
+      ok('logo que nao e um JPEG legivel: o PDF cai para a marca, sem quebrar',
+         pdfLixo.includes(`/Width ${MARCA_JPEG.largura}/Height ${MARCA_JPEG.altura}`) && !pdfLixo.includes('Logotipo enviado') && pdfLixo.endsWith('%%EOF'));
+      ok('duracao da corrida: mesma conta do servidor',
+         duracaoDaCorrida({ hora: '08:10', hora_fim: '08:45' }) === '35 min' && duracaoDaCorrida({ hora: '23:50', hora_fim: '00:10' }) === '20 min'
+         && duracaoDaCorrida({ hora: '08:00', hora_fim: '09:00' }) === '1 h' && duracaoDaCorrida({ hora: '08:00', hora_fim: '09:05' }) === '1 h 05 min'
+         && duracaoDaCorrida({ hora: '08:00', hora_fim: '08:00' }) === '' && duracaoDaCorrida({ hora: '08:00', hora_fim: '' }) === '' && duracaoDaCorrida({}) === '');
+
+      // Sem sinal: o logo que esta no aparelho continua saindo.
+      window.Capacitor.Plugins.Network.getStatus = async () => ({ connected: false });
+      const semSinal = await emitir('Rodoviária, sem sinal');
+      window.Capacitor.Plugins.Network.getStatus = async () => ({ connected: true });
+      ok('sem sinal, o recibo novo sai com o logo que esta no aparelho',
+         !!semSinal && semSinal.dados.logo_id === 'L1' && semSinal.pendente && !!q('recibo').querySelector('img.recibo-logo'));
+      await sincronizar(); await espera(300);
+
+      // O app acabou de abrir (a memoria vazia): a tela do recibo le o logo do banco e redesenha.
+      logosNaMemoria.clear();
+      mostrarRecibo(comLogo);
+      const antes = !!q('recibo').querySelector('img.recibo-logo');
+      mostrar('tela-recibo'); mostrarRecibo(comLogo); await espera(400);
+      ok('recibo aberto antes de o logo ser lido do aparelho: desenha com a marca e troca pelo logo',
+         !antes && !!q('recibo').querySelector('img.recibo-logo'));
+
+      // ── 5. O Pro acaba: recibos novos sem logo, os antigos continuam ─────
+      window.__sessao = sessao('free', null);
+      window.__logo = { ...aprovado('L1', L1, 660, 172), pode_enviar: false, sai_nos_recibos: false };
+      await atualizarSessao(); await espera(300);
+      const semPro = await emitir('Centro, sem o Pro');
+      ok('fim do Pro: o recibo novo sai sem logo, e a chave vai vazia ao servidor',
+         !!semPro && semPro.dados.logo_id === '' && window.__corpos.some((c) => c.rid === semPro.rid && c.logo_id === '')
+         && !q('recibo').querySelector('img.recibo-logo') && !!q('recibo').querySelector('img.recibo-marca'), JSON.stringify(semPro && semPro.dados.logo_id));
+      mostrarRecibo(comLogo);
+      ok('fim do Pro: o recibo antigo continua com o logo (a imagem nao foi apagada)',
+         !!q('recibo').querySelector('img.recibo-logo') && (await logosNoBanco()) === 'L1');
+      await abrirMeusDados();
+      ok('ex-Pro: o bloco diz que o logo esta guardado e leva a assinatura',
+         textoDe('logo-chip') === 'Guardado' && textoDe('logo-estado-texto').includes('volta a sair') && visivel('btn-logo-assinar')
+         && textoDe('logo-selo') === 'Só no Pro', q('logo-bloco').innerText);
+
+      // ── 6. Troca de logo, limpeza e remocao ──────────────────────────────
+      window.__sessao = sessao('pro', { id: 'L2', largura: 600, altura: 180 });
+      window.__logo = aprovado('L2', L2, 600, 180);
+      await atualizarSessao(); await espera(600);
+      ok('logo trocado: o novo chega e o antigo fica, porque ha recibo que o usa', (await logosNoBanco()) === 'L1,L2', await logosNoBanco());
+      const comL2 = await emitir('Paulista, com o logo novo');
+      ok('o recibo novo leva o logo novo; o antigo continua com o dele',
+         comL2.dados.logo_id === 'L2' && (await listarRecibos()).find((x) => x.rid === comLogo.rid).dados.logo_id === 'L1');
+      window.__sessao = sessao('pro', { id: 'L3', largura: 660, altura: 172 });
+      window.__logo = aprovado('L3', L1, 660, 172);
+      await atualizarSessao(); await espera(600);
+      window.__sessao = sessao('pro', { id: 'L4', largura: 660, altura: 172 });
+      window.__logo = aprovado('L4', L1, 660, 172);
+      await atualizarSessao(); await espera(600);
+      ok('logo trocado que nenhum recibo usa sai do aparelho', (await logosNoBanco()) === 'L1,L2,L4', await logosNoBanco());
+
+      // Troca em analise com um aprovado: os recibos seguem com o atual.
+      window.__logo = { ...aprovado('L4', L1, 660, 172), pendente: { id: 'P9', enviado_em: '2026-12-01T12:00:00Z' } };
+      await abrirMeusDados();
+      ok('troca em analise: "Em análise", e os recibos continuam com o logo atual',
+         textoDe('logo-chip') === 'Em análise' && textoDe('logo-estado-texto').includes('seu logo atual') && (await logoParaEmitir()) === 'L4');
+      // Recusado: o motivo aparece, e da para enviar outro.
+      window.__logo = { ...aprovado('L4', L1, 660, 172), recusado: { motivo: 'Parece a marca de outra empresa.', em: '2026-12-01T12:00:00Z' } };
+      await abrirMeusDados();
+      ok('envio recusado: o motivo aparece em vermelho e o botao de trocar continua',
+         visivel('logo-recusa') && textoDe('logo-recusa') === 'Seu último envio não foi aprovado: Parece a marca de outra empresa. Você pode enviar outro.'
+         && visivel('btn-logo-escolher'), textoDe('logo-recusa'));
+
+      // Remover: o primeiro toque arma, o segundo remove.
+      window.__logo = aprovado('L4', L1, 660, 172);
+      await abrirMeusDados();
+      window.__logoPedidos.length = 0;
+      clicar('btn-logo-remover'); await espera(200);
+      ok('remover: o primeiro toque so arma', textoDe('btn-logo-remover') === 'Toque de novo para remover'
+         && !window.__logoPedidos.some((p) => typeof p === 'object'));
+      window.__logoRemover = { status: 200, corpo: { ...estadoVazio(true), removido: { cancelados: 0, dos_novos: 1, retirados: 0 } } };
+      clicar('btn-logo-remover'); await espera(900);
+      const remocao = window.__logoPedidos.find((p) => typeof p === 'object' && p.rota === 'remover');
+      ok('remover: o segundo toque manda, sem tirar dos ja emitidos',
+         !!remocao && remocao.corpo.tambem_dos_emitidos === false && textoDe('aviso-logo').includes('Os já emitidos continuam como saíram')
+         && !visivel('logo-remover-area') && (await logoParaEmitir()) === '' && textoDe('btn-logo-escolher') === 'Escolher imagem', textoDe('aviso-logo'));
+      ok('remover dos proximos nao apaga o logo dos recibos que ja sairam com ele', (await logosNoBanco()) === 'L1,L2', await logosNoBanco());
+      // "Tirar tambem dos recibos ja emitidos": a imagem sai do aparelho.
+      window.__sessao = sessao('pro', { id: 'L2', largura: 600, altura: 180 });
+      window.__logo = aprovado('L2', L2, 600, 180);
+      await atualizarSessao(); await espera(400);
+      await abrirMeusDados();
+      q('logo-dos-emitidos').checked = true;
+      window.__logoPedidos.length = 0;
+      window.__logoRemover = { status: 200, corpo: { ...estadoVazio(true), removido: { cancelados: 0, dos_novos: 1, retirados: 1 } } };
+      window.__sessao = sessao('pro', null);
+      clicar('btn-logo-remover'); await espera(200); clicar('btn-logo-remover'); await espera(900);
+      const total = window.__logoPedidos.find((p) => typeof p === 'object' && p.rota === 'remover');
+      mostrarRecibo(comL2);
+      ok('remover tambem dos emitidos: manda a opcao, e o recibo antigo volta a marca no aparelho',
+         !!total && total.corpo.tambem_dos_emitidos === true && textoDe('aviso-logo').includes('também voltaram à marca')
+         && !q('recibo').querySelector('img.recibo-logo') && (await logosNoBanco()) === 'L1', `${textoDe('aviso-logo')} ${await logosNoBanco()}`);
+      // Remocao que falha: o estado nao muda.
+      window.__logo = aprovado('L1', L1, 660, 172);
+      window.__sessao = sessao('pro', { id: 'L1', largura: 660, altura: 172 });
+      await atualizarSessao(); await espera(400);
+      await abrirMeusDados();
+      window.__logoRemover = { status: 503, corpo: { erro: 'indisponivel', mensagem: 'O logo no recibo ainda não está disponível. Tente de novo mais tarde.' } };
+      clicar('btn-logo-remover'); await espera(200); clicar('btn-logo-remover'); await espera(700);
+      ok('remocao recusada pelo servidor: avisa e o logo continua', q('aviso-logo').classList.contains('erro') && textoDe('logo-chip') === 'Aprovado'
+         && (await logoParaEmitir()) === 'L1', textoDe('aviso-logo'));
+
+      // Servidor anterior ao logo (sessao sem a chave): nada muda no aparelho.
+      const semChave = sessao('pro', null); delete semChave.logo;
+      window.__sessao = semChave;
+      await atualizarSessao(); await espera(300);
+      ok('sessao de servidor antigo (sem a chave "logo") nao apaga o logo atual', (Guardado.get('logo_atual') || {}).id === 'L1');
+
+      // ── 7. Sair, e outro motorista no mesmo aparelho ─────────────────────
+      window.__sessao = sessao('pro', { id: 'L5', largura: 660, altura: 172 });
+      window.__logo = aprovado('L5', L1, 660, 172);
+      await atualizarSessao(); await espera(600);
+      const antesDeSair = await logosNoBanco();
+      encerrarSessao(); await espera(500);
+      ok('Sair: o logo sem recibo some do aparelho, o dos recibos que ficam continua, e nada sobra guardado',
+         antesDeSair === 'L1,L5' && (await logosNoBanco()) === 'L1' && !Guardado.get('logo_atual') && !Guardado.get('logo_estado')
+         && !Guardado.get('logo_previa') && !visivel('logo-bloco') && logosNaMemoria.size <= 1, `${antesDeSair} -> ${await logosNoBanco()}`);
+      // Outro motorista entra: nao herda o estado nem o logo do anterior.
+      localStorage.setItem('logo_estado', JSON.stringify({ ...estadoVazio(true), dono: 'web-motorista', atual: { id: 'L1', largura: 660, altura: 172 }, sai_nos_recibos: true }));
+      localStorage.setItem('logo_atual', JSON.stringify({ id: 'L1', dono: 'web-motorista' }));
+      localStorage.setItem('access_token', JSON.stringify('token-outro'));
+      localStorage.setItem('motorista', JSON.stringify({ full_name: 'Outro Motorista', email: 'outro@teste.invalid', plate: 'OUT1A23' }));
+      localStorage.setItem('motorista_id', JSON.stringify('outro-motorista'));
+      localStorage.setItem('plano', JSON.stringify('pro'));
+      window.__sessao = null; window.__logo = null;
+      ok('outro motorista no mesmo aparelho nao emite com o logo de quem saiu', estadoDoLogo() === null && (await logoParaEmitir()) === '');
+    } catch (e) {
+      r.push(`FALHA logo: excecao: ${e && e.stack || e}`);
     }
     terminar(r);
     return;

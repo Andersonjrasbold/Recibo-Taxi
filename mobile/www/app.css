@@ -154,6 +154,13 @@ button { font:inherit; border:0; border-radius:14px; cursor:pointer; }
   .recibo-topo { gap:.5rem; }
   .recibo-marca { width:92px; }
 }
+/* Logo do motorista (Pro) no lugar da marca: cabe numa caixa de ate 220 x 64
+   px por contencao. E um JPEG de fundo branco; o multiply faz o branco sumir
+   no creme do cartao em vez de virar um retangulo. */
+.recibo-logo {
+  display:block; width:auto; height:auto; max-width:min(58%, 220px); max-height:64px;
+  object-fit:contain; mix-blend-mode:multiply;
+}
 .recibo-topo-id { text-align:right; }
 .recibo-topo-id span { display:block; }
 .recibo-rotulo { font-size:.72rem; font-weight:800; text-transform:uppercase; color:var(--muted); }
@@ -163,6 +170,25 @@ button { font:inherit; border:0; border-radius:14px; cursor:pointer; }
 .recibo-dados dt { font-size:.74rem; font-weight:800; color:var(--muted); text-transform:uppercase; }
 .recibo-dados dd { margin:0; font-size:.92rem; font-weight:600; text-align:right; }
 .recibo-estado { margin:1.2rem 0 0; font-size:.8rem; font-weight:700; color:var(--muted); }
+/* Saida (bolinha) e chegada (quadrado) em linha do tempo, como na pagina do
+   recibo. Os marcadores e o fio sao bordas: nao dependem de cor de fundo. */
+.recibo-trajeto { list-style:none; margin:0 0 1.1rem; padding:0; }
+.recibo-parada { position:relative; display:flex; gap:.7rem; }
+.recibo-parada-marca {
+  flex:0 0 auto; width:0; height:0; margin-top:.3rem;
+  border:6px solid var(--ink); border-radius:50%;
+}
+.recibo-parada-fim .recibo-parada-marca { border-width:5px; border-radius:0; margin:calc(.3rem + 1px) 1px 0; }
+.recibo-parada-inicio::before {
+  content:""; position:absolute; left:5px; top:calc(.3rem + 16px); bottom:0;
+  border-left:2px solid rgba(23,25,29,.28);
+}
+.recibo-parada-texto { flex:1; min-width:0; }
+.recibo-parada-inicio .recibo-parada-texto { padding-bottom:.8rem; }
+.recibo-parada-hora { font-size:.95rem; font-weight:800; margin-right:.45rem; font-variant-numeric:tabular-nums; }
+.recibo-parada-rotulo { font-size:.72rem; font-weight:800; text-transform:uppercase; color:var(--muted); }
+/* Endereco colado, sem espaco, quebra em vez de vazar do cartao. */
+.recibo-parada-onde { font-size:.92rem; font-weight:600; overflow-wrap:anywhere; }
 /* QR do recibo, logo abaixo do valor: o motorista vira a tela e o passageiro
    aponta a camera. Fundo branco puro e tamanho fixo grande: camera de celular
    barato le com folga, mesmo com o brilho baixo. O titulo e a instrucao para o
@@ -208,6 +234,48 @@ button:disabled { opacity:.5; }
   background:rgba(255,197,49,.12); border:1px solid rgba(255,197,49,.3);
   color:#7A4E00; font-size:.9rem; font-weight:700; text-align:center;
 }
+
+/* ── Logo no recibo (Meus dados, app 1.9) ──────────────────────────────── */
+.logo-bloco { margin:.2rem 0 1.1rem; padding:1.15rem; }
+.logo-topo { display:flex; align-items:center; justify-content:space-between; gap:.6rem; }
+.logo-topo strong { font-size:1rem; }
+/* Travado no Gratis: so o contorno, para nao parecer que ja esta ligado. */
+.selo-pro.logo-selo-travado { color:var(--ambar); background:transparent; border:1px solid rgba(255,197,49,.6); }
+/* A previa imita o topo do recibo: o creme do papel, o logo a esquerda e o
+   codigo a direita. O multiply e o mesmo do recibo de verdade. */
+.logo-previa {
+  display:flex; align-items:center; justify-content:space-between; gap:.6rem;
+  margin-top:.85rem; padding:.85rem; border-radius:12px;
+  background:linear-gradient(170deg,#fffbf8,#fdf0e5); color:var(--ink);
+}
+.logo-previa-img { display:block; width:auto; height:auto; max-width:58%; max-height:48px; object-fit:contain; mix-blend-mode:multiply; }
+.logo-previa-vazia {
+  display:flex; align-items:center; justify-content:center; width:150px; max-width:58%; height:40px;
+  border:1.5px dashed rgba(23,25,29,.4); border-radius:8px;
+  color:var(--muted); font-size:.75rem; font-weight:800;
+}
+.logo-previa-id { text-align:right; }
+.logo-previa-id small { display:block; font-size:.55rem; font-weight:800; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
+.logo-previa-id b { display:block; font-size:.78rem; }
+.logo-legenda { margin:.5rem 0 0; font-size:.78rem; color:var(--texto-suave); }
+.logo-estado { margin:.85rem 0 0; font-size:.82rem; color:var(--texto-suave); }
+.logo-chip {
+  display:inline-block; margin:0 0 .35rem; padding:.1rem .65rem; border-radius:999px;
+  font-size:.75rem; font-weight:800; color:var(--ambar); border:1px solid rgba(255,197,49,.6);
+}
+.logo-chip.logo-chip-ok { color:var(--verde); border-color:rgba(91,214,138,.55); }
+.logo-estado .logo-chip { display:table; }
+.logo-bloco .erro { margin:.85rem 0 0; color:var(--coral-texto); }
+.logo-texto { margin:.85rem 0 0; font-size:.9rem; }
+.logo-bloco .secundario { margin-top:.9rem; }
+.logo-bloco .primario { margin-top:.7rem; }
+.logo-caixa { display:flex; align-items:flex-start; gap:.7rem; min-height:44px; margin:.9rem 0 0; font-size:.86rem; font-weight:600; }
+.logo-caixa input { flex:0 0 auto; width:24px; min-height:24px; height:24px; margin:.1rem 0 0; padding:0; accent-color:var(--ambar); }
+.logo-ajuda { margin:.7rem 0 0; font-size:.78rem; color:var(--texto-suave); }
+.logo-remover { margin-top:.9rem; padding-top:.2rem; border-top:1px solid var(--linha); }
+.logo-remover .texto { padding-left:0; }
+.logo-bloco .aviso-email { text-align:left; font-size:.86rem; font-weight:600; color:var(--ambar); }
+.logo-bloco .aviso-email.erro { color:var(--coral-texto); }
 
 /* ── Assinatura ────────────────────────────────────────────────────────── */
 .cartao-pro {

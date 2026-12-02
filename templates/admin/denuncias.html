@@ -1,0 +1,64 @@
+{% extends "admin/layout.html" %}
+{% block title %}Denúncias — Painel{% endblock %}
+{% block admin %}
+<h1 class="admin-titulo">Denúncias de recibo</h1>
+{% if pendente %}
+<section class="adm-painel">
+  <p><i class="bi bi-exclamation-triangle-fill adm-falha me-2"></i><strong>Falta aplicar a migração <code>0024_logo_e_denuncias.sql</code> no Supabase.</strong></p>
+  <p class="adm-suave mb-0">Até lá o link "Denunciar este recibo" responde que a denúncia está indisponível.</p>
+</section>
+{% else %}
+<p class="adm-suave">
+  Chegam pelo link "Denunciar este recibo", que todo recibo tem. Abra o recibo, veja o que foi apontado e aja:
+  se o problema é o logo, retire-o (some de todos os recibos do motorista); se é o recibo ou a conta, trate na ficha do motorista.
+  Depois escreva o que foi feito e marque como resolvida.
+</p>
+<section class="adm-painel">
+  {% for q in denuncias %}
+  <div class="adm-denuncia{% if q.status == 'resolvida' %} adm-denuncia-resolvida{% endif %}" id="q-{{ q.id }}">
+    <div class="adm-cabecalho">
+      <div>
+        <strong>{{ motivos.get(q.reason, q.reason) }}</strong>
+        {% if q.status == 'aberta' %}<span class="adm-falha">· aberta</span>{% else %}<span class="adm-ok">· resolvida</span>{% endif %}
+        <br><small class="adm-suave">{{ q.created_at | data_br }} · recibo
+          <a href="{{ url_for('recibo_view', rid=q.rid) }}" class="adm-link" target="_blank" rel="noopener"><code>{{ q.rid }}</code></a>
+          {% if q.driver_id %}· motorista <a href="{{ url_for('admin_motorista', driver_id=q.driver_id) }}" class="adm-link">{{ q.full_name or q.email or '(excluído)' }}</a>{% endif %}
+          {% if q.do_mesmo_recibo > 1 %}· {{ q.do_mesmo_recibo }} denúncias deste recibo{% endif %}</small>
+      </div>
+    </div>
+    {% if q.details %}<p class="adm-quebra mt-2 mb-1">{{ q.details }}</p>{% endif %}
+    {% if q.contact %}<p class="adm-suave mb-1">Contato de quem denunciou: {{ q.contact }}</p>{% endif %}
+    {% if q.logo_id %}
+    <p class="adm-suave mb-1">O recibo mostrava um logo do motorista
+      {% if q.logo_status == 'aprovado' %}(ainda no ar){% elif q.logo_status %}(hoje {{ 'retirado' if q.logo_status == 'removido' else q.logo_status }}){% else %}(já apagado){% endif %}.</p>
+    {% endif %}
+    {% if q.status == 'aberta' %}
+    <div class="adm-acoes mt-2">
+      {% if q.logo_id and q.logo_status == 'aprovado' %}
+      <form action="{{ url_for('admin_logo_decidir', logo_id=q.logo_id, decisao='remover') }}" method="post" class="adm-acoes">
+        <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+        <input type="hidden" name="voltar" value="{{ url_for('admin_denuncias') }}">
+        <label class="visually-hidden" for="retirar-{{ q.id }}">Motivo da retirada do logo</label>
+        <input type="text" id="retirar-{{ q.id }}" name="motivo" maxlength="{{ motivo_max }}" required minlength="5"
+               class="form-control form-control-auth adm-motivo" placeholder="Motivo da retirada (vai para o motorista)">
+        <button type="submit" class="adm-botao adm-botao-perigo"><i class="bi bi-trash3 me-1"></i>Retirar o logo</button>
+      </form>
+      {% endif %}
+      <form action="{{ url_for('admin_denuncia_resolver', denuncia_id=q.id) }}" method="post" class="adm-acoes">
+        <input type="hidden" name="csrf" value="{{ admin_csrf }}">
+        <label class="visually-hidden" for="nota-{{ q.id }}">O que foi feito</label>
+        <input type="text" id="nota-{{ q.id }}" name="nota" maxlength="{{ motivo_max }}" required minlength="3"
+               class="form-control form-control-auth adm-motivo" placeholder="O que foi feito (fica no registro)">
+        <button type="submit" class="adm-botao adm-botao-primario"><i class="bi bi-check2-circle me-1"></i>Marcar como resolvida</button>
+      </form>
+    </div>
+    {% else %}
+    <p class="adm-suave mb-0">Resolvida em {{ q.resolved_at | data_br }} por {{ q.resolved_by or '-' }}: {{ q.resolution }}</p>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="adm-suave mb-0">Nenhuma denúncia.</p>
+  {% endfor %}
+</section>
+{% endif %}
+{% endblock %}

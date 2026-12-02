@@ -82,6 +82,7 @@
             <li><strong>Dados profissionais:</strong> país, UF (estado), cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
             <li><strong>Como você chegou até nós:</strong> quando houver, o canal de divulgação do cadastro, ou seja, o código do anúncio ou do link por onde você veio.</li>
             <li><strong>Credenciais:</strong> senha, armazenada apenas como hash criptográfico — nunca em texto legível.</li>
+            <li><strong>Logotipo para os recibos (só no plano Pro):</strong> a imagem que você envia, as medidas dela, a data do envio e do seu aceite das regras e o resultado da nossa análise (aprovado, recusado ou retirado, com o motivo). Guardamos a imagem recodificada, sem os metadados do arquivo original, como o local e o aparelho de uma foto. Se a imagem mostrar você ou outra pessoa, ela é um dado pessoal e aparece nos seus recibos.</li>
             <li><strong>Assinatura e pagamentos:</strong> plano contratado, identificadores de cliente e assinatura na Stripe e, quando o pagamento vem de um link enviado pela nossa equipe, o registro de que a venda veio desse link.</li>
             <li><strong>Conta criada pela nossa equipe:</strong> se você pedir, por telefone ou WhatsApp, a nossa equipe cria a conta com os dados que você informar e registra que ela foi criada assim. Você recebe um link pessoal, confere o e-mail e cria a sua senha, confirmando um dado do seu cadastro (no Brasil, os 4 primeiros números do CPF). Enquanto a senha não existe, não mandamos e-mails automáticos para esse endereço.</li>
           </ul>
@@ -217,13 +218,23 @@
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
+                  <td>Mostrar o seu logotipo nos seus recibos (plano Pro) e analisá-lo antes de publicar</td>
+                  <td>A imagem enviada, o seu aceite das regras e o resultado da análise</td>
+                  <td>Execução de contrato (art. 7º, V)</td>
+                </tr>
+                <tr>
+                  <td>Receber e tratar denúncias de recibo</td>
+                  <td>O código do recibo, o motivo, o texto e o contato informados por quem denuncia, e um resumo do endereço de internet</td>
+                  <td>Legítimo interesse e exercício regular de direitos (art. 7º, VI e IX)</td>
+                </tr>
+                <tr>
                   <td>Conter abuso em login, cadastro e recuperação de senha</td>
                   <td>Endereço IP e um código derivado do e-mail, em contadores diários apagados em 7 dias</td>
                   <td>Legítimo interesse (art. 7º, IX)</td>
                 </tr>
                 <tr>
                   <td>Guardar registros de acesso por 6 meses</td>
-                  <td>Data, hora, endereço IP e conta de cada login, renovação de sessão e cadastro</td>
+                  <td>Data, hora, endereço IP e conta de cada login, renovação de sessão, cadastro e envio ou remoção de logotipo</td>
                   <td>Cumprimento de obrigação legal (art. 7º, II; Marco Civil da Internet, art. 15)</td>
                 </tr>
                 <tr>
@@ -291,10 +302,23 @@
             repassar.
           </p>
 
+          <p>
+            <strong>Logotipo do motorista.</strong> Quando o motorista tem um logotipo aprovado, ele aparece
+            no topo do recibo e na prévia do link (a imagem que o WhatsApp mostra ao lado do endereço). A
+            imagem fica num endereço público, que qualquer pessoa com o link do recibo consegue abrir,
+            enquanto o logotipo estiver aprovado. Retirado ou recusado, o endereço deixa de responder.
+          </p>
+          <p>
+            <strong>Denunciar este recibo.</strong> Todo recibo tem esse link. Quem denuncia informa o motivo
+            e, se quiser, um texto e um contato para a resposta. Guardamos a denúncia com o código do
+            recibo e um resumo do endereço de internet de onde ela veio (não o endereço em si), só para
+            analisar o caso e conter abuso. Quem denuncia não é identificado para o motorista.
+          </p>
+
           <h2 class="legal-h2">6. Por quanto tempo guardamos</h2>
           <ul class="legal-list">
             <li><strong>Conta ativa:</strong> enquanto você mantiver a conta.</li>
-            <li><strong>Após a exclusão da conta:</strong> seus dados, todos os seus recibos e todos os lançamentos do Caixa são apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no PilotPostAi, os contadores antiabuso, os registros de acesso e os dados fiscais de pagamento.</li>
+            <li><strong>Após a exclusão da conta:</strong> seus dados, todos os seus recibos, o seu logotipo e todos os lançamentos do Caixa são apagados imediatamente e de forma definitiva, menos o que os itens abaixo dizem que fica: o contato no PilotPostAi, os contadores antiabuso, os registros de acesso, as denúncias de recibo e os dados fiscais de pagamento.</li>
             <li><strong>Lançamentos do Caixa:</strong> ficam guardados enquanto a conta existir. Um lançamento
               que você apaga no app sai do nosso servidor em até 30 dias, contados de quando o app nos avisa
               da exclusão (sem internet, o aviso vai quando o aparelho voltar a se conectar), e excluir a
@@ -310,16 +334,25 @@
               WhatsApp; e no contato que a nossa equipe juntou com outro, que guarda também o e-mail, a
               cidade e a UF, e cujo número pode não entrar na lista de bloqueio. Para apagarmos o que
               sobrou, escreva para <a href="mailto:privacidade@recibotaxi.com.br">privacidade@recibotaxi.com.br</a>.</li>
+            <li><strong>Logotipo:</strong> fica guardado enquanto estiver na sua conta, mesmo se você sair do
+              Pro. Recusado, ou retirado dos recibos já emitidos (por você ou por nós), a imagem é apagada
+              na hora e fica só o registro da decisão: data, motivo e quem decidiu. O logotipo que você
+              trocou e que nenhum recibo usa mais é apagado em até 90 dias. Excluir a conta apaga todos.</li>
+            <li><strong>Denúncias de recibo:</strong> ficam guardadas pelo tempo necessário para tratar o
+              caso e para a nossa defesa em eventual processo, e não são apagadas com a exclusão da conta
+              do motorista. Para pedir a exclusão da sua denúncia ou do seu contato, escreva para
+              <a href="mailto:privacidade@recibotaxi.com.br">privacidade@recibotaxi.com.br</a>.</li>
             <li><strong>Recibos emitidos sem conta (gerador desativado):</strong> mantidos por até
               12 meses a partir da emissão e depois removidos automaticamente por rotina diária.</li>
             <li><strong>Contadores antiabuso:</strong> guardamos por 7 dias contadores diários por
               endereço IP (login, cadastro, recuperação de senha e abertura da página do convite), por
               conta (tentativas de login que falharam e pedidos de recuperação de senha, identificadas
-              por um código derivado do e-mail, não pelo e-mail), de estimativas de corrida, de lançamentos
+              por um código derivado do e-mail, não pelo e-mail), de denúncias de recibo por endereço IP,
+              de envios de logotipo por motorista, de estimativas de corrida, de lançamentos
               do Caixa recebidos e de recibos enviados por e-mail por motorista, só para limitar abuso, e
               depois eles são apagados.</li>
             <li><strong>Registros de acesso:</strong> guardamos data, hora e endereço IP de cada login,
-              renovação de sessão e cadastro por 6 meses, como exige o artigo 15 do Marco Civil da
+              renovação de sessão, cadastro e envio ou remoção de logotipo por 6 meses, como exige o artigo 15 do Marco Civil da
               Internet, e depois eles são apagados. Esses registros ficam mesmo depois da exclusão da
               conta, até completarem os 6 meses, e não são usados para nenhuma outra finalidade.
               A infraestrutura de hospedagem (Vercel) mantém logs operacionais por período curto,

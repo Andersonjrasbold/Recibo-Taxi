@@ -1,0 +1,27 @@
+{#- O topo do documento do recibo: o logo (do motorista, se o recibo tem um
+    aprovado; senão a marca do Recibo Táxi) e o código. É um trecho só, usado
+    pela página do recibo e pela prévia do /perfil, para as duas nunca saírem
+    diferentes.
+
+    `logo` é {"url", "largura", "altura"} ou vazio. A largura e a altura já
+    vêm contidas na caixa da página (220 x 64 px): com elas no HTML, o espaço
+    fica reservado antes de a imagem chegar. -#}
+{% macro topo(rid, logo=None, alt='') %}
+<div class="receipt-doc-header">
+  {% if logo %}
+  <div class="receipt-doc-logo receipt-doc-logo-motorista">
+    <img src="{{ logo.url }}" alt="{{ alt or 'Logotipo do motorista' }}" width="{{ logo.largura }}" height="{{ logo.altura }}">
+  </div>
+  {% else %}
+  <div class="receipt-doc-logo">
+    {# Preta e branca: esta e a via do passageiro, e recibo se imprime.
+       A colorida continua no cabecalho e no rodape do site. #}
+    <img src="{{ url_for('public_static', filename='img/recibo-marca.png') }}" alt="Recibo Táxi">
+  </div>
+  {% endif %}
+  <div class="receipt-doc-id-wrap">
+    <span class="receipt-doc-id-label">Recibo de corrida</span>
+    <span class="receipt-doc-id">#{{ rid }}</span>
+  </div>
+</div>
+{% endmacro %}

@@ -1233,6 +1233,43 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
   gap: 1rem; flex-wrap: wrap;
 }
 .receipt-doc-footer-text { font-size: .76rem; color: var(--muted); }
+.receipt-doc-legal { margin: 0 0 .75rem; font-size: .76rem; color: var(--muted); }
+
+/* Corrida em linha do tempo: saida (bolinha) e chegada (quadrado), cada uma
+   com a sua hora. Os marcadores e o fio sao BORDAS, e nao fundo: o navegador
+   nao imprime cor de fundo por padrao, e recibo se imprime. */
+.receipt-section-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: .75rem; margin-bottom: .9rem;
+}
+.receipt-section-head .receipt-section-title { margin-bottom: 0; }
+.receipt-trip-date { font-size: .82rem; font-weight: 800; color: var(--coal); white-space: nowrap; }
+
+.receipt-timeline { list-style: none; margin: 0; padding: 0; }
+.rt-stop { position: relative; display: flex; gap: .75rem; }
+.rt-marker {
+  flex: 0 0 auto; width: 0; height: 0; margin-top: .3rem;
+  border: 6px solid var(--coal); border-radius: 50%;
+}
+.rt-stop-end .rt-marker { border-width: 5px; border-radius: 0; margin: calc(.3rem + 1px) 1px 0; }
+.rt-stop-start::before {
+  content: ""; position: absolute; left: 5px; top: calc(.3rem + 16px); bottom: 0;
+  border-left: 2px solid rgba(29,19,18,.28);
+}
+.rt-body { flex: 1; min-width: 0; }
+.rt-stop-start .rt-body { padding-bottom: .9rem; }
+.rt-head { display: flex; align-items: baseline; gap: .5rem; }
+.rt-time { font-family: "Sora", sans-serif; font-size: .95rem; font-weight: 700; color: var(--coal); }
+.rt-label { font-size: .7rem; font-weight: 900; color: var(--muted); text-transform: uppercase; letter-spacing: .09em; }
+/* Endereco colado sem espaco (um link, um codigo) quebra em vez de vazar. */
+.rt-address { font-size: .9rem; font-weight: 700; color: var(--ink); margin-top: .1rem; overflow-wrap: anywhere; }
+
+.receipt-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .9rem; }
+.receipt-stat { background-color: rgba(29,19,18,.05); border-radius: 12px; padding: .6rem .75rem; }
+.receipt-stat-value {
+  display: block; margin-top: .1rem;
+  font-family: "Sora", sans-serif; font-size: 1.1rem; font-weight: 700; color: var(--coal);
+}
 
 .btn-print {
   display: inline-flex; align-items: center; gap: .3rem;
@@ -1555,9 +1592,13 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
     background: #fff !important; box-shadow: none !important;
     border: 1px solid #ddd !important; color: #111 !important;
   }
-  .receipt-amount-value, .receipt-doc-id, .detail-value { color: #111 !important; }
+  .receipt-amount-value, .receipt-doc-id, .detail-value,
+  .rt-time, .rt-address, .receipt-stat-value, .receipt-trip-date { color: #111 !important; }
   .receipt-amount-label, .detail-label, .receipt-doc-footer-text,
-  .receipt-section-title { color: #555 !important; }
+  .receipt-section-title, .rt-label, .receipt-doc-legal { color: #555 !important; }
+  .rt-marker { border-color: #111 !important; }
+  .rt-stop-start::before { border-left-color: #777 !important; }
+  .receipt-stat { background: none !important; border: 1px solid #ccc; }
   .receipt-payment-method { background-color: #f5f5f5 !important; color: #333 !important; border-color: #ccc !important; }
   /* QR do recibo no papel (na tela ele fica no painel, que a impressao esconde). */
   .receipt-doc-qr { align-items: center; gap: 1rem; margin: .25rem 0 1rem; font-size: .8rem; color: #333; }

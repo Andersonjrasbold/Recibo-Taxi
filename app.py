@@ -922,6 +922,52 @@ def horario_da_corrida(receipt: dict) -> str:
     return ""
 
 
+def duracao_da_corrida(receipt: dict) -> str:
+    """"35 min" ou "1 h 05 min", da saída à chegada; "" sem as duas horas.
+
+    Chegada antes da saída é corrida que virou a meia-noite (23:50 → 00:10 são
+    20 min): o recibo tem uma data só, a da saída. Horas iguais não dizem
+    quanto durou, então não sai nada em vez de "0 min".
+    """
+    saida = hora_valida(receipt.get("trip_time") or "")
+    chegada = hora_valida(receipt.get("trip_end_time") or "")
+    if not saida or not chegada:
+        return ""
+    minutos = (int(chegada[:2]) * 60 + int(chegada[3:])) - (int(saida[:2]) * 60 + int(saida[3:]))
+    if minutos < 0:
+        minutos += 24 * 60
+    if minutos == 0:
+        return ""
+    horas, resto = divmod(minutos, 60)
+    if not horas:
+        return f"{resto} min"
+    return f"{horas} h {resto:02d} min" if resto else f"{horas} h"
+
+
+def data_de_emissao(receipt: dict) -> str:
+    """Dia em que o recibo foi gerado, no horário de Brasília: "01/12/2026".
+    Vazio quando não dá para ler a data (a página então não a escreve).
+
+    `created_at` é UTC. Cortar os dez primeiros caracteres, como a página
+    fazia, mostrava o dia seguinte em todo recibo emitido depois das 21h, e
+    no formato ISO.
+    """
+    criado = str(receipt.get("created_at") or "")
+    if not criado:
+        return ""
+    if len(criado) <= 10:
+        # Só o dia, sem hora: não há fuso a converter (e tratá-lo como
+        # meia-noite UTC devolveria a véspera). O que não for data vira vazio.
+        return format_date_br(criado) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", criado) else ""
+    try:
+        momento = datetime.fromisoformat(criado.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if momento.tzinfo is None:
+        momento = momento.replace(tzinfo=timezone.utc)
+    return momento.astimezone(BR_TZ).strftime("%d/%m/%Y")
+
+
 def compose_receipt_message(receipt: dict, public_url: str) -> str:
     valor = receipt.get("valor_formatado") or formatar_valor(
         receipt.get("amount_value"), receipt.get("currency"))
@@ -7350,6 +7396,8 @@ def recibo_view(rid: str):
     context["documento_exibido"] = (receipt.get("passenger_document") or "") if is_issuer \
         else mascarar_documento(receipt.get("passenger_document") or "", pais_do_recibo(receipt))
     context["horario"] = horario_da_corrida(receipt)
+    context["duracao"] = duracao_da_corrida(receipt)
+    context["gerado_em"] = data_de_emissao(receipt)
 
     return render_template("recibo_view.html", dados=context)
 

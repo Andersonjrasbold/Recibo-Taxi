@@ -158,10 +158,12 @@ button { font:inherit; border:0; border-radius:14px; cursor:pointer; }
    px por contencao. E um JPEG de fundo branco; o multiply faz o branco sumir
    no creme do cartao em vez de virar um retangulo. */
 .recibo-logo {
-  display:block; width:auto; height:auto; max-width:min(58%, 220px); max-height:64px;
+  display:block; flex:0 1 auto; min-width:0; width:auto; height:auto; max-width:min(58%, 220px); max-height:64px;
   object-fit:contain; mix-blend-mode:multiply;
 }
-.recibo-topo-id { text-align:right; }
+/* O rotulo e o codigo nao quebram nem encolhem: com um logo largo, quem cede
+   e o logo (sem o min-width:0 dele, o codigo saia do cartao). */
+.recibo-topo-id { flex:0 0 auto; text-align:right; white-space:nowrap; }
 .recibo-topo-id span { display:block; }
 .recibo-rotulo { font-size:.72rem; font-weight:800; text-transform:uppercase; color:var(--muted); }
 .recibo-id { font-family:ui-monospace, monospace; font-size:.82rem; color:var(--muted); }
@@ -248,13 +250,15 @@ button:disabled { opacity:.5; }
   margin-top:.85rem; padding:.85rem; border-radius:12px;
   background:linear-gradient(170deg,#fffbf8,#fdf0e5); color:var(--ink);
 }
-.logo-previa-img { display:block; width:auto; height:auto; max-width:58%; max-height:48px; object-fit:contain; mix-blend-mode:multiply; }
+/* O codigo do recibo nao quebra nem encolhe: quem cede e o logo (min-width:0;
+   sem ele, um logo largo empurrava o codigo para fora do cartao). */
+.logo-previa-img { display:block; flex:0 1 auto; min-width:0; width:auto; height:auto; max-width:58%; max-height:48px; object-fit:contain; mix-blend-mode:multiply; }
 .logo-previa-vazia {
   display:flex; align-items:center; justify-content:center; width:150px; max-width:58%; height:40px;
   border:1.5px dashed rgba(23,25,29,.4); border-radius:8px;
   color:var(--muted); font-size:.75rem; font-weight:800;
 }
-.logo-previa-id { text-align:right; }
+.logo-previa-id { flex:0 0 auto; text-align:right; white-space:nowrap; }
 .logo-previa-id small { display:block; font-size:.55rem; font-weight:800; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); }
 .logo-previa-id b { display:block; font-size:.78rem; }
 .logo-legenda { margin:.5rem 0 0; font-size:.78rem; color:var(--texto-suave); }

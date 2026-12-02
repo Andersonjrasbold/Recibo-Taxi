@@ -3504,6 +3504,16 @@ window.addEventListener('load', async () => {
          && textoDe('btn-logo-remover') === 'Remover logo', q('logo-bloco').innerText);
       ok('abrir "Meus dados" com a imagem no aparelho pede so o estado, sem a imagem',
          window.__logoPedidos.includes('GET?imagem=0') && !window.__logoPedidos.includes('GET'), JSON.stringify(window.__logoPedidos));
+      // Um logo largo (660 x 172) nao pode empurrar o codigo para fora do cartao.
+      const cabeNoCartao = async (caixa, id, img) => {
+        try { await img.decode(); } catch { /* a medida abaixo acusa */ }
+        const c = caixa.getBoundingClientRect(), i = id.getBoundingClientRect(), g = img.getBoundingClientRect();
+        const folga = parseFloat(getComputedStyle(caixa).paddingRight) || 0;
+        return [g.width > 60 && g.right <= i.left && i.right <= c.right - folga + 0.5,
+                `logo ${Math.round(g.left)}–${Math.round(g.right)}, codigo ${Math.round(i.left)}–${Math.round(i.right)}, cartao ate ${Math.round(c.right - folga)}`];
+      };
+      const naPrevia = await cabeNoCartao(document.querySelector('.logo-previa'), document.querySelector('.logo-previa-id'), q('logo-previa-img'));
+      ok('na previa, o logo largo e o codigo cabem lado a lado, dentro do cartao', naPrevia[0], naPrevia[1]);
 
       window.__corpos = [];
       window.__regra = (c) => { window.__corpos.push(c); return {}; };
@@ -3515,6 +3525,8 @@ window.addEventListener('load', async () => {
       ok('a tela do recibo mostra o logo do motorista no lugar da marca',
          !!imgDoRecibo && imgDoRecibo.src === `data:image/jpeg;base64,${L1}` && !q('recibo').querySelector('img.recibo-marca')
          && (q('recibo').querySelector('.recibo-rotulo') || {}).textContent === 'Recibo de corrida');
+      const noRecibo = await cabeNoCartao(q('recibo').querySelector('.recibo-topo'), q('recibo').querySelector('.recibo-topo-id'), imgDoRecibo);
+      ok('na tela do recibo, o logo largo e o codigo cabem lado a lado, dentro do cartao', noRecibo[0], noRecibo[1]);
       const paradas = [...q('recibo').querySelectorAll('.recibo-parada')];
       ok('a tela do recibo traz a saida e a chegada em linha do tempo, com a hora de cada uma',
          paradas.length === 2 && paradas[0].textContent.replace(/\s+/g, ' ').includes('14:12Saída Aeroporto de Congonhas')

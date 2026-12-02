@@ -6669,8 +6669,14 @@ try:
           "logotipo" in A.app.test_client().get("/excluir-conta").get_data(as_text=True).lower())
     _n_antes_exc = len(_logos_lg(_pro["_id"]))
     A.auth_excluir_usuario(_pro["_id"])
-    check("exclusao de conta: os logos do motorista saem junto, e a denuncia fica (sem apontar para a conta)",
-          _n_antes_exc > 0 and not _logos_lg(_pro["_id"]) and _n_denuncias(_rid_den) == A.DENUNCIAS_POR_IP_DIA)
+    with store.pool.connection() as conn:
+        _den_orfas = conn.execute("select count(*) filter (where driver_id is null) as sem, count(*) as n"
+                                  " from public.receipt_reports where rid = %s", (_rid_den,)).fetchone()
+    check("exclusao de conta: os logos do motorista saem junto, e a denuncia fica, sem apontar para a conta",
+          _n_antes_exc > 0 and not _logos_lg(_pro["_id"]) and _den_orfas["n"] == A.DENUNCIAS_POR_IP_DIA
+          and _den_orfas["sem"] == _den_orfas["n"], str(dict(_den_orfas)))
+    check("politica 6: a denuncia de recibo nao entra na lista do que fica DO MOTORISTA depois da exclusao",
+          "são de quem denunciou, não do motorista" in _pol_lg and "perde a ligação com a conta" in _pol_lg)
 finally:
     A.send_email = _send_lg
 

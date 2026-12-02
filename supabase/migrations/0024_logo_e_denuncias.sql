@@ -72,9 +72,11 @@ create index if not exists receipts_logo_idx
 -- ── Denúncia de recibo ──────────────────────────────────────────────────────
 create table if not exists public.receipt_reports (
   id           uuid        primary key default gen_random_uuid(),
-  -- Sem chave estrangeira: a denúncia tem de sobreviver ao recibo e à conta.
+  -- Sem chave estrangeira no recibo: a denúncia tem de sobreviver a ele.
   rid          text        not null,
-  driver_id    uuid,
+  -- Conta do motorista excluída: a denúncia fica, sem apontar para a conta (a
+  -- Política promete que os dados dele saem; a denúncia é de quem denunciou).
+  driver_id    uuid        references public.drivers (id) on delete set null,
   -- O logo que o recibo mostrava quando foi denunciado, se mostrava.
   logo_id      uuid,
   reason       text        not null

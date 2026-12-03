@@ -2213,7 +2213,34 @@ check("tarefa sem o segredo do cron e recusada", _cw.get("/tarefas/whatsapp").st
 os.environ.update({"WHATSAPP_TOKEN": "token-de-teste", "WHATSAPP_PHONE_NUMBER_ID": "123",
                    "WHATSAPP_APP_SECRET": "segredo-wa", "WHATSAPP_VERIFY_TOKEN": "verifica-wa"})
 _hoje_wa = A.datetime.now(A.BR_TZ).date()
+# A data vem da Politica (WHATSAPP_OFERTAS_A_PARTIR, a mesma que o quadro "O que
+# mudou" mostra); a variavel da Vercel, quando existe, vence.
+_data_pol_wa = A.WHATSAPP_OFERTAS_A_PARTIR
+A.WHATSAPP_OFERTAS_A_PARTIR = ""
 check("sem a data da Politica a tarefa fica desligada", A.rodar_ofertas_whatsapp()["motivo"] == "sem_data")
+A.WHATSAPP_OFERTAS_A_PARTIR = (_hoje_wa + A.timedelta(days=2)).strftime("%d/%m/%Y")
+check("sem a variavel da Vercel, vale a data da Politica: antes dela a tarefa nao manda",
+      A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data"
+      and A.estado_das_ofertas_whatsapp() == "Começa em " + A.WHATSAPP_OFERTAS_A_PARTIR + ".")
+A.WHATSAPP_OFERTAS_A_PARTIR = (_hoje_wa - A.timedelta(days=1)).strftime("%d/%m/%Y")
+check("...e a partir dela a tarefa fica ligada", A.ofertas_whatsapp_ligadas()[0] is True)
+os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = (_hoje_wa + A.timedelta(days=30)).isoformat()
+check("a variavel da Vercel vence a data da Politica (serve para adiar sem deploy)",
+      A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data")
+os.environ.pop("WHATSAPP_OFERTAS_A_PARTIR", None)
+A.WHATSAPP_OFERTAS_A_PARTIR = _data_pol_wa
+_pol_wa = A.app.test_client().get("/privacidade").get_data(as_text=True)
+_quadro_wa = _pol_wa[_pol_wa.find("O que mudou em"):_pol_wa.find("1. Quem somos")]
+check("Politica: o quadro anuncia a mensagem automatica do WhatsApp, a Meta e a data que liga a tarefa",
+      "mensagem automática do nosso número oficial" in _quadro_wa and "Meta (WhatsApp Business)" in _quadro_wa
+      and A.WHATSAPP_OFERTAS_A_PARTIR in _quadro_wa and "Parar ofertas" in _quadro_wa
+      and A.datetime.strptime(A.WHATSAPP_OFERTAS_A_PARTIR, "%d/%m/%Y").date().isoformat() == A._data_br_em_iso(A.WHATSAPP_OFERTAS_A_PARTIR)
+      and "Em 30 de novembro de 2026" in _quadro_wa, _quadro_wa[:200])
+check("Politica: a finalidade das ofertas cita a mensagem automatica e a lista de quem recebe dados cita a Meta",
+      "inclusive por mensagem automática do nosso número oficial quando você atinge o limite de recibos do plano Grátis" in _pol_wa
+      and "<strong>Meta (WhatsApp Business)</strong>" in _pol_wa and "Recebe o seu número de WhatsApp e o conteúdo da mensagem" in _pol_wa)
+check("Termos: a oferta pelo WhatsApp cita a mensagem automatica",
+      "inclusive por mensagem automática do nosso número oficial" in A.app.test_client().get("/termos").get_data(as_text=True))
 os.environ["WHATSAPP_OFERTAS_A_PARTIR"] = (_hoje_wa + A.timedelta(days=1)).isoformat()
 check("antes da data a tarefa fica desligada", A.rodar_ofertas_whatsapp()["motivo"] == "antes_da_data"
       and A.estado_das_ofertas_whatsapp().startswith("Começa em "))
@@ -6481,11 +6508,20 @@ check("afiliados: os valores do programa voltaram ao que eram antes da suite",
       == {k: _cfg_af_antes[k] for k in ("annual_cents", "monthly_cents", "min_payout_cents", "release_days")})
 
 # -- Logo do motorista no recibo e denuncia de recibo (migracao 0024) --------
-# Regras: so no Pro; cada logo passa por analise antes de aparecer; o logo e
-# decidido na EMISSAO e fica no recibo; quando o Pro acaba, os recibos novos
-# voltam a marca do Recibo Taxi e os antigos ficam; a retirada alcanca os ja
-# emitidos; todo recibo tem "Denunciar este recibo".
+# Regras: so no Pro; o logo e decidido na EMISSAO e fica no recibo; quando o
+# Pro acaba, os recibos novos voltam a marca do Recibo Taxi e os antigos ficam;
+# a retirada alcanca os ja emitidos; todo recibo tem "Denunciar este recibo".
+# Desde 02/12/2026 o logo entra no ar no envio, sem analise. A analise ANTES de
+# publicar continua no codigo, atras de LOGO_ANALISE_PREVIA=1: a maior parte
+# desta secao roda com ela LIGADA (e o caminho com mais estados); o bloco
+# "Sem analise previa", mais abaixo, roda com ela desligada, que e o padrao.
 print("\n-- Logo do motorista no recibo --")
+_analise_antes_lg = os.environ.get("LOGO_ANALISE_PREVIA")
+os.environ.pop("LOGO_ANALISE_PREVIA", None)
+_padrao_lg = A.logo_com_analise_previa()
+os.environ["LOGO_ANALISE_PREVIA"] = "1"
+check("logo: por padrao (sem a variavel) nao ha analise previa; com LOGO_ANALISE_PREVIA=1, ha",
+      _padrao_lg is False and A.logo_com_analise_previa() is True)
 import base64 as _b64_lg
 from PIL import Image as _Img_lg, ImageDraw as _Draw_lg
 
@@ -6961,13 +6997,110 @@ try:
           _den["status"] == "resolvida" and _den["resolved_by"] == _email_adm_lg and _den["resolution"] == "Logo retirado."
           and "marcada como resolvida" in r.get_data(as_text=True))
 
+    # -- Sem analise previa (o padrao desde 02/12/2026): o logo entra no ar no envio --
+    print("\n-- Logo: sem análise prévia --")
+    os.environ.pop("LOGO_ANALISE_PREVIA", None)
+    _cauto, _auto = _conta_lg("auto", pro=True)
+    _rid_auto_antes = _emitir_lg(_cauto)
+    _n_avisos_auto = len(_avisos_lg)
+    r = _enviar_lg(_cauto, _imagem_lg(900, 300, modo="RGBA", margem=60))
+    _a1 = (_logos_lg(_auto["_id"]) or [{}])[-1]
+    with store.pool.connection() as conn:
+        _a1_rev = conn.execute("select reviewed_by, reviewed_at from public.driver_logos where id = %s", (_a1.get("id"),)).fetchone() or {}
+    check("sem analise: o envio valido ja nasce aprovado e atual, com as tres imagens, marcado como automatico",
+          _a1.get("status") == "aprovado" and _a1.get("is_current") and _a1.get("tem_png") and _a1.get("tem_jpeg")
+          and _a1.get("tem_og") and _a1_rev.get("reviewed_by") == A.LOGO_REVISOR_AUTOMATICO
+          and _a1_rev.get("reviewed_at") is not None, f"{_a1} {dict(_a1_rev)}")
+    _pg_auto = r.get_data(as_text=True)
+    check("sem analise: o site diz que o logo ja sai nos recibos novos, sem falar em analise nem em prazo",
+          "já sai nos seus recibos novos" in _pg_auto and "passa por uma análise" not in _pg_auto
+          and "Em análise" not in _pg_auto and "1 dia útil" not in _pg_auto)
+    check("sem analise: o perfil mostra o logo No ar, e o botao e Enviar logo (nao Enviar para análise)",
+          "No ar</span>" in _pg_auto and f"/perfil/logo/{_a1['id']}.png" in _pg_auto
+          and "Enviar logo" in _pg_auto and "Enviar para análise" not in _pg_auto and "Vale a partir do próximo recibo" in _pg_auto)
+    _rid_auto = _emitir_lg(_cauto)
+    _pg_r_auto = A.app.test_client().get(f"/recibo/{_rid_auto}").get_data(as_text=True)
+    check("sem analise: o recibo emitido logo depois do envio ja sai com o logo, e o de antes continua com a nossa marca",
+          _logo_do_recibo_lg(_rid_auto) == str(_a1["id"]) and f"/logo/{_a1['id']}/logo.png" in _pg_r_auto
+          and "Logotipo enviado pelo motorista." in _pg_r_auto
+          and A.app.test_client().get(f"/logo/{_a1['id']}/logo.png").status_code == 200
+          and "recibo-marca.png" in A.app.test_client().get(f"/recibo/{_rid_auto_antes}").get_data(as_text=True))
+    check("sem analise: conta de teste nao dispara o aviso a equipe",
+          len(_avisos_lg) == _n_avisos_auto)
+
+    # Troca pela API do app: o novo entra no lugar do atual na hora, e a resposta ja leva a imagem para o PDF.
+    r = _cauto.post("/api/logo", json={"imagem_base64": "data:image/png;base64," + _b64_lg.b64encode(
+        _imagem_lg(500, 250, cor=(20, 120, 60))).decode(), "aceite": True})
+    _auto_dois = _logos_lg(_auto["_id"])
+    _a2 = _auto_dois[-1]
+    _resp_auto = r.get_json() or {}
+    _jpeg_auto = (_resp_auto.get("atual") or {}).get("jpeg_base64") or ""
+    check("sem analise: pela API o envio responde 201 com o novo como atual, sem pendente, e com o JPEG para o app guardar",
+          r.status_code == 201 and (_resp_auto.get("atual") or {}).get("id") == str(_a2["id"])
+          and _resp_auto.get("pendente") is None and _resp_auto.get("sai_nos_recibos") is True
+          and "já sai nos seus recibos novos" in _resp_auto.get("mensagem", "")
+          and _jpeg_auto and _Img_lg.open(io.BytesIO(_b64_lg.b64decode(_jpeg_auto))).format == "JPEG", str(_resp_auto)[:200])
+    check("sem analise: na troca, o anterior continua aprovado (sem ser o atual) e os recibos que o levaram ficam com ele",
+          [(x["status"], x["is_current"]) for x in _auto_dois] == [("aprovado", False), ("aprovado", True)]
+          and f"/logo/{_a1['id']}/logo.png" in A.app.test_client().get(f"/recibo/{_rid_auto}").get_data(as_text=True)
+          and _logo_do_recibo_lg(_emitir_lg(_cauto)) == str(_a2["id"])
+          and (_cauto.get("/api/sessao").get_json().get("logo") or {}).get("id") == str(_a2["id"]), str(_auto_dois)[:300])
+
+    # A equipe e avisada de cada logo novo (conta que nao e de teste), com o atalho para conferir.
+    _sufixos_lg = A.EMAIL_AUTO_SUFIXOS_EXCLUIDOS
+    A.EMAIL_AUTO_SUFIXOS_EXCLUIDOS = ()
+    try:
+        _enviar_lg(_cauto, _imagem_lg(640, 160, cor=(90, 40, 140)))
+    finally:
+        A.EMAIL_AUTO_SUFIXOS_EXCLUIDOS = _sufixos_lg
+    _a3 = _logos_lg(_auto["_id"])[-1]
+    _aviso_auto = next((a for a in reversed(_avisos_lg) if a[1] == "Logo novo no ar"), None)
+    check("sem analise: a equipe recebe o e-mail Logo novo no ar, com o atalho para conferir e retirar",
+          _aviso_auto is not None and f"/admin/logos#l-{_a3['id']}" in _aviso_auto[2] and "retire" in _aviso_auto[2]
+          and not any(a[1] == "Logo novo para analisar" for a in _avisos_lg[_n_avisos_auto:]), str(_aviso_auto)[:200])
+
+    # O painel: nada para aprovar; a lista do que esta no ar, com o botao de retirar.
+    _pg_ar = _cadm_lg.get("/admin/logos").get_data(as_text=True)
+    check("painel sem analise: nao ha fila para aprovar nem numero no menu; o logo aparece em No ar, com a imagem e o retirar",
+          "Para analisar" not in _pg_ar and "No ar <small" in _pg_ar and "sem passar por você" in _pg_ar
+          and f'id="l-{_a3["id"]}"' in _pg_ar and f"/admin/logos/{_a3['id']}.png" in _pg_ar
+          and "sem análise" in _pg_ar and f"/admin/logos/{_a3['id']}/remover" in _pg_ar
+          and _re.search(r'Logos <span class="admin-nav-conta">', _pg_ar) is None)
+    check("painel sem analise: a ficha do motorista diz que o logo esta no ar",
+          "no ar</span>" in _cadm_lg.get(f"/admin/motoristas/{_auto['_id']}").get_data(as_text=True))
+    r = _cadm_lg.post(f"/admin/logos/{_a3['id']}/remover", follow_redirects=True,
+                      data={"csrf": _csrf_lg, "motivo": "Marca de outra empresa."})
+    _a3 = _logos_lg(_auto["_id"])[-1]
+    check("painel sem analise: retirar o logo que entrou sozinho tira dos recibos, apaga a imagem e o recibo novo volta a nossa marca",
+          _a3["status"] == "removido" and not _a3["tem_png"] and _a3["removed_by"] == _email_adm_lg
+          and A.app.test_client().get(f"/logo/{_a3['id']}/logo.png").status_code == 404
+          and _logo_do_recibo_lg(_emitir_lg(_cauto)) is None, str(_a3))
+
+    # Ligar a analise depois: quem ja tem logo no ar continua com ele, e o envio novo espera.
+    os.environ["LOGO_ANALISE_PREVIA"] = "1"
+    _enviar_lg(_cauto, _imagem_lg(640, 160, cor=(10, 10, 10)))
+    _a4 = _logos_lg(_auto["_id"])[-1]
+    check("analise ligada depois: o envio novo fica em analise e nao sai em recibo",
+          _a4["status"] == "em_analise" and not _a4["is_current"] and _logo_do_recibo_lg(_emitir_lg(_cauto)) is None, str(_a4))
+    os.environ.pop("LOGO_ANALISE_PREVIA", None)
+    check("analise desligada de novo: o que ficou esperando ainda aparece na fila do painel, para alguem decidir",
+          "Para analisar" in _cadm_lg.get("/admin/logos").get_data(as_text=True))
+    _enviar_lg(_cauto, _imagem_lg(640, 160, cor=(200, 160, 20)))
+    _auto_fim = _logos_lg(_auto["_id"])
+    check("analise desligada de novo: o envio seguinte substitui o que esperava e entra no ar",
+          _auto_fim[-1]["status"] == "aprovado" and _auto_fim[-1]["is_current"]
+          and not any(x["status"] == "em_analise" for x in _auto_fim), str(_auto_fim)[-300:])
+    A.auth_excluir_usuario(_auto["_id"])
+
     # -- Textos legais e exclusao de conta --
     _ter_lg = A.app.test_client().get("/termos").get_data(as_text=True)
     _pol_lg = A.app.test_client().get("/privacidade").get_data(as_text=True)
-    check("termos: tem as regras do logo (licenca, o que e proibido, analise, retirada e denuncia), com a ancora do aceite",
-          'id="logo-no-recibo"' in _ter_lg and "Denunciar este recibo" in _ter_lg and "análise" in _ter_lg)
-    check("politica: fala do logotipo guardado, de quando ele e apagado e da denuncia",
-          "logotipo" in _pol_lg.lower() and "Denunciar este recibo" in _pol_lg)
+    check("termos: tem as regras do logo (licenca, o que e proibido, conferencia, retirada e denuncia), com a ancora do aceite",
+          'id="logo-no-recibo"' in _ter_lg and "Denunciar este recibo" in _ter_lg and "sem análise prévia" in _ter_lg
+          and "Análise antes de publicar" not in _ter_lg and "passa por uma análise nossa antes" not in _ter_lg)
+    check("politica: fala do logotipo guardado, de quando ele e apagado e da denuncia, sem prometer analise antes de publicar",
+          "logotipo" in _pol_lg.lower() and "Denunciar este recibo" in _pol_lg
+          and "antes de publicar" not in _pol_lg and "logotipo aprovado" not in _pol_lg)
     check("exclusao de conta: a pagina publica diz que o logo sai junto",
           "logotipo" in A.app.test_client().get("/excluir-conta").get_data(as_text=True).lower())
     _n_antes_exc = len(_logos_lg(_pro["_id"]))
@@ -6982,6 +7115,10 @@ try:
           "são de quem denunciou, não do motorista" in _pol_lg and "perde a ligação com a conta" in _pol_lg)
 finally:
     A.send_email = _send_lg
+    if _analise_antes_lg is None:
+        os.environ.pop("LOGO_ANALISE_PREVIA", None)
+    else:
+        os.environ["LOGO_ANALISE_PREVIA"] = _analise_antes_lg
 
 # -- Logo do motorista: o app (1.9) -----------------------------------------
 # O comportamento (o bloco de "Meus dados", a imagem guardada no aparelho, o

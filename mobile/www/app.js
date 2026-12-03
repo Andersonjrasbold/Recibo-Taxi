@@ -3380,7 +3380,7 @@ function desenharLogo() {
     texto = 'Conferimos cada logo antes de ele aparecer nos recibos. Costuma levar 1 dia útil, e a gente avisa por e-mail. '
       + (atual ? 'Até lá, os recibos saem com o seu logo atual.' : 'Até lá, os recibos saem com a marca do Recibo Táxi.');
   } else if (atual && e.sai_nos_recibos) {
-    chip = 'Aprovado'; ok = true;
+    chip = 'No ar'; ok = true;
     texto = 'Sai nos recibos novos. Os já emitidos continuam como saíram.';
   } else if (atual) {
     chip = 'Guardado';
@@ -3498,7 +3498,7 @@ $('btn-logo-enviar').addEventListener('click', async () => {
       if (!daMesmaSessao()) return;
       desenharLogo();
       vibrar('HEAVY');
-      avisoLogo(corpo.mensagem || 'Logo recebido. Ele passa por uma análise antes de aparecer nos recibos.');
+      avisoLogo(corpo.mensagem || 'Logo recebido.');
       return;
     }
     // O api() ja tentou renovar a sessao: 401 aqui e sessao morta de verdade.

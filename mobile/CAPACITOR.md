@@ -174,6 +174,36 @@ Por que não `--virtual-time-budget`: com IndexedDB o tempo virtual não anda e 
 Chrome nunca termina. O que este teste não cobre são os plugins nativos de
 verdade — permissão, GPS, endereço, abrir o Waze —, que se testam no aparelho.
 
+## Logo do motorista no recibo (app 1.9)
+
+Só no Pro, e só depois de a equipe aprovar a imagem (o servidor decide; ver
+"Logo do motorista" no README da raiz). No app:
+
+- **Meus dados** tem o bloco "Seu logo no recibo", fora do formulário. O estado
+  vem de `GET /api/logo`; o envio é `POST /api/logo` (`imagem_base64` + `aceite`)
+  e a remoção, `POST /api/logo/remover`. Só GET e POST: o CORS não libera outro
+  verbo. A imagem é reduzida no aparelho antes de subir (lado maior de até
+  1320 px). No Grátis o bloco fica travado: a prévia não sai do aparelho, e o
+  caminho é a assinatura do app.
+- **O botão de escolher é um `<label>` do campo de arquivo**, e não um botão com
+  `click()` por script: o toque abre o seletor do sistema como gesto do
+  motorista. No iPhone o seletor oferece "Tirar foto", e sem a
+  `NSCameraUsageDescription` do `Info.plist` o app fecha nesse toque. No Android
+  não há permissão de câmera: o logo vem do seletor de arquivo.
+- **O JPEG do logo aprovado fica no aparelho** (IndexedDB, loja `logos`, banco na
+  versão 3), por id. O recibo guarda o `logo_id` na **emissão** (logo aprovado +
+  Pro + imagem no aparelho) e o manda em `POST /api/recibos`: a página online
+  sai igual ao PDF que o passageiro recebeu. Sem sinal, vale o que está no
+  aparelho.
+- **Limpeza:** nenhum logo usado por recibo do aparelho é apagado; os outros
+  somem no "Sair" e quando o logo muda.
+- **PDF (`pdf.js`):** o logo entra como está (DCTDecode), numa caixa de 200 x 60
+  pt. As medidas e o espaço de cor saem do próprio arquivo (`dimensoesDoJpeg`);
+  o que não for JPEG legível cai para a marca do Recibo Táxi.
+
+Os testes ficam em `mobile/testes/sonda-corrida.html`, modo `#c=logo`, e rodam
+com o resto (`node mobile/testes/rodar.mjs`).
+
 ## Campo de data e hora do iOS
 
 `input[type="date"]` e `input[type="time"]` não encolhem abaixo da largura do

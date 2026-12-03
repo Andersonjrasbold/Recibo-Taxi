@@ -702,6 +702,52 @@
     <button id="btn-fechar-perfil" class="texto">Voltar</button>
   </div>
 
+  <!-- Logo do motorista no recibo (app 1.9), so no Pro. Fora do formulario de
+       proposito: enviar o logo nao pede a senha nem salva os outros dados. O
+       estado vem do servidor (/api/logo); ate ele responder uma vez, o bloco
+       nao aparece. No Gratis fica travado: a previa com o proprio logo e so
+       neste aparelho, e o caminho e a assinatura do app (nunca um link para
+       comprar fora, que a Apple recusa). -->
+  <div id="logo-bloco" class="cartao-pro logo-bloco" hidden>
+    <div class="logo-topo">
+      <strong>Seu logo no recibo</strong>
+      <span id="logo-selo" class="selo-pro">Pro</span>
+    </div>
+    <div class="logo-previa">
+      <img id="logo-previa-img" class="logo-previa-img" alt="Seu logotipo" hidden>
+      <span id="logo-previa-vazia" class="logo-previa-vazia">Seu logo aqui</span>
+      <span class="logo-previa-id"><small>Recibo de corrida</small><b>#A7C2E9B41D05F3</b></span>
+    </div>
+    <p class="ajuda logo-legenda">É assim que o topo do recibo aparece para o passageiro.</p>
+    <p id="logo-estado" class="logo-estado" hidden><span id="logo-chip" class="logo-chip"></span><span id="logo-estado-texto"></span></p>
+    <p id="logo-recusa" class="erro" role="status" hidden></p>
+    <p id="logo-texto" class="logo-texto" hidden></p>
+
+    <!-- Um <label> para o campo de arquivo, e nao um botao com click() por
+         script: o toque abre o seletor do sistema direto, como gesto do
+         motorista (o WebView do iPhone e o do Android exigem isso). O campo
+         fica invisivel, mas nao com display:none, que em WebView antigo nao
+         abre o seletor. -->
+    <input type="file" id="logo-arquivo" class="logo-arquivo" accept="image/png,image/jpeg" tabindex="-1" aria-hidden="true">
+    <label for="logo-arquivo" id="btn-logo-escolher" class="secundario como-botao" role="button" tabindex="0">Escolher imagem</label>
+    <label id="logo-aceite-linha" class="logo-caixa" hidden>
+      <input type="checkbox" id="logo-aceite">
+      <span>Tenho o direito de usar esta marca e li as regras do logo nos
+        <a href="https://www.recibotaxi.com.br/termos#logo-no-recibo" class="ligacao">Termos de Uso</a>.</span>
+    </label>
+    <button type="button" id="btn-logo-enviar" class="primario" hidden>Enviar logo</button>
+    <button type="button" id="btn-logo-assinar" class="primario" hidden>Assinar o Pro</button>
+    <p id="logo-ajuda" class="ajuda logo-ajuda"></p>
+    <div id="logo-remover-area" class="logo-remover" hidden>
+      <label id="logo-dos-emitidos-linha" class="logo-caixa">
+        <input type="checkbox" id="logo-dos-emitidos">
+        <span>Tirar também dos recibos já emitidos</span>
+      </label>
+      <button type="button" id="btn-logo-remover" class="texto texto-alvo texto-perigo">Remover logo</button>
+    </div>
+    <p id="aviso-logo" class="aviso-email" role="status" hidden></p>
+  </div>
+
   <p class="ajuda">
     Estes dados saem nos próximos recibos. Antes de salvar, o app envia os
     recibos que estão na fila, para eles subirem com os dados de quando foram emitidos.

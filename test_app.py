@@ -7120,6 +7120,35 @@ finally:
     else:
         os.environ["LOGO_ANALISE_PREVIA"] = _analise_antes_lg
 
+# -- Logo do motorista: o app (1.9) -----------------------------------------
+# O comportamento (o bloco de "Meus dados", a imagem guardada no aparelho, o
+# logo_id no recibo, a tela do recibo e o PDF) e conferido no navegador por
+# mobile/testes/rodar.mjs (#c=logo). Aqui, o que liga o app ao servidor e o
+# que as lojas olham.
+print("\n-- Logo do motorista no app --")
+_plist_lg = io.open("mobile/ios/App/App/Info.plist", encoding="utf-8").read()
+_manifesto_lg = io.open("mobile/android/app/src/main/AndroidManifest.xml", encoding="utf-8").read()
+_bloco_lg = _html_app[_html_app.index('id="logo-bloco"'):_html_app.index('<form id="form-perfil"')] \
+    if 'id="logo-bloco"' in _html_app and '<form id="form-perfil"' in _html_app else ""
+check("app: o recibo leva o logo_id decidido na emissao", "logo_id: await logoParaEmitir()," in _appjs)
+check("app: o bloco do logo fica em Meus dados, antes e fora do formulario",
+      bool(_bloco_lg) and "<form" not in _bloco_lg and 'id="btn-logo-enviar"' in _bloco_lg
+      and 'for="logo-arquivo"' in _bloco_lg)
+check("app: o bloco do logo nao leva a comprar fora do app (so o link dos Termos)",
+      _re.findall(r'href="([^"]+)"', _bloco_lg) == ["https://www.recibotaxi.com.br/termos#logo-no-recibo"])
+check("app: usa as rotas do logo sob /api/, so com GET e POST (o CORS nao libera outro verbo)",
+      "'/api/logo'" in _appjs and "'/api/logo/remover'" in _appjs
+      and not _re.search(r"method: '(DELETE|PUT|PATCH)'", _appjs))
+check("app: o iPhone explica o uso da camera (sem o texto, 'Tirar foto' fecha o app)",
+      "<key>NSCameraUsageDescription</key>" in _plist_lg)
+check("app: o Android nao pede a camera (o logo vem do seletor de arquivo)",
+      "android.permission.CAMERA" not in _manifesto_lg)
+check("app: o PDF desenha o logo do recibo, a linha do tempo e as linhas legais",
+      "Logotipo enviado pelo motorista." in _pdfjs and "duracaoDaCorrida" in _pdfjs and "dimensoesDoJpeg" in _pdfjs
+      and "Para denunciar este recibo:" in _pdfjs)
+check("app: a ancora dos Termos que o bloco do logo abre existe no site",
+      'id="logo-no-recibo"' in A.app.test_client().get("/termos").get_data(as_text=True))
+
 print("\n-- Data API fechada --")
 with A.get_store().pool.connection() as _conn:
     _sem_rls = [l["relname"] for l in _conn.execute(

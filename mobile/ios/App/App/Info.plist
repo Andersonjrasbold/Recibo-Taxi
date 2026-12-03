@@ -43,6 +43,8 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>O Recibo Táxi só abre a câmera se você escolher tirar uma foto do seu logotipo, em Meus dados, para ele sair nos recibos. Nada é fotografado sem o seu toque.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>O Recibo Táxi não acompanha sua localização em segundo plano. Ela só é usada com o app aberto, para preencher a origem da corrida e estimar o valor.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

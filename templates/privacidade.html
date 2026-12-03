@@ -90,7 +90,7 @@
             <li><strong>Dados profissionais:</strong> país, UF (estado), cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
             <li><strong>Como você chegou até nós:</strong> quando houver, o canal de divulgação do cadastro, ou seja, o código do anúncio ou do link por onde você veio.</li>
             <li><strong>Credenciais:</strong> senha, armazenada apenas como hash criptográfico — nunca em texto legível.</li>
-            <li><strong>Logotipo para os recibos (só no plano Pro):</strong> a imagem que você envia, as medidas dela, a data do envio e do seu aceite das regras e o resultado da nossa análise (aprovado, recusado ou retirado, com o motivo). Guardamos a imagem recodificada, sem os metadados do arquivo original, como o local e o aparelho de uma foto. Se a imagem mostrar você ou outra pessoa, ela é um dado pessoal e aparece nos seus recibos.</li>
+            <li><strong>Logotipo para os recibos (só no plano Pro):</strong> a imagem que você envia, as medidas dela, a data do envio e do seu aceite das regras e a situação dele (no ar, recusado ou retirado, com o motivo). Guardamos a imagem recodificada, sem os metadados do arquivo original, como o local e o aparelho de uma foto. Se a imagem mostrar você ou outra pessoa, ela é um dado pessoal e aparece nos seus recibos.</li>
             <li><strong>Assinatura e pagamentos:</strong> plano contratado, identificadores de cliente e assinatura na Stripe e, quando o pagamento vem de um link enviado pela nossa equipe, o registro de que a venda veio desse link.</li>
             <li><strong>Conta criada pela nossa equipe:</strong> se você pedir, por telefone ou WhatsApp, a nossa equipe cria a conta com os dados que você informar e registra que ela foi criada assim. Você recebe um link pessoal, confere o e-mail e cria a sua senha, confirmando um dado do seu cadastro (no Brasil, os 4 primeiros números do CPF). Enquanto a senha não existe, não mandamos e-mails automáticos para esse endereço.</li>
           </ul>
@@ -226,8 +226,8 @@
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
-                  <td>Mostrar o seu logotipo nos seus recibos (plano Pro) e analisá-lo antes de publicar</td>
-                  <td>A imagem enviada, o seu aceite das regras e o resultado da análise</td>
+                  <td>Mostrar o seu logotipo nos seus recibos (plano Pro) e conferir se ele cumpre as regras</td>
+                  <td>A imagem enviada, o seu aceite das regras e a situação do logotipo</td>
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
@@ -315,10 +315,11 @@
           </p>
 
           <p>
-            <strong>Logotipo do motorista.</strong> Quando o motorista tem um logotipo aprovado, ele aparece
-            no topo do recibo e na prévia do link (a imagem que o WhatsApp mostra ao lado do endereço). A
-            imagem fica num endereço público, que qualquer pessoa com o link do recibo consegue abrir,
-            enquanto o logotipo estiver aprovado. Retirado ou recusado, o endereço deixa de responder.
+            <strong>Logotipo do motorista.</strong> Quando o motorista do plano Pro envia um logotipo, ele
+            aparece no topo do recibo e na prévia do link (a imagem que o WhatsApp mostra ao lado do
+            endereço). A imagem fica num endereço público, que qualquer pessoa com o link do recibo
+            consegue abrir, até o logotipo ser retirado ou recusado; a partir daí, o endereço deixa de
+            responder.
           </p>
           <p>
             <strong>Denunciar este recibo.</strong> Todo recibo tem esse link. Quem denuncia informa o motivo

@@ -423,10 +423,15 @@ O motorista do **Pro** envia o logotipo dele, e o recibo sai com ele no lugar
 da marca do Recibo Táxi (migração 0024; regras de 30/11 e 01/12/2026). Esta é a
 fase do servidor; o app (bloco em "Meus dados" e logo no PDF) vem depois.
 
-- **Análise antes de publicar:** todo envio nasce `em_analise` e só aparece em
-  recibo depois de aprovado em `/admin/logos`. Enquanto espera, vale o logo
-  aprovado anterior, se houver, ou a marca do Recibo Táxi. Recusa e retirada
-  pedem motivo, que vai por e-mail ao motorista.
+- **Entra no ar no envio (desde 02/12/2026):** o logo novo já nasce `aprovado`
+  e vira o atual, com `reviewed_by = 'automático'`. A equipe recebe o e-mail
+  "Logo novo no ar" (`EMAIL_AVISOS`) e confere depois em `/admin/logos`, onde
+  retira o que não puder ficar. A retirada pede motivo, que vai por e-mail ao
+  motorista.
+- **Análise antes de publicar, desligada:** com `LOGO_ANALISE_PREVIA=1` no
+  ambiente, todo envio volta a nascer `em_analise` e só aparece em recibo
+  depois de aprovado em `/admin/logos`. Enquanto espera, vale o logo aprovado
+  anterior, se houver, ou a marca do Recibo Táxi. É a saída se aparecer abuso.
 - **Decidido na emissão:** o recibo guarda o logo que valia (`receipts.logo_id`).
   Fim do Pro: os recibos novos voltam à nossa marca, os antigos ficam e o logo
   fica guardado. Troca de logo: os antigos ficam com o antigo.

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -27,6 +28,19 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- PROTÓTIPO do trajeto (@capgo/background-geolocation). O plugin traz
+             no manifesto dele o servico em primeiro plano do tipo "location",
+             que e o que grava o caminho com o Waze na frente, e dois receivers
+             de geofence (cerca virtual), que o app nao usa. Os receivers saem:
+             um deles acorda o app no boot do aparelho, e a geofence deixa de
+             ser uso aceito de servico em primeiro plano no Play em 27/01/2027. -->
+        <receiver
+            android:name="com.capgo.capacitor_background_geolocation.GeofenceBootReceiver"
+            tools:node="remove" />
+        <receiver
+            android:name="com.capgo.capacitor_background_geolocation.GeofenceBroadcastReceiver"
+            tools:node="remove" />
     </application>
 
     <!-- Permissions -->
@@ -34,14 +48,27 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Corrida: origem do recibo e estimativa do valor, so com o app aberto.
-         Sem ACCESS_BACKGROUND_LOCATION de proposito: o app nao acompanha o
-         trajeto, e essa permissao exigiria declaracao propria no Google Play. -->
+         Sem ACCESS_BACKGROUND_LOCATION de proposito: essa permissao exigiria
+         declaracao propria no Google Play.
+         PROTÓTIPO do trajeto: com a flag TRAJETO_PROTOTIPO ligada, o caminho
+         da corrida e gravado por um servico em primeiro plano do tipo
+         "location", que nasce com o app na tela, num toque do motorista, e
+         para no "Encerrar". Isso dispensa a ACCESS_BACKGROUND_LOCATION; as
+         permissoes FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION,
+         POST_NOTIFICATIONS e WAKE_LOCK vem do manifesto do plugin. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- O plugin (e o WorkManager, que vem com ele) pedem para acordar no boot
+         do aparelho. O app nao grava nada sem a corrida aberta: sai. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
     <!-- Sem GPS o app continua instalavel: a origem e digitada. Sem estas
          linhas, as permissoes acima tornariam a localizacao obrigatoria e o
-         Google Play tiraria do catalogo os aparelhos sem ela. -->
+         Google Play tiraria do catalogo os aparelhos sem ela.
+         ARMADILHA: o manifesto do plugin declara o gps SEM "required", o que
+         vale como obrigatorio, e na mesclagem o obrigatorio vence. O
+         tools:node="replace" faz valer a linha daqui. Conferir sempre no
+         manifesto mesclado (mobile/testes/conferir-manifesto.py). -->
     <uses-feature android:name="android.hardware.location" android:required="false" />
-    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" tools:node="replace" />
     <uses-feature android:name="android.hardware.location.network" android:required="false" />
 </manifest>

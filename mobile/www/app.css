@@ -461,6 +461,73 @@ button:disabled { opacity:.5; }
    e nao no laranja dos avisos de campo. */
 .dica.dica-neutra { color:var(--ambar); font-weight:600; }
 
+/* ── Trajeto pelo GPS (PROTÓTIPO, flag TRAJETO_PROTOTIPO) ───────────────── */
+.trajeto-cartao {
+  margin-top:1.6rem; padding:1.1rem; border-radius:16px;
+  background:var(--coal-soft); border:1px dashed rgba(255,197,49,.4);
+}
+.trajeto-cartao h2 { margin:0 0 .6rem; font-size:1rem; }
+.trajeto-aviso { margin:0 0 .7rem; font-size:.88rem; font-weight:700; color:var(--orange); }
+.trajeto-quadro {
+  border-radius:12px; overflow:hidden;
+  background:rgba(247,245,242,.05); border:1px solid var(--linha);
+}
+.trajeto-quadro svg { display:block; width:100%; height:auto; }
+.trajeto-quadro path { stroke:var(--ambar); stroke-width:3; }
+.trajeto-quadro circle { fill:var(--verde); stroke:var(--coal); stroke-width:2; }
+.trajeto-quadro rect { fill:var(--coral-texto); stroke:var(--coal); stroke-width:2; }
+.trajeto-numeros {
+  display:grid; grid-template-columns:auto 1fr; gap:.3rem .9rem; margin:.8rem 0 .4rem;
+  font-size:.86rem; font-variant-numeric:tabular-nums;
+}
+.trajeto-numeros dt { color:var(--texto-suave); }
+.trajeto-numeros dd { margin:0; font-weight:700; overflow-wrap:anywhere; }
+.trajeto-nota { margin:.6rem 0 0; }
+.trajeto-caixa { margin-top:.7rem; }
+.trajeto-diagnostico { margin-top:.9rem; padding-top:.7rem; border-top:1px solid var(--linha); }
+.trajeto-diagnostico summary { min-height:44px; display:flex; align-items:center; font-size:.86rem; font-weight:700; color:var(--texto-suave); cursor:pointer; }
+
+/* ── Taxímetro do app (flag TRAJETO_PROTOTIPO) ──────────────────────────── */
+.taximetro { margin-top:.9rem; }
+.taximetro-linha { display:flex; align-items:center; justify-content:space-between; gap:1rem; min-height:48px; }
+.taximetro-rotulo { font-weight:800; font-size:.95rem; }
+/* A chave: 52 x 32 de desenho. */
+.chave {
+  flex:0 0 auto; position:relative; width:52px; min-height:32px; height:32px; padding:0; border-radius:16px;
+  background:var(--coal-soft); border:2px solid var(--linha);
+}
+.chave-bola {
+  position:absolute; top:3px; left:3px; width:22px; height:22px; border-radius:50%;
+  background:var(--texto-suave); transition:transform .15s ease-out, background-color .15s ease-out;
+}
+/* O alvo de toque passa do desenho: 68 x 52 em volta da chave de 52 x 32. */
+.chave::after { content:""; position:absolute; inset:-10px -8px; }
+.chave[aria-checked="true"] { background:rgba(255,197,49,.18); border-color:var(--ambar); }
+.chave[aria-checked="true"] .chave-bola { transform:translateX(20px); background:var(--ambar); }
+@media (prefers-reduced-motion: reduce) { .chave-bola { transition:none; } }
+.taximetro-visor {
+  display:grid; gap:.15rem; margin-top:.5rem; padding:1rem 1.1rem; border-radius:16px;
+  background:rgba(255,197,49,.08); border:1px solid rgba(255,197,49,.3);
+}
+.taximetro-visor strong { font-size:2rem; line-height:1.15; color:var(--ambar); font-variant-numeric:tabular-nums; }
+.taximetro-visor small { color:var(--muted); font-size:.84rem; }
+.taximetro-nota { margin:.5rem 0 .9rem; }
+
+/* ── Trajeto no recibo (tela do recibo) ─────────────────────────────────── */
+/* Dentro do cartao claro do recibo: traco na tinta do recibo, sem depender
+   das cores da tela escura. */
+.recibo-mapa { margin:0 0 1.1rem; }
+.recibo-mapa svg {
+  display:block; width:100%; height:auto; border-radius:12px;
+  background:rgba(23,25,29,.05); border:1px solid rgba(23,25,29,.1);
+}
+.recibo-mapa-linha { fill:none; stroke:#1B4FA8; stroke-width:3; stroke-linecap:round; stroke-linejoin:round; }
+.recibo-mapa-saida { fill:var(--ink); }
+.recibo-mapa-chegada { fill:var(--ink); }
+.recibo-mapa-escala { stroke:rgba(23,25,29,.55); stroke-width:1.5; fill:none; }
+.recibo-mapa-escala-texto { font-size:9px; font-weight:700; fill:rgba(23,25,29,.7); }
+.recibo-mapa figcaption { margin-top:.35rem; font-size:.72rem; font-weight:600; color:var(--muted); }
+
 /* ── Caixa (app 1.8) ───────────────────────────────────────────────────── */
 /* Numero de dinheiro sempre com algarismos da mesma largura: na lista, os
    valores de cima e de baixo ficam alinhados e o olho compara de relance. */

@@ -2,6 +2,7 @@
 # Arquiva e envia um build do iOS para a App Store Connect, com trava.
 #
 #   ./mobile/subir_build.sh
+#   TRAJETO=1 ./mobile/subir_build.sh    build de teste interno, com o prototipo do trajeto ligado
 #
 # A trava do meio existe porque build com sonda de teste dentro ja foi enviado
 # duas vezes: uma numa copia duplicada pelo iCloud (builds 6 a 10), outra no
@@ -25,6 +26,14 @@ if pgrep -f xcodebuild > /dev/null; then
 fi
 
 cd "$RAIZ/mobile" && npx --no-install cap sync ios > /dev/null 2>&1
+# PROTÓTIPO do trajeto pelo GPS: so com TRAJETO=1 o build sai com a flag ligada
+# (teste interno, pelo TestFlight). O cap sync acima acabou de copiar o www/
+# com a flag desligada; o script liga so na copia que entra no pacote. Sem
+# TRAJETO=1, este bloco nao faz nada. Build com a flag ligada NAO vai a revisao.
+if [ "${TRAJETO:-}" = "1" ]; then
+  "$RAIZ/mobile/testes/ligar-trajeto.sh" ios
+  echo "-- ATENCAO: build de TESTE, com o prototipo do trajeto LIGADO"
+fi
 cd "$RAIZ/mobile/ios/App"
 rm -rf "$SAIDA" && mkdir -p "$SAIDA"
 

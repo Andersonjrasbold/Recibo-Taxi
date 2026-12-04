@@ -3554,8 +3554,8 @@ window.addEventListener('load', async () => {
       await atualizarSessao(); await espera(400);
       ok('com a imagem ja no aparelho, a sessao seguinte nao baixa de novo', window.__logoPedidos.length === 0, JSON.stringify(window.__logoPedidos));
       await abrirMeusDados();
-      ok('aprovado: o bloco mostra o logo, "Aprovado" e a remocao com a opcao dos ja emitidos',
-         textoDe('logo-chip') === 'Aprovado' && q('logo-chip').classList.contains('logo-chip-ok') && q('logo-previa-img').src.startsWith('data:image/jpeg;base64,')
+      ok('no ar: o bloco mostra o logo, "No ar" e a remocao com a opcao dos ja emitidos',
+         textoDe('logo-chip') === 'No ar' && q('logo-chip').classList.contains('logo-chip-ok') && q('logo-previa-img').src.startsWith('data:image/jpeg;base64,')
          && textoDe('btn-logo-escolher') === 'Trocar imagem' && visivel('logo-remover-area') && visivel('logo-dos-emitidos-linha')
          && textoDe('btn-logo-remover') === 'Remover logo', q('logo-bloco').innerText);
       ok('abrir "Meus dados" com a imagem no aparelho pede so o estado, sem a imagem',
@@ -3700,6 +3700,23 @@ window.addEventListener('load', async () => {
       await abrirMeusDados();
       ok('troca em analise: "Em análise", e os recibos continuam com o logo atual',
          textoDe('logo-chip') === 'Em análise' && textoDe('logo-estado-texto').includes('seu logo atual') && (await logoParaEmitir()) === 'L4');
+      // Sem analise previa (o servidor desde 02/12/2026): o envio ja volta com o
+      // logo novo como atual e com a imagem, e o recibo seguinte ja o leva.
+      window.__logo = aprovado('L4', L1, 660, 172);
+      await abrirMeusDados();
+      ok('o botao de envio nao fala mais em analise', q('btn-logo-enviar').textContent === 'Enviar logo');
+      await escolher(await arquivoDe(920, 240)); q('logo-aceite').checked = true;
+      window.__logoPedidos.length = 0;
+      window.__logoEnvio = { status: 201, corpo: { ...aprovado('L5', L1, 660, 172),
+        mensagem: 'Logo recebido. Ele já sai nos seus recibos novos; os já emitidos continuam como saíram.' } };
+      clicar('btn-logo-enviar'); await espera(900);
+      ok('envio que entra no ar na hora: "No ar", a mensagem do servidor, e o recibo seguinte leva o logo novo sem baixar a imagem de novo',
+         textoDe('logo-chip') === 'No ar' && textoDe('aviso-logo').includes('já sai nos seus recibos novos')
+         && !q('aviso-logo').classList.contains('erro') && (await logoParaEmitir()) === 'L5'
+         && !window.__logoPedidos.includes('GET') && !Guardado.get('logo_previa') && !visivel('btn-logo-enviar'),
+         `${q('logo-bloco').innerText} | ${JSON.stringify(window.__logoPedidos.filter((p) => typeof p === 'string'))} | ${await logoParaEmitir()}`);
+      window.__logoEnvio = null;
+
       // Recusado: o motivo aparece, e da para enviar outro.
       window.__logo = { ...aprovado('L4', L1, 660, 172), recusado: { motivo: 'Parece a marca de outra empresa.', em: '2026-12-01T12:00:00Z' } };
       await abrirMeusDados();
@@ -3743,7 +3760,7 @@ window.addEventListener('load', async () => {
       await abrirMeusDados();
       window.__logoRemover = { status: 503, corpo: { erro: 'indisponivel', mensagem: 'O logo no recibo ainda não está disponível. Tente de novo mais tarde.' } };
       clicar('btn-logo-remover'); await espera(200); clicar('btn-logo-remover'); await espera(700);
-      ok('remocao recusada pelo servidor: avisa e o logo continua', q('aviso-logo').classList.contains('erro') && textoDe('logo-chip') === 'Aprovado'
+      ok('remocao recusada pelo servidor: avisa e o logo continua', q('aviso-logo').classList.contains('erro') && textoDe('logo-chip') === 'No ar'
          && (await logoParaEmitir()) === 'L1', textoDe('aviso-logo'));
 
       // Servidor anterior ao logo (sessao sem a chave): nada muda no aparelho.

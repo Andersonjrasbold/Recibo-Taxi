@@ -29,7 +29,15 @@
             <i class="bi bi-megaphone-fill"></i>
             <div>
               <div class="mb-2">
-                <strong>O que mudou em {{ updated_at }}:</strong> o app ganha o <strong>Caixa</strong>, onde
+                <strong>O que mudou em {{ updated_at }}:</strong> a oferta do plano Pro pelo WhatsApp passa a
+                poder chegar por <strong>mensagem automática do nosso número oficial</strong>, quando você
+                atinge o limite de recibos do plano Grátis. A Meta (WhatsApp Business), que entrega essas
+                mensagens, entra na lista de quem recebe dados (seções 3 e 4). As mensagens automáticas
+                começam em <strong>{{ whatsapp_a_partir }}</strong>. Para não receber, responda "SAIR" ou
+                toque em "Parar ofertas" na própria mensagem.
+              </div>
+              <div class="mb-2">
+                <strong>Em 30 de novembro de 2026:</strong> o app ganha o <strong>Caixa</strong>, onde
                 você lança receitas e despesas e vê quanto ganhou no dia e no mês. Os lançamentos ficam no
                 aparelho, e uma cópia fica guardada no nosso servidor para você não perder o que lançou
                 (seções 2.4, 3 e 6). A origem e o destino das corridas lançadas no Caixa ficam só no
@@ -82,7 +90,7 @@
             <li><strong>Dados profissionais:</strong> país, UF (estado), cidade, moeda dos recibos, placa do veículo, modelo, prefixo do táxi, número do alvará e, se você informar, o nome e o CNPJ da sua cooperativa ou associação de táxi.</li>
             <li><strong>Como você chegou até nós:</strong> quando houver, o canal de divulgação do cadastro, ou seja, o código do anúncio ou do link por onde você veio.</li>
             <li><strong>Credenciais:</strong> senha, armazenada apenas como hash criptográfico — nunca em texto legível.</li>
-            <li><strong>Logotipo para os recibos (só no plano Pro):</strong> a imagem que você envia, as medidas dela, a data do envio e do seu aceite das regras e o resultado da nossa análise (aprovado, recusado ou retirado, com o motivo). Guardamos a imagem recodificada, sem os metadados do arquivo original, como o local e o aparelho de uma foto. Se a imagem mostrar você ou outra pessoa, ela é um dado pessoal e aparece nos seus recibos.</li>
+            <li><strong>Logotipo para os recibos (só no plano Pro):</strong> a imagem que você envia, as medidas dela, a data do envio e do seu aceite das regras e a situação dele (no ar, recusado ou retirado, com o motivo). Guardamos a imagem recodificada, sem os metadados do arquivo original, como o local e o aparelho de uma foto. Se a imagem mostrar você ou outra pessoa, ela é um dado pessoal e aparece nos seus recibos.</li>
             <li><strong>Assinatura e pagamentos:</strong> plano contratado, identificadores de cliente e assinatura na Stripe e, quando o pagamento vem de um link enviado pela nossa equipe, o registro de que a venda veio desse link.</li>
             <li><strong>Conta criada pela nossa equipe:</strong> se você pedir, por telefone ou WhatsApp, a nossa equipe cria a conta com os dados que você informar e registra que ela foi criada assim. Você recebe um link pessoal, confere o e-mail e cria a sua senha, confirmando um dado do seu cadastro (no Brasil, os 4 primeiros números do CPF). Enquanto a senha não existe, não mandamos e-mails automáticos para esse endereço.</li>
           </ul>
@@ -203,7 +211,7 @@
                   <td>Legítimo interesse (art. 7º, IX). Você sai a qualquer momento pelo link no fim de cada e-mail</td>
                 </tr>
                 <tr>
-                  <td>Oferecer o plano Pro por WhatsApp e, a partir de {{ vendas_a_partir }}, também por ligação, pela nossa equipe ou por um representante de vendas contratado por nós (seção 4), enquanto você estiver no plano Grátis</td>
+                  <td>Oferecer o plano Pro por WhatsApp, inclusive por mensagem automática do nosso número oficial quando você atinge o limite de recibos do plano Grátis, e, a partir de {{ vendas_a_partir }}, também por ligação, pela nossa equipe ou por um representante de vendas contratado por nós (seção 4), enquanto você estiver no plano Grátis</td>
                   <td>Nome, WhatsApp, cidade e plano</td>
                   <td>Legítimo interesse (art. 7º, IX). Diga a quem te procurou que não quer mais contato, responda "SAIR" ou peça por suporte@recibotaxi.com.br: marcamos na sua conta e paramos as ofertas por e-mail, WhatsApp e telefone</td>
                 </tr>
@@ -218,8 +226,8 @@
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
-                  <td>Mostrar o seu logotipo nos seus recibos (plano Pro) e analisá-lo antes de publicar</td>
-                  <td>A imagem enviada, o seu aceite das regras e o resultado da análise</td>
+                  <td>Mostrar o seu logotipo nos seus recibos (plano Pro) e conferir se ele cumpre as regras</td>
+                  <td>A imagem enviada, o seu aceite das regras e a situação do logotipo</td>
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
@@ -269,6 +277,10 @@
               interface. Ao carregar uma página, seu navegador se conecta a esses serviços, que
               recebem seu endereço IP e o tipo de navegador. Não enviamos a eles nenhum dado da
               sua conta nem dos seus recibos.</li>
+            <li><strong>Meta (WhatsApp Business)</strong> — entrega as mensagens que mandamos pelo nosso número
+              oficial do WhatsApp. Recebe o seu número de WhatsApp e o conteúdo da mensagem, que leva o seu
+              primeiro nome e o seu link de pagamento. Não recebe CPF, placa, recibos, dados dos passageiros
+              nem lançamentos do Caixa.</li>
             <li><strong>Representante de vendas</strong> (a partir de {{ vendas_a_partir }}) — pessoa ou empresa
               contratada por nós para oferecer o plano Pro por telefone e WhatsApp a quem está no plano
               Grátis. Recebe só nome, WhatsApp, cidade e plano, trabalha sob contrato com dever de sigilo e
@@ -303,10 +315,11 @@
           </p>
 
           <p>
-            <strong>Logotipo do motorista.</strong> Quando o motorista tem um logotipo aprovado, ele aparece
-            no topo do recibo e na prévia do link (a imagem que o WhatsApp mostra ao lado do endereço). A
-            imagem fica num endereço público, que qualquer pessoa com o link do recibo consegue abrir,
-            enquanto o logotipo estiver aprovado. Retirado ou recusado, o endereço deixa de responder.
+            <strong>Logotipo do motorista.</strong> Quando o motorista do plano Pro envia um logotipo, ele
+            aparece no topo do recibo e na prévia do link (a imagem que o WhatsApp mostra ao lado do
+            endereço). A imagem fica num endereço público, que qualquer pessoa com o link do recibo
+            consegue abrir, até o logotipo ser retirado ou recusado; a partir daí, o endereço deixa de
+            responder.
           </p>
           <p>
             <strong>Denunciar este recibo.</strong> Todo recibo tem esse link. Quem denuncia informa o motivo

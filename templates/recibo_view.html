@@ -86,6 +86,34 @@
               </div>
             </li>
           </ol>
+          {# Trajeto: o caminho que o GPS do app do motorista gravou, sem as
+             pontas. O desenho em SVG vem sempre; com a chave do Geoapify, o
+             mapa de ruas entra no lugar dele, e o desenho fica de reserva para
+             quando a imagem nao vier (o script do fim da pagina faz a troca).
+             O "hidden" fica na div: num <svg> ele nao esconde. #}
+          {% if dados.trajeto %}
+          {% set tj = dados.trajeto %}
+          <figure class="receipt-route">
+            {% if tj.mapa_url %}
+            <img class="receipt-route-map" id="receiptRouteMap" src="{{ tj.mapa_url }}"
+                 width="{{ tj.mapa_largura }}" height="{{ tj.mapa_altura }}" decoding="async"
+                 alt="Mapa com o trajeto da corrida, do ponto A ao ponto B">
+            {% endif %}
+            <div class="receipt-route-svg" id="receiptRouteSvg"{% if tj.mapa_url %} hidden{% endif %}>
+              <svg viewBox="0 0 {{ tj.largura }} {{ tj.altura }}" role="img" aria-label="Desenho do trajeto da corrida">
+                <path class="rr-line" d="{{ tj.d }}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle class="rr-start" cx="{{ tj.saida.cx }}" cy="{{ tj.saida.cy }}" r="9"/>
+                <rect class="rr-end" x="{{ tj.chegada.x }}" y="{{ tj.chegada.y }}" width="16" height="16"/>
+                <path class="rr-scale" d="{{ tj.barra.d }}" fill="none"/>
+                <text class="rr-scale-label" x="{{ tj.barra.rotulo_x }}" y="{{ tj.barra.rotulo_y }}">{{ tj.barra.rotulo }}</text>
+              </svg>
+            </div>
+            <figcaption class="receipt-route-caption">
+              <span>{{ tj.legenda }}</span>
+              {% if tj.mapa_creditos %}<span id="receiptRouteCredits">Mapa: {{ tj.mapa_creditos }}</span>{% endif %}
+            </figcaption>
+          </figure>
+          {% endif %}
           {# Distancia e o km que o motorista informou; a duracao sai das duas
              horas. Sem um e sem outro, a faixa nao aparece. #}
           {% if dados.km_display or dados.duracao %}
@@ -329,6 +357,22 @@
         btnCopy.innerHTML = '<i class="bi bi-clipboard-fill"></i>';
       }, 2000);
     });
+  }
+
+  // Mapa do trajeto: se a imagem nao vier (cota do dia, servico fora do ar),
+  // fica o desenho do caminho, e os creditos do mapa saem junto com ele.
+  var mapa = document.getElementById('receiptRouteMap');
+  if (mapa) {
+    var semMapa = function () {
+      mapa.hidden = true;
+      var creditos = document.getElementById('receiptRouteCredits');
+      if (creditos) creditos.hidden = true;
+      var desenho = document.getElementById('receiptRouteSvg');
+      if (desenho) desenho.hidden = false;
+    };
+    mapa.addEventListener('error', semMapa);
+    // A imagem pode ter falhado antes de este script rodar.
+    if (mapa.complete && mapa.naturalWidth === 0) semMapa();
   }
 
   // Imprimir

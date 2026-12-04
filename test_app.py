@@ -7149,6 +7149,475 @@ check("app: o PDF desenha o logo do recibo, a linha do tempo e as linhas legais"
 check("app: a ancora dos Termos que o bloco do logo abre existe no site",
       'id="logo-no-recibo"' in A.app.test_client().get("/termos").get_data(as_text=True))
 
+# -- Trajeto da corrida no recibo (migracao 0025) -----------------------------
+# O app 1.9 grava o caminho pelo GPS e manda o traco com o recibo (campo
+# `trajeto`, polyline de precisao 5, ja sem as pontas). O servidor confere,
+# guarda e desenha na pagina: em SVG, sempre, e num mapa de ruas do Geoapify
+# quando ha chave. Trajeto que nao serve nunca recusa o recibo; a imagem do
+# mapa sai do nosso dominio, fica guardada, e a falha nao; passado o prazo
+# (TRAJETO_DIAS_NA_PAGINA), nada mostra o trajeto. O Geoapify e simulado: sem
+# chave de verdade, a chamada real nao e testada aqui.
+print("\n-- Trajeto da corrida no recibo --")
+import math as _math_tj
+import urllib.error as _urlerr_tj
+from contextlib import contextmanager as _cm_tj
+from PIL import Image as _Img_tj
+
+_suf_tj = os.urandom(3).hex()
+_G_TJ = 111194.93                             # metros por grau de latitude
+_LAT_TJ, _LNG_TJ = -24.9555, -53.4552         # Cascavel
+_K_TJ = _math_tj.cos(_math_tj.radians(_LAT_TJ))
+
+
+def _codificar_tj(pontos):
+    """Polyline de precisao 5: a mesma conta do `codificar` do app (trajeto.js)."""
+    def _um(v):
+        n = ~(v << 1) if v < 0 else v << 1
+        s = ""
+        while n >= 0x20:
+            s += chr((0x20 | (n & 0x1F)) + 63)
+            n >>= 5
+        return s + chr(n + 63)
+    saida, ant_lat, ant_lng = "", 0, 0
+    for lat, lng in pontos:
+        la, ln = round(lat * 1e5), round(lng * 1e5)
+        saida += _um(la - ant_lat) + _um(ln - ant_lng)
+        ant_lat, ant_lng = la, ln
+    return saida
+
+
+def _caminho_tj(n=40, passo=60.0):
+    """n pontos a cada `passo` metros para o norte, com uma curva suave para o leste."""
+    return [(_LAT_TJ + i * passo / _G_TJ, _LNG_TJ + _math_tj.sin(i / 8) * 120 / (_G_TJ * _K_TJ)) for i in range(n)]
+
+
+# -- As contas, sem banco --
+_pts_tj = _caminho_tj()
+_poli_tj = _codificar_tj(_pts_tj)
+_dec_tj = A.decodificar_trajeto(_poli_tj)
+check("trajeto: decodifica o polyline do app, ponto a ponto",
+      _dec_tj is not None and len(_dec_tj) == len(_pts_tj)
+      and all(abs(a[0] - b[0]) < 1.1e-5 and abs(a[1] - b[1]) < 1.1e-5 for a, b in zip(_dec_tj, _pts_tj)))
+check("trajeto: decodifica o exemplo da documentacao do formato",
+      A.decodificar_trajeto("_p~iF~ps|U_ulLnnqC_mqNvxq`@") == [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)])
+check("trajeto: o traco bom passa na conferencia e e guardado como veio", A.trajeto_valido(_poli_tj) == _poli_tj)
+check("trajeto: 600 pontos (o teto) ainda passam",
+      A.trajeto_valido(_codificar_tj(_caminho_tj(A.TRAJETO_PONTOS_MAX, 20))) is not None)
+_ruins_tj = {
+    "lista": [1, 2], "numero": 12345, "verdadeiro": True, "objeto": {"a": 1},
+    "fora do alfabeto (espaco)": _poli_tj[:20] + " " + _poli_tj[20:],
+    "fora do alfabeto (acento)": "é" + _poli_tj,
+    "fora do alfabeto (marcacao)": "<script>alert(1)</script>",
+    "longo demais": "?" * (A.TRAJETO_TEXTO_MAX + 1),
+    "um ponto so": _codificar_tj(_pts_tj[:1]),
+    "pontos demais": _codificar_tj(_caminho_tj(A.TRAJETO_PONTOS_MAX + 1, 20)),
+    "curto demais (40 m)": _codificar_tj(_caminho_tj(3, 20)),
+    "comprido demais (333 km)": _codificar_tj([(_LAT_TJ, _LNG_TJ), (_LAT_TJ + 3, _LNG_TJ)]),
+    "latitude fora do mapa": _codificar_tj([(95.0, 10.0), (95.01, 10.0)]),
+    "numero cortado no meio": _poli_tj + "_",
+    "latitude sem a longitude": _poli_tj + "?",
+}
+check("trajeto: o que nao serve e recusado na conferencia",
+      all(A.trajeto_valido(v) is None for v in _ruins_tj.values()) and A.trajeto_valido(None) is None
+      and A.trajeto_valido("") is None,
+      str([k for k, v in _ruins_tj.items() if A.trajeto_valido(v) is not None]))
+check("trajeto: o maior traco aceito cabe no que o Geoapify recebe (10.000 caracteres por geometria)",
+      A.TRAJETO_TEXTO_MAX <= 10000)
+
+# 1 km para o norte e depois 1 km para o leste.
+_L_tj = [(_LAT_TJ, _LNG_TJ), (_LAT_TJ + 1000 / _G_TJ, _LNG_TJ),
+         (_LAT_TJ + 1000 / _G_TJ, _LNG_TJ + 1000 / (_G_TJ * _K_TJ))]
+_des_tj = A.desenho_do_trajeto(_L_tj)
+_nums_tj = [float(n) for n in _re.findall(r"-?\d+(?:\.\d+)?", _des_tj["d"])]
+_xy_tj = list(zip(_nums_tj[0::2], _nums_tj[1::2]))
+check("desenho: o norte fica para cima e o leste para a direita",
+      len(_xy_tj) == 3 and _xy_tj[1][1] < _xy_tj[0][1] and abs(_xy_tj[1][0] - _xy_tj[0][0]) < 0.6
+      and _xy_tj[2][0] > _xy_tj[1][0] and abs(_xy_tj[2][1] - _xy_tj[1][1]) < 0.6, _des_tj["d"])
+check("desenho: a mesma escala nos dois eixos (1 km para o norte mede o mesmo que 1 km para o leste)",
+      abs((_xy_tj[0][1] - _xy_tj[1][1]) - (_xy_tj[2][0] - _xy_tj[1][0])) < 1.5, _des_tj["d"])
+check("desenho: cabe no quadro, com a margem",
+      (_des_tj["largura"], _des_tj["altura"]) == (640, 360)
+      and all(29.9 <= x <= 610.1 and 29.9 <= y <= 330.1 for x, y in _xy_tj), _des_tj["d"])
+check("desenho: bolinha na saida e quadrado na chegada, nas pontas do traco",
+      (float(_des_tj["saida"]["cx"]), float(_des_tj["saida"]["cy"])) == _xy_tj[0]
+      and abs(float(_des_tj["chegada"]["x"]) + 8 - _xy_tj[-1][0]) < 0.11
+      and abs(float(_des_tj["chegada"]["y"]) + 8 - _xy_tj[-1][1]) < 0.11, str(_des_tj))
+# 1 km ocupa 286 pixels (a altura manda): a maior barra redonda num quarto da largura e a de 500 m.
+check("desenho: a barra de escala e um comprimento redondo e vale o que diz",
+      _des_tj["barra"]["rotulo"] == "500 m" and " h143 " in _des_tj["barra"]["d"], str(_des_tj["barra"]))
+check("desenho: o traco e as marcas ficam acima da faixa da barra de escala",
+      max(y for _, y in _xy_tj) + 9 < 360 - 18, str(_xy_tj))
+check("desenho: sem dois pontos nao ha desenho", A.desenho_do_trajeto(_L_tj[:1]) is None and A.desenho_do_trajeto([]) is None)
+
+# -- A emissao pela API do app --
+_ctj = A.app.test_client()
+_email_tj = f"trajeto-{_suf_tj}@teste.invalid"
+_r = _ctj.post("/api/cadastro", json={
+    "nome_completo": "Trajeto Teste", "email": _email_tj, "senha": "senha12345",
+    "whatsapp": "(45) 99888-7777", "cpf": "52998224725", "cidade": "Cascavel", "placa": "TRJ1234"})
+_cab_tj = {"Authorization": f"Bearer {_r.get_json().get('access_token', '') if _r.status_code == 201 else ''}"}
+_uid_tj = (A.get_store().get_user_by_email(_email_tj) or {}).get("_id", "")
+A.get_store().update_user(_uid_tj, {"plan": "pro"})      # sem o teto de 6 recibos do Gratis
+
+
+def _rid_tj():
+    # Codigo novo a cada execucao: o teto de tentativas do mapa e por recibo e por dia.
+    return os.urandom(7).hex().upper()
+
+
+def _emitir_tj(rid, cliente=None, cab=None, **extra):
+    return (cliente or _ctj).post("/api/recibos", headers=cab or _cab_tj, json={
+        "rid": rid, "passageiro": "Passageiro", "data": "2026-12-01", "hora": "10:00", "hora_fim": "10:25",
+        "origem": "A", "destino": "B", "valor": "10", "via_corrida": True, **extra})
+
+
+def _traco_tj(rid):
+    with A.get_store().pool.connection() as _conn:
+        _l = _conn.execute("select route_polyline from public.receipts where rid = %s", (rid,)).fetchone()
+    return _l["route_polyline"] if _l else "sem recibo"
+
+
+def _mapa_guardado_tj(rid):
+    with A.get_store().pool.connection() as _conn:
+        _l = _conn.execute(
+            "select width, height, octet_length(jpeg) as bytes from public.receipt_maps where rid = %s", (rid,)).fetchone()
+    return (_l["width"], _l["height"], _l["bytes"]) if _l else None
+
+
+def _envelhecer_tj(rid, dias):
+    with A.get_store().pool.connection() as _conn:
+        _conn.execute("update public.receipts set created_at = now() - make_interval(days => %s) where rid = %s",
+                      (dias, rid))
+
+
+def _bloco_tj(pagina):
+    ini = pagina.find('<figure class="receipt-route"')
+    return pagina[ini:pagina.find("</figure>", ini)] if ini >= 0 else ""
+
+
+_rid1_tj = _rid_tj()
+_r = _emitir_tj(_rid1_tj, trajeto=_poli_tj, km="2,3")
+check("emissao: o recibo com trajeto e aceito e o traco fica guardado",
+      _r.status_code == 201 and _traco_tj(_rid1_tj) == _poli_tj, f"{_r.status_code} {_r.get_json()}")
+_r = _emitir_tj(_rid1_tj, trajeto=_codificar_tj(_caminho_tj(20, 80)), km="2,3")
+check("emissao: o reenvio da fila continua idempotente e nao troca o traco",
+      _r.status_code == 200 and _traco_tj(_rid1_tj) == _poli_tj, f"{_r.status_code} {_traco_tj(_rid1_tj)[:20]}")
+_aceitos_tj = {}
+for _nome_tj, _valor_tj in {**_ruins_tj, "nulo": None, "vazio": ""}.items():
+    _rid_n_tj = _rid_tj()
+    _aceitos_tj[_nome_tj] = (_emitir_tj(_rid_n_tj, trajeto=_valor_tj).status_code, _traco_tj(_rid_n_tj))
+check("emissao: trajeto que nao serve nunca recusa o recibo, que sai sem o traco",
+      all(v == (201, None) for v in _aceitos_tj.values()),
+      str({k: v for k, v in _aceitos_tj.items() if v != (201, None)}))
+_rid0_tj = _rid_tj()
+_r = _emitir_tj(_rid0_tj)
+check("emissao: recibo sem o campo sai sem traco", _r.status_code == 201 and _traco_tj(_rid0_tj) is None)
+
+_chave_antes_tj = os.environ.pop("GEOAPIFY_API_KEY", None)
+_enviar_real_tj = A._enviar_ao_geoapify
+_teto_real_tj = A.MAPAS_POR_DIA
+_chamadas_tj = []
+_resposta_tj = {"modo": "ok"}
+_saida_tj = io.BytesIO()
+_Img_tj.new("RGB", (1280, 720), (203, 221, 238)).save(_saida_tj, "JPEG", quality=60)
+_jpeg_tj = _saida_tj.getvalue()
+_saida_tj = io.BytesIO()
+_Img_tj.new("RGB", (64, 36), (203, 221, 238)).save(_saida_tj, "PNG")
+_png_tj = _saida_tj.getvalue()
+
+
+def _geoapify_falso_tj(pedido):
+    """No lugar da rede: anota o pedido e responde como o Geoapify responderia."""
+    _chamadas_tj.append(pedido)
+    if _resposta_tj["modo"] == "429":
+        raise _urlerr_tj.HTTPError(pedido.full_url, 429, "Too Many Requests", {}, io.BytesIO(b'{"statusCode":429}'))
+    if _resposta_tj["modo"] == "prazo":
+        raise TimeoutError("o servico demorou")
+    if _resposta_tj["modo"] == "json":
+        return b'{"statusCode": 400, "error": "Bad Request", "message": "invalido"}'
+    return _jpeg_tj
+
+
+_pub_tj = A.app.test_client()         # visitante com o link do recibo, sem sessao
+try:
+    # -- A pagina, sem chave do mapa: so o desenho --
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj}")
+    _pg_tj = _r.get_data(as_text=True)
+    _bl_tj = _bloco_tj(_pg_tj)
+    check("pagina: o recibo com trajeto mostra o desenho logo depois da linha do tempo",
+          _r.status_code == 200 and bool(_bl_tj)
+          and 0 < _pg_tj.find('class="receipt-timeline"') < _pg_tj.find('<figure class="receipt-route"')
+          < _pg_tj.find('class="receipt-stats"'))
+    check("pagina: sem chave do mapa, o desenho e um SVG a vista (traco, bolinha, quadrado e escala), sem imagem",
+          "<svg" in _bl_tj and 'class="rr-line"' in _bl_tj and 'class="rr-start"' in _bl_tj and 'class="rr-end"' in _bl_tj
+          and 'class="rr-scale-label"' in _bl_tj and "<img" not in _bl_tj and " hidden" not in _bl_tj
+          and "mapa.jpg" not in _pg_tj, _bl_tj[:400])
+    check("pagina: a legenda diz de onde vem o trajeto, que e aproximado e que as pontas nao aparecem",
+          A.TRAJETO_LEGENDA in _bl_tj and A.TRAJETO_LEGENDA == "Trajeto registrado pelo GPS do aplicativo do motorista. "
+          "É aproximado, e o começo e o fim do caminho não aparecem.", _bl_tj[-300:])
+    check("pagina: sem chave, nada do Geoapify nem dos creditos do mapa",
+          "Geoapify" not in _pg_tj and "OpenStreetMap" not in _pg_tj)
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj}/mapa.jpg")
+    check("mapa: sem chave a imagem responde 404, e o 'nao deu' nao fica em cache",
+          _r.status_code == 404 and _r.headers.get("Cache-Control") == "no-store", f"{_r.status_code} {_r.headers.get('Cache-Control')}")
+    check("pagina: recibo sem trajeto nao ganha o bloco",
+          "receipt-route" not in _pub_tj.get(f"/recibo/{_rid0_tj}").get_data(as_text=True))
+
+    # -- Com chave: a imagem do nosso dominio, o SVG de reserva --
+    os.environ["GEOAPIFY_API_KEY"] = "chave-de-teste-tj"
+    A._enviar_ao_geoapify = _geoapify_falso_tj
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj}")
+    _pg_tj = _r.get_data(as_text=True)
+    _bl_tj = _bloco_tj(_pg_tj)
+    check("pagina: com chave, a imagem do mapa vem do nosso dominio e o SVG fica de reserva, escondido",
+          f'src="/recibo/{_rid1_tj}/mapa.jpg"' in _bl_tj and 'id="receiptRouteSvg" hidden' in _bl_tj
+          and "<svg" in _bl_tj and 'width="640"' in _bl_tj and 'height="360"' in _bl_tj, _bl_tj[:500])
+    check("pagina: com o mapa, os creditos exigidos aparecem embaixo dele",
+          all(t in _bl_tj for t in ("© OpenStreetMap contributors", "© OpenMapTiles", "Powered by Geoapify")), _bl_tj[-300:])
+    check("pagina: a CSP nao muda (imagem so do proprio dominio) e nem a chave nem o endereco do Geoapify vao ao navegador",
+          "img-src 'self' data:;" in _r.headers.get("Content-Security-Policy", "")
+          and "chave-de-teste-tj" not in _pg_tj and "maps.geoapify.com" not in _pg_tj)
+    check("pagina: abrir o recibo nao pede o mapa (quem pede e a imagem)", _chamadas_tj == [])
+    check("pagina: o script troca a imagem pelo desenho se ela nao vier",
+          "getElementById('receiptRouteMap')" in _pg_tj and "addEventListener('error', semMapa)" in _pg_tj
+          and "naturalWidth === 0" in _pg_tj)
+
+    # -- O pedido ao Geoapify, como a documentacao de 03/12/2026 descreve --
+    _ped_tj = A.montar_pedido_do_mapa(_poli_tj, _dec_tj, "chave-x")
+    _corpo_tj = json.loads(_ped_tj.data)
+    _area_tj = _corpo_tj["area"]["value"]
+    check("geoapify: POST em JSON, com a chave no cabecalho e fora do endereco e do corpo",
+          _ped_tj.get_method() == "POST" and _ped_tj.full_url == "https://maps.geoapify.com/v1/staticmap"
+          and _ped_tj.get_header("X-api-key") == "chave-x" and _ped_tj.get_header("Content-type") == "application/json"
+          and b"chave-x" not in _ped_tj.data)
+    check("geoapify: o traco vai como polyline5, igual ao que o app mandou, e a resposta pedida e JPEG",
+          _corpo_tj["format"] == "jpeg" and len(_corpo_tj["geometries"]) == 1
+          and _corpo_tj["geometries"][0]["type"] == "polyline5" and _corpo_tj["geometries"][0]["value"] == _poli_tj)
+    check("geoapify: tamanho e estilo dentro do que a API aceita",
+          _corpo_tj["scaleFactor"] in (1, 2) and (_corpo_tj["width"], _corpo_tj["height"]) == (640, 360)
+          and _corpo_tj["style"] in ("osm-bright", "osm-bright-grey", "osm-bright-smooth", "osm-carto", "osm-liberty",
+                                     "positron", "klokantech-basic", "toner-grey"))
+    check("geoapify: uma marca em cada ponta do traco (A e B), e a area cobre o traco inteiro, com folga",
+          [(m["lat"], m["lon"], m["text"]) for m in _corpo_tj["markers"]]
+          == [(_dec_tj[0][0], _dec_tj[0][1], "A"), (_dec_tj[-1][0], _dec_tj[-1][1], "B")]
+          and _corpo_tj["area"]["type"] == "rect"
+          and all(_area_tj["lat2"] < lat < _area_tj["lat1"] and _area_tj["lon1"] < lng < _area_tj["lon2"] for lat, lng in _dec_tj),
+          str(_corpo_tj["area"]))
+    check("geoapify: so o traco vai (nada do recibo, do motorista ou do passageiro)",
+          set(_corpo_tj) == {"style", "width", "height", "scaleFactor", "format", "lang", "area", "geometries", "markers"}
+          and _rid1_tj not in _ped_tj.data.decode() and "Trajeto Teste" not in _ped_tj.data.decode())
+
+    # -- A imagem: pedida uma vez, guardada, e servida do nosso dominio --
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj}/mapa.jpg")
+    check("mapa: a primeira abertura pede ao Geoapify e devolve o JPEG",
+          _r.status_code == 200 and _r.mimetype == "image/jpeg" and _r.get_data() == _jpeg_tj and len(_chamadas_tj) == 1,
+          f"{_r.status_code} {_r.mimetype} {len(_chamadas_tj)}")
+    check("mapa: o pedido que saiu leva a chave do ambiente e o traco deste recibo",
+          len(_chamadas_tj) == 1 and _chamadas_tj[0].get_header("X-api-key") == "chave-de-teste-tj"
+          and json.loads(_chamadas_tj[0].data)["geometries"][0]["value"] == _poli_tj)
+    check("mapa: a imagem fica guardada com as medidas dela", _mapa_guardado_tj(_rid1_tj) == (1280, 720, len(_jpeg_tj)),
+          str(_mapa_guardado_tj(_rid1_tj)))
+    _etag_tj = _r.headers.get("ETag", "")
+    check("mapa: sem cache imutavel, e a imagem pede para nao ser indexada",
+          _r.headers.get("Cache-Control") == "public, no-cache" and bool(_etag_tj)
+          and _r.headers.get("X-Robots-Tag") == "noindex, nofollow", str(dict(_r.headers)))
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj.lower()}/mapa.jpg")
+    check("mapa: a segunda abertura sai do que esta guardado, sem pedir de novo (e o codigo vale em minusculas)",
+          _r.status_code == 200 and _r.get_data() == _jpeg_tj and len(_chamadas_tj) == 1, f"{_r.status_code} {len(_chamadas_tj)}")
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj}/mapa.jpg", headers={"If-None-Match": _etag_tj})
+    check("mapa: com o ETag igual responde 304", _r.status_code == 304 and len(_chamadas_tj) == 1, str(_r.status_code))
+    _r404_tj = [_pub_tj.get(f"/recibo/{c}/mapa.jpg").status_code for c in (_rid0_tj, "F" * 14, "XYZ", _rid_tj())]
+    check("mapa: recibo sem trajeto, codigo que nao existe e codigo malformado respondem 404, sem pedir nada",
+          _r404_tj == [404] * 4 and len(_chamadas_tj) == 1, f"{_r404_tj} {len(_chamadas_tj)}")
+    check("mapa: so JPEG inteiro entra no cache (PNG, JSON de erro, vazio e imagem cortada ficam de fora)",
+          A._jpeg_conferido(_jpeg_tj)["largura"] == 1280 and A._jpeg_conferido(_png_tj) is None
+          and A._jpeg_conferido(b'{"statusCode":401}') is None and A._jpeg_conferido(b"") is None
+          and A._jpeg_conferido(None) is None and A._jpeg_conferido(_jpeg_tj[:len(_jpeg_tj) // 2]) is None)
+
+    # -- A falha nao fica guardada, e o mesmo recibo nao insiste o dia todo --
+    _rid2_tj = _rid_tj()
+    _emitir_tj(_rid2_tj, trajeto=_poli_tj)
+    _antes_tj, _falhas_tj = len(_chamadas_tj), []
+    for _modo_tj in ("429", "prazo", "json"):
+        _resposta_tj["modo"] = _modo_tj
+        _r = _pub_tj.get(f"/recibo/{_rid2_tj}/mapa.jpg")
+        _falhas_tj.append((_r.status_code, _r.headers.get("Cache-Control"), _mapa_guardado_tj(_rid2_tj)))
+    check("mapa: recusa (429), demora e erro em JSON viram 404 sem cache, e nada e guardado",
+          _falhas_tj == [(404, "no-store", None)] * 3 and len(_chamadas_tj) == _antes_tj + 3, f"{_falhas_tj} {len(_chamadas_tj) - _antes_tj}")
+    _resposta_tj["modo"] = "ok"
+    _r = _pub_tj.get(f"/recibo/{_rid2_tj}/mapa.jpg")
+    check(f"mapa: depois de {A.MAPA_TENTATIVAS_POR_RECIBO} tentativas no dia, o mesmo recibo nao pede de novo",
+          A.MAPA_TENTATIVAS_POR_RECIBO == 3 and _r.status_code == 404 and len(_chamadas_tj) == _antes_tj + 3,
+          f"{_r.status_code} {len(_chamadas_tj) - _antes_tj}")
+    A.get_store().reset_counter(f"mapa:{_rid2_tj}:{A.today_br()}")       # "no dia seguinte"
+    _r = _pub_tj.get(f"/recibo/{_rid2_tj}/mapa.jpg")
+    check("mapa: a falha nao ficou guardada: na tentativa seguinte o mapa vem e fica",
+          _r.status_code == 200 and _r.get_data() == _jpeg_tj and _mapa_guardado_tj(_rid2_tj) == (1280, 720, len(_jpeg_tj)),
+          f"{_r.status_code} {_mapa_guardado_tj(_rid2_tj)}")
+    _rid3_tj = _rid_tj()
+    _emitir_tj(_rid3_tj, trajeto=_poli_tj)
+    _antes_tj = len(_chamadas_tj)
+    A.MAPAS_POR_DIA = 0
+    _r = _pub_tj.get(f"/recibo/{_rid3_tj}/mapa.jpg")
+    A.MAPAS_POR_DIA = _teto_real_tj
+    check("mapa: com o teto global do dia atingido, nao pede ao Geoapify (a pagina fica com o desenho)",
+          _r.status_code == 404 and len(_chamadas_tj) == _antes_tj and _mapa_guardado_tj(_rid3_tj) is None,
+          f"{_r.status_code} {len(_chamadas_tj) - _antes_tj}")
+
+    # -- A rota do app: so o dono --
+    _r = _ctj.get(f"/api/trajeto/{_rid1_tj}/mapa", headers=_cab_tj)
+    _j_tj = _r.get_json() or {}
+    check("api: o dono recebe o mapa do proprio recibo em base64, com as medidas",
+          _r.status_code == 200 and base64.b64decode(_j_tj.get("jpeg_base64", "")) == _jpeg_tj
+          and (_j_tj.get("largura"), _j_tj.get("altura")) == (1280, 720), f"{_r.status_code} {list(_j_tj)}")
+    _co_tj = A.app.test_client()
+    _r = _co_tj.post("/api/cadastro", json={
+        "nome_completo": "Outro Trajeto", "email": f"trajeto-outro-{_suf_tj}@teste.invalid", "senha": "senha12345",
+        "whatsapp": "(45) 99888-6666", "cpf": "52998224725", "cidade": "Cascavel", "placa": "TRJ5678"})
+    _cabo_tj = {"Authorization": f"Bearer {_r.get_json().get('access_token', '') if _r.status_code == 201 else ''}"}
+    _r = _co_tj.get(f"/api/trajeto/{_rid1_tj}/mapa", headers=_cabo_tj)
+    check("api: o mapa do recibo de outro motorista responde 404, como recibo que nao existe",
+          _r.status_code == 404 and (_r.get_json() or {}).get("erro") == "nao_encontrado"
+          and _co_tj.get(f"/api/trajeto/{'F' * 14}/mapa", headers=_cabo_tj).status_code == 404, str(_r.status_code))
+    check("api: sem sessao, 401", A.app.test_client().get(f"/api/trajeto/{_rid1_tj}/mapa").status_code == 401)
+    _r = _ctj.get(f"/api/trajeto/{_rid0_tj}/mapa", headers=_cab_tj)
+    check("api: recibo do dono sem trajeto responde 404 (sem_mapa)",
+          _r.status_code == 404 and (_r.get_json() or {}).get("erro") == "sem_mapa", f"{_r.status_code} {_r.get_json()}")
+    check("api: a rota fica fora de /api/recibos (a Politica diz que o app nao busca recibos no servidor)",
+          "/api/trajeto/<rid>/mapa" in [r.rule for r in A.app.url_map.iter_rules()]
+          and not [r.rule for r in A.app.url_map.iter_rules()
+                   if r.rule.startswith("/api/") and "recibo" in r.rule and "GET" in (r.methods or ())])
+
+    # -- O prazo: depois dele, nada mostra o trajeto --
+    _envelhecer_tj(_rid1_tj, A.TRAJETO_DIAS_NA_PAGINA - 1)
+    check("prazo: no ultimo dia a pagina ainda mostra o trajeto",
+          bool(_bloco_tj(_pub_tj.get(f"/recibo/{_rid1_tj}").get_data(as_text=True))))
+    _envelhecer_tj(_rid1_tj, A.TRAJETO_DIAS_NA_PAGINA + 1)
+    _r = _pub_tj.get(f"/recibo/{_rid1_tj}")
+    check(f"prazo: passados {A.TRAJETO_DIAS_NA_PAGINA} dias da emissao, a pagina abre sem o trajeto",
+          A.TRAJETO_DIAS_NA_PAGINA == 90 and _r.status_code == 200 and "receipt-route" not in _r.get_data(as_text=True)
+          and "mapa.jpg" not in _r.get_data(as_text=True))
+    check("prazo: a imagem e a rota do app tambem param, mesmo com o mapa ainda guardado",
+          _mapa_guardado_tj(_rid1_tj) is not None and _pub_tj.get(f"/recibo/{_rid1_tj}/mapa.jpg").status_code == 404
+          and _ctj.get(f"/api/trajeto/{_rid1_tj}/mapa", headers=_cab_tj).status_code == 404)
+    _removidos_tj = A.limpar_mapas_vencidos()
+    check("limpeza: a imagem do recibo fora do prazo e apagada, e a do recibo no prazo fica",
+          _removidos_tj >= 1 and _mapa_guardado_tj(_rid1_tj) is None and _mapa_guardado_tj(_rid2_tj) is not None,
+          f"{_removidos_tj} {_mapa_guardado_tj(_rid1_tj)} {_mapa_guardado_tj(_rid2_tj)}")
+    check("prazo: o traco continua guardado com o recibo (so deixa de aparecer)", _traco_tj(_rid1_tj) == _poli_tj)
+    os.environ["CRON_SECRET"] = "segredo-de-teste"
+    _limpar_real_tj = A.limpar_mapas_vencidos
+
+    def _limpar_sem_tabela_tj():
+        raise A.psycopg.errors.UndefinedTable('relation "public.receipt_maps" does not exist')
+
+    try:
+        _r = c0.get("/tarefas/limpeza", headers={"Authorization": "Bearer segredo-de-teste"})
+        A.limpar_mapas_vencidos = _limpar_sem_tabela_tj
+        _r2 = c0.get("/tarefas/limpeza", headers={"Authorization": "Bearer segredo-de-teste"})
+    finally:
+        A.limpar_mapas_vencidos = _limpar_real_tj
+        os.environ.pop("CRON_SECRET", None)
+    check("limpeza: a rotina diaria apaga os mapas vencidos, e sem a tabela (0025 por aplicar) segue sem erro",
+          _r.status_code == 200 and (_r.get_json() or {}).get("mapas_removidos") == 0
+          and _r2.status_code == 200 and (_r2.get_json() or {}).get("mapas_removidos") == 0,
+          f"{_r.status_code} {_r.get_json()} {_r2.status_code}")
+
+    # -- Banco ainda sem a migracao 0025: o recibo e aceito e sai sem o trajeto --
+    class _SemAMigracao_tj:
+        """A conexao de verdade, menos a coluna e a tabela novas: o erro que o
+        Postgres daria sem a migracao."""
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *a, **k):
+            if "route_polyline" in sql or "receipt_maps" in sql:
+                raise A.psycopg.errors.UndefinedColumn('column "route_polyline" does not exist')
+            return self._conn.execute(sql, *a, **k)
+
+        def __getattr__(self, nome):
+            return getattr(self._conn, nome)
+
+    _pool_tj = A.get_store().pool
+    _conexao_real_tj = _pool_tj.connection
+
+    @_cm_tj
+    def _conexao_sem_migracao_tj(*a, **k):
+        with _conexao_real_tj(*a, **k) as _conn:
+            yield _SemAMigracao_tj(_conn)
+
+    _rid4_tj = _rid_tj()
+    _pool_tj.connection = _conexao_sem_migracao_tj
+    try:
+        _r = _emitir_tj(_rid4_tj, trajeto=_poli_tj)
+        _pg4_tj = _pub_tj.get(f"/recibo/{_rid4_tj}")
+        _m4_tj = _pub_tj.get(f"/recibo/{_rid4_tj}/mapa.jpg")
+        _a4_tj = _ctj.get(f"/api/trajeto/{_rid4_tj}/mapa", headers=_cab_tj)
+    finally:
+        del _pool_tj.connection           # volta o metodo da classe
+    check("sem a migracao 0025: o recibo com trajeto e aceito, e a pagina abre sem o trajeto e sem erro",
+          _r.status_code == 201 and _pg4_tj.status_code == 200 and "receipt-route" not in _pg4_tj.get_data(as_text=True)
+          and _m4_tj.status_code == 404 and _a4_tj.status_code == 404 and _traco_tj(_rid4_tj) is None,
+          f"{_r.status_code} {_pg4_tj.status_code} {_m4_tj.status_code} {_a4_tj.status_code} {_traco_tj(_rid4_tj)}")
+
+    # -- Excluir a conta leva o recibo, o traco e a imagem --
+    _cx_tj = A.app.test_client()
+    _r = _cx_tj.post("/api/cadastro", json={
+        "nome_completo": "Trajeto Excluir", "email": f"trajeto-exc-{_suf_tj}@teste.invalid", "senha": "senha12345",
+        "whatsapp": "(45) 99888-5555", "cpf": "52998224725", "cidade": "Cascavel", "placa": "TRJ9012"})
+    _cabx_tj = {"Authorization": f"Bearer {_r.get_json().get('access_token', '') if _r.status_code == 201 else ''}"}
+    _ridx_tj = _rid_tj()
+    _emitir_tj(_ridx_tj, cliente=_cx_tj, cab=_cabx_tj, trajeto=_poli_tj)
+    _pub_tj.get(f"/recibo/{_ridx_tj}/mapa.jpg")
+    _antes_exc_tj = (_traco_tj(_ridx_tj), _mapa_guardado_tj(_ridx_tj) is not None)
+    _r = _cx_tj.post("/api/excluir-conta", headers=_cabx_tj, json={"senha": "senha12345"})
+    check("exclusao: apagar a conta leva o recibo, o traco e a imagem do mapa",
+          _antes_exc_tj == (_poli_tj, True) and _r.status_code == 200 and _traco_tj(_ridx_tj) == "sem recibo"
+          and _mapa_guardado_tj(_ridx_tj) is None, f"{_antes_exc_tj} {_r.status_code} {_traco_tj(_ridx_tj)}")
+finally:
+    A._enviar_ao_geoapify = _enviar_real_tj
+    A.MAPAS_POR_DIA = _teto_real_tj
+    if _chave_antes_tj is None:
+        os.environ.pop("GEOAPIFY_API_KEY", None)
+    else:
+        os.environ["GEOAPIFY_API_KEY"] = _chave_antes_tj
+
+# -- Os textos: o que a Politica e os Termos passam a dizer --
+_pol_tj = " ".join(A.app.test_client().get("/privacidade").get_data(as_text=True).split())
+_ter_tj = " ".join(A.app.test_client().get("/termos").get_data(as_text=True).split())
+check("politica 2.3: o caminho e gravado so com corrida aberta, a partir da versao 1.9, e fica no aparelho",
+      "Caminho da corrida (a partir da versão 1.9 do app):" in _pol_tj
+      and "Sem corrida aberta, o app não usa a localização" in _pol_tj and "O caminho gravado fica no aparelho" in _pol_tj)
+check("politica 2.3: o traco so vai ao servidor com a caixa marcada, e sem as pontas",
+      'a caixa "Mostrar o trajeto no recibo" vem marcada, e você pode desmarcá-la' in _pol_tj
+      and "já sem um trecho de 200 a 400 metros no começo e outro no fim" in _pol_tj
+      and "Com a caixa desmarcada, ou se você encerrar a corrida sem gerar recibo, o caminho fica só no aparelho" in _pol_tj)
+check("politica 2.6: nao promete mais que o app nao registra o caminho, e diz quando ele usa a localizacao",
+      "nem registra o caminho da corrida" not in _pol_tj and "não usa a localização em segundo plano" not in _pol_tj
+      and "o app só usa a localização enquanto uma corrida está aberta (seção 2.3), e nunca sem corrida" in _pol_tj)
+check("politica 5 e 6: o prazo do trajeto e o do codigo, e o traco segue guardado com o recibo",
+      f"aparece por {A.TRAJETO_DIAS_NA_PAGINA} dias a contar da emissão do recibo" in _pol_tj
+      and f"a página do recibo mostra o trajeto por {A.TRAJETO_DIAS_NA_PAGINA} dias a contar da emissão" in _pol_tj
+      and "O traço do caminho continua guardado com o recibo enquanto a conta existir" in _pol_tj)
+check("politica 4: o Geoapify entra em quem recebe dados, so com as coordenadas do traco",
+      "<strong>Geoapify</strong> (geoapify.com)" in _pol_tj and "Recebe só as coordenadas do traço do caminho" in _pol_tj
+      and "o Geoapify não fica sabendo quem abre o recibo" in _pol_tj)
+check("politica 2.2 e 3: o trajeto entra nos dados da corrida e nas finalidades",
+      "o trajeto da corrida: o desenho do caminho gravado pelo GPS do app, sem o começo e o fim (seção 2.3)" in _pol_tj
+      and "mostrar o trajeto no recibo quando você escolhe (versão 1.9 do app)" in _pol_tj)
+check("termos 4.1: o taximetro pelo GPS nao e aferido pelo Inmetro, e o valor e o que o motorista confirma",
+      "Taxímetro pelo GPS (a partir da versão 1.9 do app)." in _ter_tj
+      and "ele não é um taxímetro aferido pelo Inmetro" in _ter_tj
+      and "não substitui o taxímetro do veículo onde ele é obrigatório" in _ter_tj
+      and "são sempre os que você confirma" in _ter_tj and "Onde o taxímetro aferido é obrigatório, cobre pelo dele" in _ter_tj)
+check("termos 4.1: o trajeto no recibo, com o prazo do codigo e o aviso ao passageiro",
+      f"fica visível para quem tiver o link, por {A.TRAJETO_DIAS_NA_PAGINA} dias" in _ter_tj
+      and "Cabe a você avisar o passageiro de que o recibo mostra o trajeto" in _ter_tj
+      and "ele não prova a distância percorrida nem substitui o registro do taxímetro" in _ter_tj)
+check("excluir conta: a pagina publica diz que o trajeto sai com os recibos",
+      "com os dados de passageiro e o trajeto da corrida que eles guardam" in
+      " ".join(A.app.test_client().get("/excluir-conta").get_data(as_text=True).split()))
+
 print("\n-- Data API fechada --")
 with A.get_store().pool.connection() as _conn:
     _sem_rls = [l["relname"] for l in _conn.execute(

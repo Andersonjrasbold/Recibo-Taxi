@@ -1,19 +1,20 @@
-/* Recibo Táxi — trajeto da corrida pelo GPS do aparelho (PROTÓTIPO).
+/* Recibo Táxi — trajeto da corrida pelo GPS do aparelho.
  *
  * Com o Waze ou o Maps na frente, o app grava o caminho feito. Este arquivo
  * tem duas partes:
  *
- *   1. As contas (filtrar, medir, simplificar, cortar as pontas, desenhar):
- *      sem tela, sem plugin e sem relogio, para o teste rodar no Node
- *      (mobile/testes/trajeto.mjs).
+ *   1. As contas (filtrar, medir, simplificar, cortar as pontas, desenhar, e
+ *      o valor pelo taximetro do app): sem tela, sem plugin e sem relogio,
+ *      para o teste rodar no Node (mobile/testes/trajeto.mjs).
  *   2. O gravador (criarGravador): liga e desliga o plugin
  *      @capgo/background-geolocation e junta os pontos. O plugin, o
  *      armazenamento e o relogio entram por parametro; no teste, sao falsos.
  *
- * NADA daqui vai ao servidor nem entra no recibo: o resultado fica no aparelho
- * e so aparece no cartao "Trajeto gravado (protótipo)", com a flag
- * window.TRAJETO_PROTOTIPO ligada (config.js). Desligada, o app.js nem chama
- * este arquivo.
+ * Tudo isto so existe com a flag window.TRAJETO_PROTOTIPO ligada (config.js).
+ * Desligada, o app.js nem chama este arquivo. Daqui, o que pode sair do
+ * aparelho e so o traco SEM as pontas (`exibido`), e so dentro do recibo,
+ * quando o motorista deixa marcado "Mostrar o trajeto no recibo". O traco
+ * inteiro e os pontos brutos nunca saem.
  *
  * Um ponto e {lat, lng, t, acc}: graus, graus, milissegundos desde 1970 e a
  * precisao em metros (null quando o aparelho nao diz).
@@ -285,6 +286,17 @@
     return pontos;
   }
 
+  // O traco que veio num recibo (o texto do `codificar`), de volta a pontos.
+  // Lista vazia para tudo o que nao for um traco de verdade: o texto vem do
+  // banco do aparelho, e vai parar num desenho (tela e PDF).
+  function doRecibo(texto) {
+    if (typeof texto !== 'string' || texto.length < 4 || texto.length > 8000 || !/^[?-~]+$/.test(texto)) return [];
+    const pontos = decodificar(texto);
+    const serve = pontos.length >= 2 && pontos.length <= 1000 && pontos.every((p) => (
+      Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180));
+    return serve ? pontos : [];
+  }
+
   // O traco dentro de um retangulo de `largura` x `altura`, com o norte para
   // cima e a mesma escala nos dois eixos. Devolve o "d" do <path> e onde ficam
   // a saida e a chegada. null sem pelo menos dois pontos.
@@ -302,9 +314,78 @@
     ]);
     return {
       d: tela.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join(' '),
+      pontos: tela,
       inicio: tela[0],
       fim: tela[tela.length - 1],
       metrosPorPixel: 1 / escala,
+    };
+  }
+
+  // A barra de escala do desenho: o maior comprimento "redondo" (100 m, 200 m,
+  // 500 m, 1 km...) que cabe em `maxPixels`. null quando nem 10 m cabem.
+  function escalaDoDesenho(metrosPorPixel, maxPixels = 70) {
+    if (!(metrosPorPixel > 0)) return null;
+    let escolhido = null;
+    for (const m of [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]) {
+      if (m / metrosPorPixel <= maxPixels) escolhido = m;
+    }
+    if (!escolhido) return null;
+    return {
+      metros: escolhido,
+      pixels: Math.round((escolhido / metrosPorPixel) * 10) / 10,
+      texto: escolhido >= 1000 ? `${escolhido / 1000} km` : `${escolhido} m`,
+    };
+  }
+
+  // ── Taximetro do app ─────────────────────────────────────────────────────
+  //
+  // A conta de um taximetro, sobre o caminho gravado: a bandeirada, mais cada
+  // trecho cobrado OU por distancia (o carro andando) OU por tempo (parado ou
+  // devagar). Quem decide e a velocidade de transicao: a velocidade em que uma
+  // hora parada rende o mesmo que os km andados nessa hora (hora parada / km).
+  //
+  // NAO e um taximetro aferido: o GPS do celular erra alguns por cento, e onde
+  // o taximetro do carro e obrigatorio quem vale e ele. O app mostra o valor e
+  // o motorista confirma.
+  //
+  // `pontos` sao os ja filtrados (Trajeto.filtrar). Antes do primeiro ponto e
+  // depois do ultimo o carro nao saiu do lugar (o aparelho so entrega ponto
+  // novo depois de andar): e tempo parado. null sem tarifa de km.
+  function taximetro(pontos, { inicio, fim, tarifa, bandeira = 1 } = {}) {
+    const t = tarifa || {};
+    const porKm = numero(bandeira === 2 ? t.km2 : t.km1);
+    if (porKm === null || !(porKm > 0)) return null;
+    const porHora = Math.max(0, numero(t.hora) || 0);
+    const bandeirada = Math.max(0, numero(t.bandeirada) || 0);
+    const transicaoMs = porHora > 0 ? porHora / porKm / 3.6 : 0;
+    let metrosAndando = 0, metrosTotal = 0, segundosParado = 0;
+    const parado = (ms) => { if (ms > 0) segundosParado += ms / 1000; };
+    const lista = pontos || [];
+    if (lista.length) {
+      if (numero(inicio) !== null) parado(lista[0].t - inicio);
+      for (let i = 1; i < lista.length; i++) {
+        const d = metros(lista[i - 1], lista[i]);
+        const dt = (lista[i].t - lista[i - 1].t) / 1000;
+        metrosTotal += d;
+        if (dt <= 0 || d / dt >= transicaoMs) metrosAndando += d; else segundosParado += dt;
+      }
+      if (numero(fim) !== null) parado(fim - lista[lista.length - 1].t);
+    } else if (numero(inicio) !== null && numero(fim) !== null) {
+      parado(fim - inicio);
+    }
+    const valorKm = (metrosAndando / 1000) * porKm;
+    const valorTempo = (segundosParado / 3600) * porHora;
+    return {
+      valor: bandeirada + valorKm + valorTempo,
+      bandeira: bandeira === 2 ? 2 : 1,
+      bandeirada,
+      km: metrosTotal / 1000,
+      kmCobrado: metrosAndando / 1000,
+      valorKm,
+      segundosParado: Math.round(segundosParado),
+      valorTempo,
+      transicaoKmh: Math.round(transicaoMs * 3.6 * 10) / 10,
+      pontos: lista.length,
     };
   }
 
@@ -442,7 +523,10 @@
       // deixa os dois casos iguais.
       await tentar(() => plugin.stop());
       // Corrida nova comeca com o log vazio: o que estiver la e de outra.
-      if (!anterior && typeof plugin.clearLocationLog === 'function') await tentar(() => plugin.clearLocationLog());
+      if (!anterior && typeof plugin.clearLocationLog === 'function') {
+        await tentar(() => plugin.clearLocationLog());
+        vivo = null;
+      }
 
       let erroDoInicio = null;
       const aoReceber = (loc, erro) => {
@@ -495,22 +579,39 @@
       return { ok: true };
     }
 
-    // Le o log do plugin inteiro, em paginas. null quando nao deu para ler.
-    async function lerLogNativo() {
+    // Le o log do plugin em paginas, a partir de `depoisDe` (0 = inteiro).
+    // null quando nao deu para ler. `aoLer` recebe o id do ultimo registro.
+    async function lerLogNativo(depoisDe = 0, aoLer = null) {
       if (!temPlugin() || typeof plugin.getLocationLog !== 'function') return null;
       const pontos = [];
-      let depoisDe = 0;
       for (let pagina = 0; pagina < 10; pagina++) {
         const lido = await tentar(() => plugin.getLocationLog({ afterId: depoisDe, limit: 5000 }), prazoMs * 2);
         if (!lido || !Array.isArray(lido.entries)) return pagina ? pontos : null;
         for (const e of lido.entries) { const p = normalizar(e); if (p) pontos.push(p); }
+        if (lido.entries.length) depoisDe = lido.entries[lido.entries.length - 1].id;
+        if (aoLer) aoLer(depoisDe);
         if (lido.entries.length < 5000) break;
-        depoisDe = lido.entries[lido.entries.length - 1].id;
       }
       return pontos;
     }
 
-    async function fecharJa(corrida, { fim = agora(), kmGoogle = null } = {}) {
+    // Os pontos desta corrida ATE AGORA, para o valor que corre na tela (o
+    // taximetro do app). Nao para nem mexe na gravacao. O log e lido aos
+    // poucos: cada chamada so pede ao codigo nativo o que chegou depois da
+    // anterior, e o resto vem da memoria. Com o WebView pausado (o Waze na
+    // frente) nada disto roda; ao voltar, a primeira chamada traz o que faltou.
+    let vivo = null;          // { corrida, pontos, ultimoId }
+    async function parcialJa(corrida) {
+      if (!vivo || vivo.corrida !== corrida) vivo = { corrida, pontos: [], ultimoId: 0 };
+      const meu = vivo;
+      const novos = await lerLogNativo(meu.ultimoId, (id) => { meu.ultimoId = id; });
+      if (novos && novos.length) meu.pontos = unir(meu.pontos, novos);
+      const salvo = carregar(corrida);
+      const doJs = salvo ? salvo.pontos.map(doCompacto).filter(Boolean) : [];
+      return unir(meu.pontos, doJs);
+    }
+
+    async function fecharJa(corrida, { fim = agora(), kmGoogle = null, tarifa = null, bandeira = 1 } = {}) {
       await pararJa();
       // O log e gravado numa fila do codigo nativo; os ultimos pontos podem
       // ainda estar a caminho do arquivo.
@@ -537,20 +638,33 @@
       else if (mediana !== null && precisao === 'desconhecida') precisao = 'precisa';
 
       const traco = codificar(r.traco), exibido = codificar(r.exibido);
+      const ultimo = r.filtrados[r.filtrados.length - 1];
+      const conta = tarifa ? taximetro(r.filtrados, { inicio, fim, tarifa, bandeira }) : null;
       const resultado = {
-        versao: 1,
+        versao: 2,
         corrida,
         cortes,
         // O traco inteiro fica SO no aparelho, para o diagnostico. O que
-        // sairia no recibo e o `exibido`, sem as pontas.
+        // sai no recibo e o `exibido`, sem as pontas.
         traco,
         exibido,
+        // O valor pelo taximetro do app, quando quem fecha passa a tarifa.
+        taximetro: conta,
         resumo: {
           plataforma: salvo ? salvo.plataforma : '',
           inicio, fim,
           duracaoS: Math.max(0, Math.round((fim - inicio) / 1000)),
+          // Quando o carro andou pela ultima vez: corrida esquecida aberta
+          // termina muito depois disto. null sem caminho.
+          ultimoMovimento: r.filtrados.length >= 2 && ultimo ? ultimo.t : null,
           km: Math.round(r.medida.metros / 10) / 100,
           kmGoogle: numero(kmGoogle),
+          // So numeros, para o diagnostico: comparar com o taximetro do carro.
+          taximetro: conta ? {
+            valor: Math.round(conta.valor * 100) / 100, bandeira: conta.bandeira,
+            kmCobrado: Math.round(conta.kmCobrado * 100) / 100, segundosParado: conta.segundosParado,
+            transicaoKmh: conta.transicaoKmh,
+          } : null,
           pontos: { log: nLog, js: nJs, unidos: brutos.length, filtrados: r.filtrados.length,
                     traco: r.traco.length, exibidos: r.exibido.length },
           descartes: r.descartes,
@@ -578,6 +692,7 @@
       // As chaves saem antes de qualquer espera: se o app fechar no meio, nao
       // sobra traco de corrida apagada.
       estado = null;
+      vivo = null;
       guardar.del('trajeto');
       guardar.del('trajeto_final');
       await pararJa();
@@ -597,6 +712,8 @@
     // apagados aqui: se o motorista tocar em "Voltar para a corrida", a
     // gravacao continua de onde parou. Quem apaga e o descartar().
     const fechar = (corrida, opcoesDoFim) => emFila(() => fecharJa(corrida, opcoesDoFim));
+    // Os pontos brutos ate agora, sem parar a gravacao (veja parcialJa).
+    const parcial = (corrida) => emFila(() => parcialJa(corrida));
     // A corrida foi apagada (lancada, recusada, ou de outro motorista): para
     // tudo e nao sobra ponto nenhum no aparelho, nem no log do plugin.
     const descartar = () => emFila(descartarJa);
@@ -608,7 +725,7 @@
     }
 
     return {
-      iniciar, parar, fechar, resultado, descartar, conferirLimite, anotarFalha,
+      iniciar, parar, fechar, parcial, resultado, descartar, conferirLimite, anotarFalha,
       gravando: () => ativa,
       // Ha gravacao guardada desta corrida (para retomar depois de o app ser reaberto)?
       temGravacao: (corrida) => !!carregar(corrida),
@@ -618,6 +735,6 @@
 
   raiz.Trajeto = Object.freeze({
     PADRAO, metros, normalizar, unir, filtrar, medir, simplificar, simplificarAteCaber, comprimento,
-    cortarPontas, sortearCortes, codificar, decodificar, paraSvg, processar, criarGravador,
+    cortarPontas, sortearCortes, codificar, decodificar, doRecibo, paraSvg, escalaDoDesenho, processar, taximetro, criarGravador,
   });
 })(typeof window !== 'undefined' ? window : globalThis);

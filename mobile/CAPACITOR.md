@@ -204,30 +204,58 @@ Só no Pro, e só depois de a equipe aprovar a imagem (o servidor decide; ver
 Os testes ficam em `mobile/testes/sonda-corrida.html`, modo `#c=logo`, e rodam
 com o resto (`node mobile/testes/rodar.mjs`).
 
-## Protótipo: trajeto da corrida pelo GPS
+## Corrida com GPS: chegada, trajeto no recibo e taxímetro do app
 
-Branch `proto/gps-trajeto`. **Não é para mergear nem para ir às lojas**: é um
-build interno para testar em corrida real se o aparelho consegue gravar o
-caminho com o Waze ou o Maps na frente.
+Três coisas, pedidas em 03/12/2026 depois do teste do build 32:
 
-O que faz, com a flag ligada:
+1. **Chegada pelo GPS** (vale sempre, com ou sem a flag). Ao encerrar, o app
+   olha a posição uma vez, com o app aberto, e compara com o destino digitado
+   (geocodificador nativo, nos dois sentidos). Parou a mais de 400 m do
+   destino, ou não achou o destino no mapa: o campo "Chegada (sai no recibo)"
+   vem com o endereço de onde parou. Parou perto: fica o que o motorista
+   digitou, e o endereço do GPS fica a um toque. O campo é dele: pode corrigir.
+   A posição não é guardada; só o texto, dentro da corrida.
+2. **Trajeto no recibo** (com a flag). O cartão "Trajeto da corrida" mostra o
+   caminho sem as pontas e a caixa "Mostrar o trajeto no recibo", marcada de
+   saída. Marcada, o recibo leva `dados.trajeto` (polyline, precisão 5, até 500
+   pontos): a tela do recibo e o PDF desenham em vetor, sem internet, e o
+   `POST /api/recibos` manda o campo (o servidor de antes ignora; o novo
+   guarda e mostra na página). O km do recibo vem medido pelo GPS.
+3. **Taxímetro pelo GPS** (com a flag). Chave na tela da corrida, que lembra a
+   última escolha. Ligada, o valor corre na tela (bandeirada + km acima da
+   velocidade de transição + hora parada abaixo dela, com a tarifa e a bandeira
+   do motorista) e, ao encerrar, entra no "Quanto cobrou?" com a conta
+   embaixo. O que o motorista digitou nunca é trocado. **Não é taxímetro
+   aferido** (Portaria Inmetro 124/2022): a tela diz isso, e o valor do recibo
+   é o que o motorista confirma. Corrida esquecida aberta: se o carro parou há
+   mais de 10 minutos, o fim oferece "Encerrar às HH:MM".
+
+A flag continua **desligada** no repositório. Antes de ligar num build de
+loja: Política e Termos (o caminho gravado, o traço no servidor, o taxímetro),
+fichas de privacidade das duas lojas (localização precisa) e a declaração de
+serviço em primeiro plano do Google Play.
+
+O gravador, com a flag ligada:
 
 - ao tocar em "Abrir no Waze", "Abrir no Google Maps" ou "Começar sem abrir o
   mapa", liga o plugin `@capgo/background-geolocation` (8.6.5, versão fixa) e
   só depois abre o mapa;
 - grava até o "Encerrar corrida". No Android, aparece a notificação "Gravando o
   trajeto da corrida"; no iPhone, a pílula azul da localização;
-- no fim da corrida, mostra o cartão "Trajeto gravado (protótipo)": o desenho,
-  o km pelo GPS ao lado do km da rota estimada, pontos, precisão e buracos.
+- no fim da corrida, mostra o cartão "Trajeto da corrida": o desenho e a caixa
+  do recibo; recolhidos em "Números do GPS (teste interno)", o km pelo GPS ao
+  lado do km da rota estimada, pontos, precisão, buracos e a conta do
+  taxímetro.
 
-**Nada vai ao servidor e nada entra no recibo.** Os pontos ficam no aparelho e
-somem quando a corrida some (recibo gerado, "Só lançar no caixa" ou "Não
-lançar"). Sobra só um histórico de números, sem coordenadas, para o botão
+**Do que é gravado, só o traço sem as pontas sai do aparelho**, dentro do
+recibo, e só com a caixa marcada. Os pontos brutos e o traço inteiro ficam no
+aparelho e somem quando a corrida some (recibo gerado, "Só lançar no caixa" ou
+"Não lançar"). Sobra um histórico de números, sem coordenadas, para o botão
 "Enviar diagnóstico".
 
 A flag é `window.TRAJETO_PROTOTIPO`, no `www/config.js`, e fica **desligada**
-no repositório: desligada, o app é a 1.8 e o plugin nem é chamado (a sonda
-confere isso). Para o build de teste, ela é ligada só na cópia que entra no
+no repositório: desligada, o plugin nem é chamado, e somem o cartão do
+trajeto, o km medido e a chave do taxímetro (a sonda confere isso). Para o build de teste, ela é ligada só na cópia que entra no
 pacote, que o git ignora:
 
 ```bash
@@ -243,12 +271,13 @@ TRAJETO=1 ./mobile/subir_build.sh
 Testes, sem aparelho:
 
 ```bash
-node mobile/testes/trajeto.mjs               # as contas e o gravador, com plugin falso, no Node
-SO=trajeto node mobile/testes/rodar.mjs      # o fluxo na tela (c=trajeto), no Chrome sem janela
+node mobile/testes/trajeto.mjs               # as contas (inclusive o taxímetro) e o gravador, com plugin falso, no Node
+SO=trajeto node mobile/testes/rodar.mjs      # o fluxo na tela (c=trajeto): gravação, chegada, taxímetro e recibo, no Chrome sem janela
 ```
 
-Onde está cada coisa: `www/trajeto.js` (contas e gravador), a seção "Trajeto
-pelo GPS (PROTÓTIPO)" do `www/app.js` (ligação com a corrida e o cartão),
+Onde está cada coisa: `www/trajeto.js` (contas, taxímetro e gravador); no
+`www/app.js`, as seções "Fim da corrida: a chegada de verdade", "Trajeto pelo
+GPS" e "Taxímetro do app"; o desenho no PDF, no `www/pdf.js`;
 `android/app/src/main/AndroidManifest.xml` e `ios/App/App/Info.plist`.
 
 Armadilhas, todas tratadas no código e com teste onde dá:

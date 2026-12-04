@@ -1,5 +1,6 @@
 #!/bin/sh
-# Liga o PROTÓTIPO do trajeto pelo GPS so nas COPIAS do www/ que entram no
+# Liga o GPS em segundo plano da corrida (trajeto, km medido e taximetro do
+# app; a flag TRAJETO_PROTOTIPO do config.js) so nas COPIAS do www/ que entram no
 # build nativo (android/app/src/main/assets/public e ios/App/App/public). O git
 # ignora as duas, entao a flag ligada nunca e comitada: o www/config.js segue
 # com TRAJETO_PROTOTIPO desligada.

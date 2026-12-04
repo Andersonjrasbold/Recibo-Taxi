@@ -163,8 +163,11 @@ if (modo === 'fotos') {
     ['c=logo&passo=4', '34-logo-em-analise'], ['c=logo&passo=5', '35-logo-aprovado'],
     ['c=logo&passo=6', '36-logo-recusado'], ['c=logo&passo=7', '37-recibo-com-logo'],
     ['c=logo&passo=8', '38-recibo-sem-logo'],
-    // PROTÓTIPO do trajeto pelo GPS: o cartao do fim da corrida, com a flag ligada.
-    ['c=trajeto&foto=1', '39-trajeto-prototipo'],
+    // Trajeto pelo GPS (flag ligada): o fim da corrida com a chegada pelo GPS,
+    // o valor do taximetro e o cartao do trajeto; a corrida andando com o
+    // visor do taximetro; e o recibo com o trajeto.
+    ['c=trajeto&foto=1', '39-fim-da-corrida-com-gps'], ['c=trajeto&foto=2', '40-taximetro-andando'],
+    ['c=trajeto&foto=3', '41-recibo-com-trajeto'],
   ];
   for (const [hash, nome] of casos.filter(([h]) => h.includes(SO))) {
     await abrir(hash);
@@ -189,7 +192,7 @@ if (modo === 'fotos') {
 // SE/8 (375 x 647 uteis) e um Android pequeno, com o e-mail em duas linhas.
 const partes = [];
 for (const [hash, nome, [largura, altura] = [390, 844]] of [['c=asserts', 'fluxo'], ['c=rede', 'rede simulada'], ['c=caixa', 'caixa'], ['c=logo', 'logo no recibo'],
-  ['c=trajeto', 'trajeto (protótipo)'],
+  ['c=trajeto', 'trajeto, chegada e taxímetro'],
   ['c=menu&sem_rolar=1', 'menu no iPhone SE', [375, 647]], ['c=menu&email=longo', 'menu em tela pequena', [360, 568]]].filter(([h]) => h.includes(SO))) {
   await cdp('Emulation.setDeviceMetricsOverride', { width: largura, height: altura, deviceScaleFactor: 2, mobile: true });
   await abrir(hash);

@@ -436,6 +436,90 @@ try {
   longa.forEach((p) => a.plugin.emitir(p));
   fim = await a.g.fechar(INICIO, { fim: longa[3999].t + 1000 });
   ok('corrida de ~40 km: traco com ate 500 pontos e menos de 4 KB', fim.resumo.pontos.traco <= 500 && fim.resumo.tamanho.traco < 4000, JSON.stringify(fim.resumo.tamanho));
+
+  // ── Taximetro do app: a conta ──────────────────────────────────────────
+  // Tarifa de exemplo: bandeirada 6, km 3 (b1) e 4 (b2), hora parada 36.
+  // Transicao: 36/3 = 12 km/h na bandeira 1; 36/4 = 9 km/h na 2.
+  const TARIFA = { bandeirada: 6, km1: 3, km2: 4, hora: 36 };
+  const andando = reta(101, { passoM: 20, dtS: 2, t0: T0 });          // 2.000 m em 200 s, a 36 km/h
+  const fimAndando = andando[100].t;
+  let x = T.taximetro(andando, { inicio: T0, fim: fimAndando, tarifa: TARIFA, bandeira: 1 });
+  perto('taximetro: andando, bandeirada + km', x.valor, 12, 0.02);
+  ok('taximetro: andando nao cobra tempo', x.segundosParado === 0 && x.valorTempo === 0 && Math.abs(x.kmCobrado - 2) < 0.005, JSON.stringify(x));
+  ok('taximetro: velocidade de transicao = hora parada / km', x.transicaoKmh === 12);
+  x = T.taximetro(andando, { inicio: T0, fim: fimAndando + 300000, tarifa: TARIFA, bandeira: 1 });
+  perto('taximetro: 5 min parado no fim somam hora parada', x.valor, 15, 0.02);
+  ok('taximetro: e o tempo parado aparece', x.segundosParado === 300 && Math.abs(x.valorTempo - 3) < 0.001);
+  x = T.taximetro(andando, { inicio: T0 - 60000, fim: fimAndando, tarifa: TARIFA, bandeira: 1 });
+  perto('taximetro: a espera antes de sair conta como parado', x.valor, 12.6, 0.02);
+  x = T.taximetro(andando, { inicio: T0, fim: fimAndando, tarifa: TARIFA, bandeira: 2 });
+  perto('taximetro: bandeira 2 usa o km da bandeira 2', x.valor, 14, 0.02);
+  ok('taximetro: e diz qual bandeira e a transicao dela', x.bandeira === 2 && x.transicaoKmh === 9);
+  const devagar = reta(51, { passoM: 10, dtS: 5, t0: T0 });           // 500 m em 250 s, a 7,2 km/h
+  x = T.taximetro(devagar, { inicio: T0, fim: devagar[50].t, tarifa: TARIFA, bandeira: 1 });
+  perto('taximetro: abaixo da transicao cobra tempo, e nao km', x.valor, 8.5, 0.02);
+  ok('taximetro: o km andado devagar conta no total, nao no cobrado', Math.abs(x.km - 0.5) < 0.005 && x.kmCobrado === 0 && x.segundosParado === 250, JSON.stringify(x));
+  x = T.taximetro(devagar, { inicio: T0, fim: devagar[50].t, tarifa: { ...TARIFA, hora: 0 }, bandeira: 1 });
+  perto('taximetro: sem hora parada, tudo e km', x.valor, 7.5, 0.02);
+  x = T.taximetro([], { inicio: T0, fim: T0 + 600000, tarifa: TARIFA, bandeira: 1 });
+  ok('taximetro: sem ponto nenhum so ha bandeirada e tempo, e ele avisa (0 pontos)', Math.abs(x.valor - 12) < 0.001 && x.pontos === 0 && x.km === 0);
+  ok('taximetro: sem tarifa de km nao ha conta', T.taximetro(andando, { inicio: T0, fim: fimAndando, tarifa: { bandeirada: 6, hora: 36 } }) === null
+     && T.taximetro(andando, { inicio: T0, fim: fimAndando, tarifa: null }) === null
+     && T.taximetro(andando, { inicio: T0, fim: fimAndando, tarifa: { ...TARIFA, km1: 0 } }) === null);
+  // Buraco (o app ficou sem gravar com o carro andando): cobra a reta entre os dois pontos, por km.
+  const comBuraco = [...reta(11, { passoM: 20, dtS: 2, t0: T0 }), ...reta(11, { passoM: 20, dtS: 2, t0: T0 + 320000, lat: LAT0 + 3200 / M_POR_GRAU })];
+  x = T.taximetro(comBuraco, { inicio: T0, fim: comBuraco[21].t, tarifa: TARIFA, bandeira: 1 });
+  perto('taximetro: trecho sem gravar e cobrado pela reta', x.kmCobrado, 3.4, 0.01);
+
+  // ── Taximetro no gravador: sai junto com o trajeto, e o valor ao vivo ──
+  a = novo();
+  await a.g.iniciar(INICIO, { precisao: 'precisa' });
+  const afterIds = [];
+  const lerLog = a.plugin.getLocationLog;
+  a.plugin.getLocationLog = (o) => { afterIds.push(o.afterId); return lerLog(o); };
+  a.plugin.webviewVivo = false;                     // o Waze na frente: so o log nativo recebe
+  rota.slice(0, 50).forEach((p) => a.plugin.emitir(p));
+  let vivos = await a.g.parcial(INICIO);
+  ok('ao vivo: os pontos do log chegam sem parar a gravacao', vivos.length === 50 && a.plugin.ligado && a.g.gravando() === INICIO);
+  rota.slice(50, 80).forEach((p) => a.plugin.emitir(p));
+  vivos = await a.g.parcial(INICIO);
+  ok('ao vivo: a segunda leitura so pede o que chegou depois', vivos.length === 80 && afterIds[0] === 0 && afterIds[afterIds.length - 1] === 50, afterIds.join(','));
+  a.plugin.webviewVivo = true;
+  rota.slice(80).forEach((p) => a.plugin.emitir(p));
+  vivos = await a.g.parcial(INICIO);
+  ok('ao vivo: junta o log e a tela sem repetir ponto', vivos.length === 200);
+  const aoVivo = T.taximetro(T.filtrar(vivos, { inicio: T0, fim: FIM }).pontos, { inicio: T0, fim: FIM, tarifa: TARIFA, bandeira: 1 });
+  fim = await a.g.fechar(INICIO, { fim: FIM, tarifa: TARIFA, bandeira: 1 });
+  // 6 + 2,985 km x 3 + (5 s antes + 3 s depois) de hora parada a 36.
+  perto('fechar com a tarifa devolve o valor do taximetro', fim.taximetro.valor, 15.035, 0.03);
+  perto('e o valor ao vivo, no mesmo instante, e o mesmo', aoVivo.valor, fim.taximetro.valor, 0.001);
+  ok('o resumo leva so os numeros do taximetro', fim.resumo.taximetro.bandeira === 1 && Math.abs(fim.resumo.taximetro.valor - 15.04) < 0.02
+     && fim.resumo.taximetro.transicaoKmh === 12 && !/-23\.|-46\./.test(JSON.stringify(fim.resumo)), JSON.stringify(fim.resumo.taximetro));
+  ok('o resumo diz quando o carro andou pela ultima vez', fim.resumo.ultimoMovimento === rota[199].t);
+  const semTarifa = await a.g.fechar(INICIO, { fim: FIM });
+  ok('fechar sem tarifa (taximetro desligado) nao calcula valor', semTarifa.taximetro === null && semTarifa.resumo.taximetro === null);
+  // Corrida esquecida aberta: fechar de novo, na hora em que o carro parou.
+  const esquecida = await a.g.fechar(INICIO, { fim: FIM + 3600000, tarifa: TARIFA, bandeira: 1 });
+  perto('uma hora parada a mais custa uma hora parada', esquecida.taximetro.valor - fim.taximetro.valor, 36, 0.01);
+  const corrigida = await a.g.fechar(INICIO, { fim: esquecida.resumo.ultimoMovimento, tarifa: TARIFA, bandeira: 1 });
+  ok('fechar na hora do ultimo movimento tira o tempo esquecido, com os mesmos cortes', corrigida.taximetro.valor < fim.taximetro.valor + 0.001
+     && JSON.stringify(corrigida.cortes) === JSON.stringify(fim.cortes) && corrigida.exibido === fim.exibido, `${corrigida.taximetro.valor} ${fim.taximetro.valor}`);
+  await a.g.descartar();
+  a.plugin.getLocationLog = lerLog;
+  await a.g.iniciar(INICIO);
+  rota.slice(0, 10).forEach((p) => a.plugin.emitir(p));
+  ok('ao vivo: corrida nova nao herda os pontos da anterior', (await a.g.parcial(INICIO)).length === 10);
+
+  // ── O traco que vai no recibo, de volta a pontos ──
+  const noRecibo = T.doRecibo(fim.exibido);
+  ok('doRecibo devolve os pontos do traco exibido', noRecibo.length === T.decodificar(fim.exibido).length && noRecibo.length >= 2);
+  ok('doRecibo recusa o que nao e traco', [null, undefined, 42, '', 'abc', '<svg onload=x>', 'a b', 'x'.repeat(8001), '\u00e7\u00e3o~~~~'].every((v) => T.doRecibo(v).length === 0));
+  ok('doRecibo recusa coordenada fora do mundo', T.doRecibo(T.codificar([{ lat: 95, lng: 10 }, { lat: 96, lng: 11 }])).length === 0);
+  const forma = T.paraSvg(noRecibo, { largura: 189, altura: 112, margem: 12 });
+  ok('paraSvg devolve tambem os pontos na tela, dentro da caixa', forma.pontos.length === noRecibo.length
+     && forma.pontos.every(([px, py]) => px >= 0 && px <= 189 && py >= 0 && py <= 112), JSON.stringify(forma.pontos.slice(0, 3)));
+  ok('escala do desenho: o maior comprimento redondo que cabe', T.escalaDoDesenho(8.3).texto === '500 m' && T.escalaDoDesenho(25, 70).texto === '1 km'
+     && T.escalaDoDesenho(0.5, 70).texto === '20 m' && T.escalaDoDesenho(0) === null && T.escalaDoDesenho(0.01) === null);
 } catch (e) {
   linhas.push(`FALHA excecao: ${e && e.stack || e}`);
 }

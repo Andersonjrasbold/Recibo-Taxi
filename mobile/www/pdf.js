@@ -154,6 +154,10 @@ function dimensoesDoJpeg(base64) {
  * no canto, valor e pagamento, a corrida em linha do tempo (saida e chegada,
  * cada uma com a sua hora), distancia e duracao, passageiro, motorista, QR e
  * as linhas legais.
+ *
+ * Com `dados.trajeto` (o caminho que o GPS gravou, sem as pontas), o desenho
+ * dele vai ao lado da linha do tempo, em vetor: nao depende de internet nem
+ * de imagem de mapa. Precisa do trajeto.js carregado; sem ele, sai sem.
  */
 function pdfDoRecibo(recibo, { link = '', qr = null, logo = null } = {}) {
   const d = recibo.dados, m = recibo.motorista || {};
@@ -173,8 +177,8 @@ function pdfDoRecibo(recibo, { link = '', qr = null, logo = null } = {}) {
   // Texto que pode passar da margem: a primeira linha desce `dy`, as outras
   // `entre`. Com `maximo`, o que nao coube termina em "…" — a pagina do
   // recibo online tem o texto inteiro, e o rodape nao pode invadir o QR.
-  const paragrafo = (t, { tam = 12, dy = 14, entre = 13, maximo = 2, fonte = 'F1' } = {}) => {
-    quebrarLinhas(t, tam, maximo).forEach((linha, i) => texto(linha, { fonte, tam, dy: i ? entre : dy }));
+  const paragrafo = (t, { tam = 12, dy = 14, entre = 13, maximo = 2, fonte = 'F1', largura } = {}) => {
+    quebrarLinhas(t, tam, maximo, largura).forEach((linha, i) => texto(linha, { fonte, tam, dy: i ? entre : dy }));
   };
   // Rotulo pequeno em cima e o valor embaixo, numa coluna de `largura` pontos.
   const campo = (rotulo, valor, x, yRotulo, largura) => {
@@ -227,15 +231,60 @@ function pdfDoRecibo(recibo, { link = '', qr = null, logo = null } = {}) {
   // desenhados com curvas e linhas, sem o operador de retangulo, que aqui e
   // so do QR.
   const MX = L - 10;            // centro dos marcadores
+  // O trajeto, quando o recibo levou um: uma caixa a direita da linha do
+  // tempo. Os enderecos ficam na coluna da esquerda, e ganham uma linha a
+  // mais para nao perder texto com a coluna mais estreita.
+  const T = (typeof globalThis !== 'undefined' && globalThis.Trajeto) || null;
+  const CAIXA = { x: COL2 + 14, largura: R - COL2 - 14, altura: 112 };
+  const forma = T && d.trajeto
+    ? T.paraSvg(T.doRecibo(d.trajeto), { largura: CAIXA.largura, altura: CAIXA.altura, margem: 12 }) : null;
+  const larguraDaParada = forma ? CAIXA.x - L - 16 : undefined;
   const parada = (rotulo, hora, endereco) => {
     y -= 24;
     const topo = y;
     escrever(hora ? `${hora} · ${rotulo}` : rotulo, L, y, { fonte: 'F2', tam: 10 });
-    paragrafo(String(endereco || '-'), { dy: 15 });
+    paragrafo(String(endereco || '-'), { dy: 15, largura: larguraDaParada, maximo: forma ? 3 : 2 });
     return topo;
   };
   const ySaida = parada('SAÍDA', d.hora, d.origem);
   const yChegada = parada('CHEGADA', d.hora_fim, d.destino);
+  if (forma) {
+    // No PDF o y cresce para cima; no desenho, para baixo.
+    const topo = ySaida + 9, x0 = CAIXA.x;
+    const px = ([x, yy]) => `${n2(x0 + x)} ${n2(topo - yy)}`;
+    const base = topo - CAIXA.altura;
+    // Moldura, com linhas (o operador de retangulo aqui e so do QR).
+    linhas.push(`q 0.8 G 0.6 w ${n2(x0)} ${n2(topo)} m ${n2(x0 + CAIXA.largura)} ${n2(topo)} l `
+      + `${n2(x0 + CAIXA.largura)} ${n2(base)} l ${n2(x0)} ${n2(base)} l h S Q`);
+    // O caminho, na cor da marca, com pontas e juncoes arredondadas.
+    linhas.push(`q 0.106 0.31 0.659 RG 1.8 w 1 J 1 j ${forma.pontos.map((p, i) => `${px(p)} ${i ? 'l' : 'm'}`).join(' ')} S Q`);
+    // Saida (bolinha) e chegada (quadrado), como na linha do tempo.
+    const [sx, sy] = [x0 + forma.inicio[0], topo - forma.inicio[1]];
+    const rr = 3.2, kk = 0.5523 * rr;
+    linhas.push([
+      `${n2(sx + rr)} ${n2(sy)} m`,
+      `${n2(sx + rr)} ${n2(sy + kk)} ${n2(sx + kk)} ${n2(sy + rr)} ${n2(sx)} ${n2(sy + rr)} c`,
+      `${n2(sx - kk)} ${n2(sy + rr)} ${n2(sx - rr)} ${n2(sy + kk)} ${n2(sx - rr)} ${n2(sy)} c`,
+      `${n2(sx - rr)} ${n2(sy - kk)} ${n2(sx - kk)} ${n2(sy - rr)} ${n2(sx)} ${n2(sy - rr)} c`,
+      `${n2(sx + kk)} ${n2(sy - rr)} ${n2(sx + rr)} ${n2(sy - kk)} ${n2(sx + rr)} ${n2(sy)} c f`,
+    ].join(' '));
+    const [fx, fy] = [x0 + forma.fim[0], topo - forma.fim[1]];
+    const ll = 6;
+    linhas.push(`${n2(fx - ll / 2)} ${n2(fy - ll / 2)} m ${n2(fx + ll / 2)} ${n2(fy - ll / 2)} l `
+      + `${n2(fx + ll / 2)} ${n2(fy + ll / 2)} l ${n2(fx - ll / 2)} ${n2(fy + ll / 2)} l h f`);
+    // Barra de escala no canto de baixo, e a legenda sob a caixa.
+    const escala = T.escalaDoDesenho(forma.metrosPorPixel, 60);
+    if (escala) {
+      const ex = x0 + 6, ey = base + 6;
+      linhas.push(`q 0.35 G 0.7 w ${n2(ex)} ${n2(ey + 3)} m ${n2(ex)} ${n2(ey)} l ${n2(ex + escala.pixels)} ${n2(ey)} l `
+        + `${n2(ex + escala.pixels)} ${n2(ey + 3)} l S Q`);
+      escrever(escala.texto, ex + escala.pixels + 4, ey - 1, { tam: 6.5 });
+    }
+    escrever('Trajeto pelo GPS do motorista (aproximado).', x0, base - 9, { tam: 6.5 });
+    escrever('O começo e o fim do caminho não aparecem.', x0, base - 17, { tam: 6.5 });
+    // O resto da pagina comeca abaixo da caixa e da legenda.
+    y = Math.min(y, base - 20);
+  }
   const r = 3.5, k = 0.5523 * r, cy = ySaida + 3.5;
   linhas.push([
     `${n2(MX + r)} ${n2(cy)} m`,

@@ -8803,7 +8803,11 @@ def _enviar_ao_geoapify(pedido: urllib.request.Request) -> bytes:
 
 def _jpeg_conferido(dados: bytes | None) -> dict | None:
     """Só JPEG de verdade entra no cache: uma resposta de erro, ou de outro
-    formato, guardada como imagem ficaria quebrada na página para sempre."""
+    formato, guardada como imagem ficaria quebrada na página para sempre.
+
+    A imagem é regravada em JPEG simples (RGB, sem progressivo, sem metadados),
+    como o logo: o app a embute no PDF do recibo do jeito que recebe, e é esse
+    o formato que todo leitor de PDF abre."""
     if not dados or len(dados) > MAPA_BYTES_MAX or dados[:3] != b"\xff\xd8\xff":
         return None
     try:
@@ -8813,12 +8817,14 @@ def _jpeg_conferido(dados: bytes | None) -> dict | None:
             if imagem.format != "JPEG":
                 return None
             largura, altura = imagem.size
-            imagem.load()      # lê até o fim: imagem cortada no meio do caminho estoura aqui
+            if not (1 <= largura <= 4096 and 1 <= altura <= 4096):
+                return None
+            saida = io.BytesIO()
+            # O convert lê até o fim: imagem cortada no meio do caminho estoura aqui.
+            imagem.convert("RGB").save(saida, "JPEG", quality=88, progressive=False)
     except Exception:
         return None
-    if not (1 <= largura <= 4096 and 1 <= altura <= 4096):
-        return None
-    return {"jpeg": bytes(dados), "largura": largura, "altura": altura}
+    return {"jpeg": saida.getvalue(), "largura": largura, "altura": altura}
 
 
 def pedir_mapa_ao_geoapify(trajeto: str, pontos: list[tuple[float, float]]) -> dict | None:

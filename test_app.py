@@ -7321,6 +7321,11 @@ _resposta_tj = {"modo": "ok"}
 _saida_tj = io.BytesIO()
 _Img_tj.new("RGB", (1280, 720), (203, 221, 238)).save(_saida_tj, "JPEG", quality=60)
 _jpeg_tj = _saida_tj.getvalue()
+# O que fica guardado e sai pela rota: a mesma imagem, regravada em JPEG simples.
+_jpeg_guardado_tj = A._jpeg_conferido(_jpeg_tj)["jpeg"]
+_saida_tj = io.BytesIO()
+_Img_tj.new("RGB", (1280, 720), (203, 221, 238)).save(_saida_tj, "JPEG", quality=60, progressive=True)
+_jpeg_progressivo_tj = _saida_tj.getvalue()
 _saida_tj = io.BytesIO()
 _Img_tj.new("RGB", (64, 36), (203, 221, 238)).save(_saida_tj, "PNG")
 _png_tj = _saida_tj.getvalue()
@@ -7410,12 +7415,12 @@ try:
     # -- A imagem: pedida uma vez, guardada, e servida do nosso dominio --
     _r = _pub_tj.get(f"/recibo/{_rid1_tj}/mapa.jpg")
     check("mapa: a primeira abertura pede ao Geoapify e devolve o JPEG",
-          _r.status_code == 200 and _r.mimetype == "image/jpeg" and _r.get_data() == _jpeg_tj and len(_chamadas_tj) == 1,
+          _r.status_code == 200 and _r.mimetype == "image/jpeg" and _r.get_data() == _jpeg_guardado_tj and len(_chamadas_tj) == 1,
           f"{_r.status_code} {_r.mimetype} {len(_chamadas_tj)}")
     check("mapa: o pedido que saiu leva a chave do ambiente e o traco deste recibo",
           len(_chamadas_tj) == 1 and _chamadas_tj[0].get_header("X-api-key") == "chave-de-teste-tj"
           and json.loads(_chamadas_tj[0].data)["geometries"][0]["value"] == _poli_tj)
-    check("mapa: a imagem fica guardada com as medidas dela", _mapa_guardado_tj(_rid1_tj) == (1280, 720, len(_jpeg_tj)),
+    check("mapa: a imagem fica guardada com as medidas dela", _mapa_guardado_tj(_rid1_tj) == (1280, 720, len(_jpeg_guardado_tj)),
           str(_mapa_guardado_tj(_rid1_tj)))
     _etag_tj = _r.headers.get("ETag", "")
     check("mapa: sem cache imutavel, e a imagem pede para nao ser indexada",
@@ -7423,12 +7428,16 @@ try:
           and _r.headers.get("X-Robots-Tag") == "noindex, nofollow", str(dict(_r.headers)))
     _r = _pub_tj.get(f"/recibo/{_rid1_tj.lower()}/mapa.jpg")
     check("mapa: a segunda abertura sai do que esta guardado, sem pedir de novo (e o codigo vale em minusculas)",
-          _r.status_code == 200 and _r.get_data() == _jpeg_tj and len(_chamadas_tj) == 1, f"{_r.status_code} {len(_chamadas_tj)}")
+          _r.status_code == 200 and _r.get_data() == _jpeg_guardado_tj and len(_chamadas_tj) == 1, f"{_r.status_code} {len(_chamadas_tj)}")
     _r = _pub_tj.get(f"/recibo/{_rid1_tj}/mapa.jpg", headers={"If-None-Match": _etag_tj})
     check("mapa: com o ETag igual responde 304", _r.status_code == 304 and len(_chamadas_tj) == 1, str(_r.status_code))
     _r404_tj = [_pub_tj.get(f"/recibo/{c}/mapa.jpg").status_code for c in (_rid0_tj, "F" * 14, "XYZ", _rid_tj())]
     check("mapa: recibo sem trajeto, codigo que nao existe e codigo malformado respondem 404, sem pedir nada",
           _r404_tj == [404] * 4 and len(_chamadas_tj) == 1, f"{_r404_tj} {len(_chamadas_tj)}")
+    _lido_tj = _Img_tj.open(io.BytesIO(A._jpeg_conferido(_jpeg_progressivo_tj)["jpeg"]))
+    check("mapa: a imagem e regravada em JPEG simples (RGB, sem progressivo), que e o que o PDF do app embute",
+          _Img_tj.open(io.BytesIO(_jpeg_progressivo_tj)).info.get("progressive") and not _lido_tj.info.get("progressive")
+          and _lido_tj.mode == "RGB" and _lido_tj.size == (1280, 720) and _jpeg_guardado_tj[:3] == b"\xff\xd8\xff")
     check("mapa: so JPEG inteiro entra no cache (PNG, JSON de erro, vazio e imagem cortada ficam de fora)",
           A._jpeg_conferido(_jpeg_tj)["largura"] == 1280 and A._jpeg_conferido(_png_tj) is None
           and A._jpeg_conferido(b'{"statusCode":401}') is None and A._jpeg_conferido(b"") is None
@@ -7452,7 +7461,7 @@ try:
     A.get_store().reset_counter(f"mapa:{_rid2_tj}:{A.today_br()}")       # "no dia seguinte"
     _r = _pub_tj.get(f"/recibo/{_rid2_tj}/mapa.jpg")
     check("mapa: a falha nao ficou guardada: na tentativa seguinte o mapa vem e fica",
-          _r.status_code == 200 and _r.get_data() == _jpeg_tj and _mapa_guardado_tj(_rid2_tj) == (1280, 720, len(_jpeg_tj)),
+          _r.status_code == 200 and _r.get_data() == _jpeg_guardado_tj and _mapa_guardado_tj(_rid2_tj) == (1280, 720, len(_jpeg_guardado_tj)),
           f"{_r.status_code} {_mapa_guardado_tj(_rid2_tj)}")
     _rid3_tj = _rid_tj()
     _emitir_tj(_rid3_tj, trajeto=_poli_tj)
@@ -7468,7 +7477,7 @@ try:
     _r = _ctj.get(f"/api/trajeto/{_rid1_tj}/mapa", headers=_cab_tj)
     _j_tj = _r.get_json() or {}
     check("api: o dono recebe o mapa do proprio recibo em base64, com as medidas",
-          _r.status_code == 200 and base64.b64decode(_j_tj.get("jpeg_base64", "")) == _jpeg_tj
+          _r.status_code == 200 and base64.b64decode(_j_tj.get("jpeg_base64", "")) == _jpeg_guardado_tj
           and (_j_tj.get("largura"), _j_tj.get("altura")) == (1280, 720), f"{_r.status_code} {list(_j_tj)}")
     _co_tj = A.app.test_client()
     _r = _co_tj.post("/api/cadastro", json={

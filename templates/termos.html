@@ -95,6 +95,28 @@
             cobrado, e o valor do recibo, são definidos por você, conforme as regras do serviço de
             táxi do seu município.
           </p>
+          <p id="taximetro-pelo-gps">
+            <strong>Taxímetro pelo GPS (a partir da versão 1.9 do app).</strong> Se você ligar essa
+            opção na tela da corrida, o app calcula um valor pela distância e pelo tempo que o GPS do
+            aparelho mediu, com a tarifa e a bandeira que você mesmo informou. O nome é só o do
+            recurso: <strong>ele não é um taxímetro aferido pelo Inmetro</strong> e não substitui o
+            taxímetro do veículo onde ele é obrigatório. O GPS do celular erra, perde o sinal em túneis
+            e entre prédios, e a medida é aproximada. O valor calculado é uma sugestão, que você confere
+            e pode corrigir antes de cobrar. O valor cobrado, e o valor do recibo, são sempre os que você
+            confirma, conforme as regras do serviço de táxi ou de transporte do seu município. Onde o
+            taxímetro aferido é obrigatório, cobre pelo dele.
+          </p>
+          <p id="trajeto-no-recibo">
+            <strong>Caminho da corrida e trajeto no recibo (a partir da versão 1.9 do app).</strong> Com
+            uma corrida aberta, o app grava o caminho pelo GPS do aparelho, como descreve a seção 2.3 da
+            <a href="{{ url_for('privacidade') }}">Política de Privacidade</a>. Se você deixar marcada a
+            caixa "Mostrar o trajeto no recibo", o desenho do caminho, sem o começo e o fim, passa a
+            fazer parte do recibo e fica visível para quem tiver o link, por {{ trajeto_dias }} dias. O
+            desenho é aproximado e pode ter trechos sem gravação: ele não prova a distância percorrida
+            nem substitui o registro do taxímetro. Cabe a você avisar o passageiro de que o recibo mostra
+            o trajeto, e desmarcar a caixa quando ele não quiser. O mapa de ruas é desenhado pelo serviço
+            Geoapify, com dados do OpenStreetMap.
+          </p>
           <p>
             A distância e o tempo da estimativa são conteúdo do Google Maps. Ao usar a estimativa,
             você também fica sujeito aos

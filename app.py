@@ -5794,6 +5794,10 @@ def api_criar_recibo():
         # O app que imprime o logo no PDF manda `logo_id` (o que ele usou, ou
         # vazio); o app ate a 1.8 nao manda nada, e vale a regra do site.
         gravar_logo_no_recibo(rid, g.user, dados["logo_id"] if "logo_id" in dados else _LOGO_NAO_INFORMADO)
+        # O caminho da corrida gravado pelo GPS do app (1.9), quando o motorista
+        # deixou a caixa marcada. Trajeto que não serve é ignorado: o recibo
+        # nunca é recusado por causa dele.
+        gravar_trajeto_no_recibo(rid, g.user, dados.get("trajeto"))
         ativar_indicacao(g.user)
 
     # O e-mail NAO sai daqui. Quem decide e o motorista, tocando em "Enviar por
@@ -6743,6 +6747,12 @@ def tarefa_limpeza():
     except Exception as exc:  # migração 0024 ainda não aplicada
         app.logger.warning("limpeza de logos sem uso pulada: %s", _codigo_do_erro(exc))
         logos_removidos = 0
+    # Mapas do trajeto de recibos que já passaram do prazo de mostrá-lo (migração 0025).
+    try:
+        mapas_removidos = limpar_mapas_vencidos()
+    except Exception as exc:  # migração 0025 ainda não aplicada
+        app.logger.warning("limpeza de mapas do trajeto pulada: %s", _codigo_do_erro(exc))
+        mapas_removidos = 0
 
     incompleto = receipts_left or counters_left or lancamentos_left
     app.logger.info(
@@ -6760,6 +6770,7 @@ def tarefa_limpeza():
             "acessos_removidos": acessos_removidos,
             "lancamentos_removidos": lancamentos_removidos,
             "logos_removidos": logos_removidos,
+            "mapas_removidos": mapas_removidos,
             "pro_expirados": pro_expirados,
             "lembretes_enviados": lembretes,
             "backlog_restante": incompleto,
@@ -7749,14 +7760,16 @@ def privacidade():
     return render_template("privacidade.html", updated_at=POLITICA_ATUALIZADA_EM,
                            vendas_a_partir=CONTATO_DE_VENDAS_A_PARTIR,
                            caixa_a_partir=CAIXA_A_PARTIR,
-                           whatsapp_a_partir=WHATSAPP_OFERTAS_A_PARTIR)
+                           whatsapp_a_partir=WHATSAPP_OFERTAS_A_PARTIR,
+                           trajeto_dias=TRAJETO_DIAS_NA_PAGINA)
 
 
 @app.get("/termos")
 def termos():
     return render_template("termos.html", updated_at=POLITICA_ATUALIZADA_EM,
                            vendas_a_partir=CONTATO_DE_VENDAS_A_PARTIR,
-                           caixa_a_partir=CAIXA_A_PARTIR)
+                           caixa_a_partir=CAIXA_A_PARTIR,
+                           trajeto_dias=TRAJETO_DIAS_NA_PAGINA)
 
 
 @app.get("/excluir-conta")
@@ -8554,6 +8567,399 @@ def denunciar_recibo(rid: str):
     return pagina(form={}, enviada=True)
 
 
+# ── Trajeto da corrida no recibo (app 1.9; migração 0025) ────────────────────
+#
+# O app grava o caminho da corrida pelo GPS e manda o traço com o recibo (campo
+# `trajeto` do POST /api/recibos, polyline de precisão 5), já sem as pontas e
+# simplificado. Aqui ele é conferido, guardado e desenhado na página do recibo:
+# em SVG, sempre, e num mapa de ruas (Geoapify Static Maps) quando o servidor
+# tem GEOAPIFY_API_KEY. A imagem do mapa sai do nosso domínio
+# (/recibo/<rid>/mapa.jpg): a chave não vai ao navegador, a CSP (img-src 'self')
+# não muda, e o Geoapify não fica sabendo quem abre o recibo.
+
+TRAJETO_TEXTO_MAX = 6000
+TRAJETO_PONTOS_MIN, TRAJETO_PONTOS_MAX = 2, 600
+TRAJETO_METROS_MIN, TRAJETO_METROS_MAX = 100, 300_000
+# Por quantos dias, a contar da emissão, o recibo mostra o trajeto (página, mapa
+# e a rota do app). DECISÃO PENDENTE do Anderson: a Política cita este número,
+# que chega ao texto pela variável `trajeto_dias`.
+TRAJETO_DIAS_NA_PAGINA = 90
+TRAJETO_LEGENDA = ("Trajeto registrado pelo GPS do aplicativo do motorista. "
+                   "É aproximado, e o começo e o fim do caminho não aparecem.")
+# O alfabeto do polyline vai do "?" (63) ao "~" (126).
+_TRAJETO_RE = re.compile(r"[?-~]{2,%d}" % TRAJETO_TEXTO_MAX)
+_RAIO_DA_TERRA_M = 6371000
+
+
+def decodificar_trajeto(texto: str) -> list[tuple[float, float]] | None:
+    """Polyline de precisão 5 → [(lat, lng), ...], como o `decodificar` do app
+    (mobile/www/trajeto.js). None quando o texto não fecha (número cortado no
+    meio) ou passa do teto de pontos."""
+    pontos, i, lat, lng, fim = [], 0, 0, 0, len(texto)
+    while i < fim:
+        par = []
+        for _ in range(2):
+            resultado = desloca = 0
+            while True:
+                # Latitude e longitude cabem em 6 pedaços de 5 bits: mais que
+                # isso é texto inventado, não um traço.
+                if i >= fim or desloca > 30:
+                    return None
+                b = ord(texto[i]) - 63
+                i += 1
+                resultado |= (b & 0x1F) << desloca
+                desloca += 5
+                if b < 0x20:
+                    break
+            par.append(~(resultado >> 1) if resultado & 1 else resultado >> 1)
+        lat += par[0]
+        lng += par[1]
+        pontos.append((lat / 1e5, lng / 1e5))
+        if len(pontos) > TRAJETO_PONTOS_MAX:
+            return None
+    return pontos
+
+
+def _metros_entre(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Distância entre dois pontos (lat, lng), em metros (haversine)."""
+    d_lat, d_lng = math.radians(b[0] - a[0]), math.radians(b[1] - a[1])
+    h = (math.sin(d_lat / 2) ** 2
+         + math.cos(math.radians(a[0])) * math.cos(math.radians(b[0])) * math.sin(d_lng / 2) ** 2)
+    return 2 * _RAIO_DA_TERRA_M * math.asin(min(1.0, math.sqrt(h)))
+
+
+def trajeto_valido(valor) -> str | None:
+    """O trajeto como vai ser guardado, ou None se não serve: fora do alfabeto
+    do polyline, longo demais, com pontos de menos ou de mais, coordenada fora
+    do mapa, ou caminho curto ou comprido demais para uma corrida."""
+    if not isinstance(valor, str) or not _TRAJETO_RE.fullmatch(valor):
+        return None
+    pontos = decodificar_trajeto(valor)
+    if not pontos or not (TRAJETO_PONTOS_MIN <= len(pontos) <= TRAJETO_PONTOS_MAX):
+        return None
+    if any(abs(lat) > 90 or abs(lng) > 180 for lat, lng in pontos):
+        return None
+    metros = sum(_metros_entre(pontos[i - 1], pontos[i]) for i in range(1, len(pontos)))
+    if not (TRAJETO_METROS_MIN <= metros <= TRAJETO_METROS_MAX):
+        return None
+    return valor
+
+
+def gravar_trajeto_no_recibo(rid: str, usuario: dict, valor) -> bool:
+    """Guarda no recibo recém-criado o trajeto que o app mandou. Nunca derruba a
+    emissão: o recibo já foi gravado, e trajeto que não serve (ou banco ainda
+    sem a coluna da migração 0025) só deixa o recibo sem o desenho."""
+    if valor in (None, ""):
+        return False
+    trajeto = trajeto_valido(valor)
+    if not trajeto:
+        app.logger.info("trajeto do recibo %s ignorado: não passou na conferência", rid)
+        return False
+    try:
+        with get_store().pool.connection() as conn:
+            conn.execute("update public.receipts set route_polyline = %s where rid = %s and driver_id = %s",
+                         (trajeto, rid, str(usuario["_id"])))
+        return True
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.error("trajeto não gravado no recibo %s: %s", rid, _codigo_do_erro(exc))
+        return False
+
+
+def trajeto_do_recibo(receipt: dict | None) -> dict | None:
+    """O trajeto que o recibo mostra, ou None: recibo sem trajeto, fora do prazo
+    (TRAJETO_DIAS_NA_PAGINA, contado da emissão) ou migração 0025 pendente."""
+    if not receipt or not receipt.get("rid"):
+        return None
+    emitido = _instante(receipt.get("created_at"))
+    if not emitido or datetime.now(timezone.utc) - emitido > timedelta(days=TRAJETO_DIAS_NA_PAGINA):
+        return None
+    try:
+        with get_store().pool.connection() as conn:
+            linha = conn.execute(
+                "select route_polyline from public.receipts where rid = %s", (receipt["rid"],)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("trajeto do recibo %s não lido: %s", receipt["rid"], _codigo_do_erro(exc))
+        return None
+    texto = linha["route_polyline"] if linha else None
+    pontos = decodificar_trajeto(texto) if texto else None
+    if not pontos or len(pontos) < 2:
+        return None
+    return {"polyline": texto, "pontos": pontos}
+
+
+def desenho_do_trajeto(pontos: list[tuple[float, float]], largura: int = 640, altura: int = 360,
+                       margem: int = 30) -> dict | None:
+    """O traço dentro de um retângulo de `largura` x `altura`, com o norte para
+    cima e a mesma escala nos dois eixos: a mesma conta do `paraSvg` do app.
+    Devolve o "d" do <path>, onde ficam a saída e a chegada, e a barra de escala."""
+    if not pontos or len(pontos) < 2:
+        return None
+    # Graus para metros num plano, em volta do meio do traço: numa corrida de
+    # cidade o erro da projeção é de centímetros.
+    k = math.cos(math.radians(sum(lat for lat, _ in pontos) / len(pontos)))
+    xy = [(_RAIO_DA_TERRA_M * math.radians(lng) * k, _RAIO_DA_TERRA_M * math.radians(lat)) for lat, lng in pontos]
+    min_x, max_x = min(x for x, _ in xy), max(x for x, _ in xy)
+    min_y, max_y = min(y for _, y in xy), max(y for _, y in xy)
+    largura_m, altura_m = max(max_x - min_x, 1.0), max(max_y - min_y, 1.0)
+    # A faixa de baixo é da barra de escala: o traço e as marcas não descem até ela.
+    faixa = 14
+    escala = min((largura - 2 * margem) / largura_m, (altura - 2 * margem - faixa) / altura_m)   # pixels por metro
+    sobra_x, sobra_y = (largura - largura_m * escala) / 2, (altura - faixa - altura_m * escala) / 2
+    tela = [(round(sobra_x + (x - min_x) * escala, 1),
+             round(sobra_y + (max_y - y) * escala, 1))         # o y da tela cresce para baixo
+            for x, y in xy]
+    # Barra de escala: o maior comprimento "redondo" que cabe num quarto da largura.
+    redondos = (20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000)
+    cabem = [m for m in redondos if m * escala <= largura / 4]
+    metros = cabem[-1] if cabem else redondos[0]
+    barra, base = round(metros * escala, 1), altura - 12
+    return {
+        "largura": largura, "altura": altura,
+        "d": " ".join(f"{'L' if i else 'M'}{x:g} {y:g}" for i, (x, y) in enumerate(tela)),
+        # Bolinha na saída e quadrado na chegada, como na linha do tempo do recibo.
+        "saida": {"cx": f"{tela[0][0]:g}", "cy": f"{tela[0][1]:g}"},
+        "chegada": {"x": f"{tela[-1][0] - 8:g}", "y": f"{tela[-1][1] - 8:g}"},
+        "barra": {"d": f"M14 {base - 6} v6 h{barra:g} v-6", "metros": metros,
+                  "rotulo_x": f"{14 + barra + 8:g}", "rotulo_y": str(base),
+                  "rotulo": f"{metros} m" if metros < 1000 else f"{metros // 1000} km"},
+    }
+
+
+# ── Trajeto: o mapa de ruas (Geoapify Static Maps) ───────────────────────────
+#
+# Conferido na documentação em 03/12/2026 (apidocs.geoapify.com/docs/maps/static
+# e a especificação OpenAPI 1.2.0 de lá):
+#   * POST https://maps.geoapify.com/v1/staticmap com o pedido em JSON (o GET
+#     tem teto de 2.048 caracteres, e o traço sozinho chega a 6.000); a chave
+#     vai no cabeçalho x-api-key, que não fica em registro de endereço;
+#   * o traço entra como geometria "polyline5" (até 10.000 caracteres), o mesmo
+#     formato que o app manda;
+#   * a resposta é a imagem (JPEG por padrão); erro vem em JSON, com 400, 401
+#     ou 429;
+#   * os créditos (OpenStreetMap, OpenMapTiles e, no plano grátis, Geoapify)
+#     saem escritos no canto da própria imagem; a página os repete embaixo.
+#   * custo: 1 crédito por pedido + ladrilhos / 4 + 1 por marcador; o plano
+#     grátis dá 3.000 créditos por dia.
+# Sem chave nada daqui roda: a página mostra só o SVG.
+
+GEOAPIFY_URL = "https://maps.geoapify.com/v1/staticmap"
+MAPA_LARGURA, MAPA_ALTURA, MAPA_ESCALA = 640, 360, 2     # a imagem sai com o dobro, para tela boa e impressão
+MAPA_ESTILO = "osm-bright"
+MAPA_PRAZO_S = 6
+MAPA_BYTES_MAX = 3_000_000
+# Teto de pedidos ao Geoapify por dia, para a conta não passar do plano grátis
+# mesmo com abuso (cada mapa gasta de 4 a 7 créditos), e quantas vezes por dia
+# o mesmo recibo pode tentar de novo depois de uma falha.
+MAPAS_POR_DIA = 400
+MAPA_TENTATIVAS_POR_RECIBO = 3
+MAPA_CREDITOS = "© OpenStreetMap contributors · © OpenMapTiles · Powered by Geoapify"
+
+
+def chave_do_mapa() -> str:
+    return os.environ.get("GEOAPIFY_API_KEY", "").strip()
+
+
+def area_do_mapa(pontos: list[tuple[float, float]]) -> dict:
+    """O retângulo que o mapa mostra: o traço com uma folga em volta, e nunca
+    tão fechado que um traço curto vire meia dúzia de casas na tela."""
+    lats, lngs = [lat for lat, _ in pontos], [lng for _, lng in pontos]
+    k = max(math.cos(math.radians(sum(lats) / len(lats))), 0.01)
+    alto = max(max(lats) - min(lats), 0.004)                 # ~450 m
+    largo = max(max(lngs) - min(lngs), 0.004 / k)
+    meio_lat, meio_lng = (max(lats) + min(lats)) / 2, (max(lngs) + min(lngs)) / 2
+    alto, largo = alto * 1.3, largo * 1.3
+    return {"type": "rect", "value": {
+        "lat1": round(min(meio_lat + alto / 2, 90), 6), "lon1": round(max(meio_lng - largo / 2, -180), 6),
+        "lat2": round(max(meio_lat - alto / 2, -90), 6), "lon2": round(min(meio_lng + largo / 2, 180), 6)}}
+
+
+def montar_pedido_do_mapa(trajeto: str, pontos: list[tuple[float, float]], chave: str) -> urllib.request.Request:
+    """O pedido ao Geoapify: o mapa de ruas, o traço e uma marca em cada ponta
+    (A, de onde o desenho começa; B, onde termina). Só o traço vai para lá:
+    nada do motorista, do passageiro ou do recibo."""
+    marca = {"type": "circle", "color": "#1d1312", "size": 30, "contentsize": 16,
+             "contentcolor": "#ffffff", "whitecircle": "no", "shadow": "no"}
+    corpo = {
+        "style": MAPA_ESTILO, "width": MAPA_LARGURA, "height": MAPA_ALTURA, "scaleFactor": MAPA_ESCALA,
+        "format": "jpeg", "lang": "pt",
+        "area": area_do_mapa(pontos),
+        "geometries": [{"type": "polyline5", "value": trajeto,
+                        "linecolor": "#1b4fa8", "linewidth": 5, "lineopacity": 0.9}],
+        "markers": [{"lat": pontos[0][0], "lon": pontos[0][1], "text": "A", **marca},
+                    {"lat": pontos[-1][0], "lon": pontos[-1][1], "text": "B", **marca}],
+    }
+    return urllib.request.Request(
+        GEOAPIFY_URL, data=json.dumps(corpo).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "x-api-key": chave,
+                 "User-Agent": f"{APP_NAME.replace(' ', '-')}/1.0"})
+
+
+def _enviar_ao_geoapify(pedido: urllib.request.Request) -> bytes:
+    with urllib.request.urlopen(pedido, timeout=MAPA_PRAZO_S) as resposta:
+        return resposta.read(MAPA_BYTES_MAX + 1)
+
+
+def _jpeg_conferido(dados: bytes | None) -> dict | None:
+    """Só JPEG de verdade entra no cache: uma resposta de erro, ou de outro
+    formato, guardada como imagem ficaria quebrada na página para sempre.
+
+    A imagem é regravada em JPEG simples (RGB, sem progressivo, sem metadados),
+    como o logo: o app a embute no PDF do recibo do jeito que recebe, e é esse
+    o formato que todo leitor de PDF abre."""
+    if not dados or len(dados) > MAPA_BYTES_MAX or dados[:3] != b"\xff\xd8\xff":
+        return None
+    try:
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(dados)) as imagem:
+            if imagem.format != "JPEG":
+                return None
+            largura, altura = imagem.size
+            if not (1 <= largura <= 4096 and 1 <= altura <= 4096):
+                return None
+            saida = io.BytesIO()
+            # O convert lê até o fim: imagem cortada no meio do caminho estoura aqui.
+            imagem.convert("RGB").save(saida, "JPEG", quality=88, progressive=False)
+    except Exception:
+        return None
+    return {"jpeg": saida.getvalue(), "largura": largura, "altura": altura}
+
+
+def pedir_mapa_ao_geoapify(trajeto: str, pontos: list[tuple[float, float]]) -> dict | None:
+    """{jpeg, largura, altura} vindo do Geoapify, ou None (sem chave, recusa,
+    demora ou resposta que não é imagem). A chave nunca vai para o log."""
+    chave = chave_do_mapa()
+    if not chave:
+        return None
+    try:
+        dados = _enviar_ao_geoapify(montar_pedido_do_mapa(trajeto, pontos, chave))
+    except urllib.error.HTTPError as exc:
+        # 401: chave errada; 429: cota do dia; 400: pedido que ele não aceitou.
+        app.logger.error("Geoapify recusou o mapa do trajeto (HTTP %s)", exc.code)
+        return None
+    except Exception as exc:
+        app.logger.warning("Geoapify não respondeu ao mapa do trajeto: %s", type(exc).__name__)
+        return None
+    mapa = _jpeg_conferido(dados)
+    if not mapa:
+        app.logger.error("Geoapify devolveu algo que não é um JPEG no mapa do trajeto")
+    return mapa
+
+
+def mapa_do_recibo(receipt: dict | None) -> dict | None:
+    """A imagem do mapa deste recibo, {jpeg, largura, altura}: a guardada, ou
+    pedida agora ao Geoapify e guardada para a próxima vez. None sem chave, sem
+    trajeto (ou fora do prazo), com o teto do dia atingido ou se o pedido
+    falhou. Falha não é guardada: a próxima abertura tenta de novo."""
+    if not chave_do_mapa():
+        return None
+    trajeto = trajeto_do_recibo(receipt)
+    if not trajeto:
+        return None
+    rid = receipt["rid"]
+    store = get_store()
+    try:
+        with store.pool.connection() as conn:
+            linha = conn.execute(
+                "select jpeg, width, height from public.receipt_maps where rid = %s", (rid,)).fetchone()
+    except Exception as exc:
+        if not _migracao_email_pendente(exc):
+            app.logger.warning("mapa do recibo %s não lido: %s", rid, _codigo_do_erro(exc))
+        return None
+    if linha:
+        return {"jpeg": bytes(linha["jpeg"]), "largura": linha["width"], "altura": linha["height"]}
+
+    # A página do recibo é pública: sem os tetos, quem tem um link (ou muitos)
+    # gastaria a cota do Geoapify repetindo um pedido que falha.
+    hoje = today_br()
+    try:
+        if store.bump_counter(f"mapa:{rid}:{hoje}") > MAPA_TENTATIVAS_POR_RECIBO:
+            return None
+        if store.bump_counter(f"mapa:todos:{hoje}") > MAPAS_POR_DIA:
+            app.logger.error("Mapa do trajeto: teto global de %s por dia atingido", MAPAS_POR_DIA)
+            return None
+    except Exception as exc:
+        # Sem conseguir contar, não pede: o teto é o que protege a cota.
+        app.logger.warning("mapa do recibo %s: contador indisponível: %s", rid, _codigo_do_erro(exc))
+        return None
+    mapa = pedir_mapa_ao_geoapify(trajeto["polyline"], trajeto["pontos"])
+    if not mapa:
+        return None
+    try:
+        with store.pool.connection() as conn:
+            # Duas aberturas ao mesmo tempo pedem dois mapas: fica o primeiro.
+            conn.execute(
+                """insert into public.receipt_maps (rid, jpeg, width, height) values (%s, %s, %s, %s)
+                   on conflict (rid) do nothing""", (rid, mapa["jpeg"], mapa["largura"], mapa["altura"]))
+    except Exception as exc:
+        # Não guardou: a imagem vai do mesmo jeito, e a próxima abertura pede de novo.
+        app.logger.warning("mapa do recibo %s não guardado: %s", rid, _codigo_do_erro(exc))
+    return mapa
+
+
+def trajeto_para_a_pagina(receipt: dict) -> dict | None:
+    """O que a página do recibo precisa para desenhar o trajeto, ou None."""
+    trajeto = trajeto_do_recibo(receipt)
+    desenho = desenho_do_trajeto(trajeto["pontos"]) if trajeto else None
+    if not desenho:
+        return None
+    com_mapa = bool(chave_do_mapa())
+    return {**desenho, "legenda": TRAJETO_LEGENDA,
+            "mapa_url": url_for("recibo_mapa", rid=receipt["rid"]) if com_mapa else None,
+            "mapa_largura": MAPA_LARGURA, "mapa_altura": MAPA_ALTURA,
+            "mapa_creditos": MAPA_CREDITOS if com_mapa else ""}
+
+
+def limpar_mapas_vencidos() -> int:
+    """Limpeza diária: a imagem do mapa de recibo que já passou do prazo de
+    mostrar o trajeto sai do banco (é cópia; ninguém mais a pede)."""
+    with get_store().pool.connection() as conn:
+        return conn.execute(
+            """delete from public.receipt_maps m using public.receipts r
+                where r.rid = m.rid and r.created_at < now() - make_interval(days => %s)""",
+            (TRAJETO_DIAS_NA_PAGINA,)).rowcount
+
+
+@app.get("/recibo/<rid>/mapa.jpg")
+def recibo_mapa(rid: str):
+    """A imagem do mapa na página do recibo. Pública como a página (quem tem o
+    link do recibo vê o mapa), e 404 sem trajeto, sem chave, fora do prazo ou
+    quando o Geoapify falhou: a página então fica com o desenho em SVG."""
+    rid = rid.upper()
+    receipt = get_store().get_receipt(rid) if re.fullmatch(r"[0-9A-F]{%d}" % RID_LENGTH, rid) else None
+    mapa = mapa_do_recibo(receipt)
+    if not mapa:
+        resposta = make_response("", 404)
+        resposta.headers["Cache-Control"] = "no-store"     # o "não deu agora" não fica guardado
+        return resposta
+    resposta = _resposta_de_imagem(mapa["jpeg"], "image/jpeg", publica=True)
+    resposta.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return resposta
+
+
+# Fora de /api/recibos de propósito: a Política diz que o app não busca recibos
+# no servidor, e dois testes de guarda conferem que não há GET de recibos na
+# API nem chamada do app a /api/recibos que não seja POST.
+@app.get("/api/trajeto/<rid>/mapa")
+@api_login_required
+def api_mapa_do_trajeto(rid: str):
+    """O mapa do trajeto de um recibo do próprio motorista, para o app pôr no
+    PDF: {jpeg_base64, largura, altura}. 404 para recibo de outro, sem trajeto,
+    fora do prazo ou sem mapa."""
+    rid = rid.upper()
+    receipt = get_store().get_receipt(rid) if re.fullmatch(r"[0-9A-F]{%d}" % RID_LENGTH, rid) else None
+    if not receipt or str(receipt.get("driver_id") or "") != str(g.user["_id"]):
+        return jsonify({"erro": "nao_encontrado"}), 404
+    mapa = mapa_do_recibo(receipt)
+    if not mapa:
+        return jsonify({"erro": "sem_mapa"}), 404
+    import base64
+    return jsonify({"jpeg_base64": base64.b64encode(mapa["jpeg"]).decode("ascii"),
+                    "largura": mapa["largura"], "altura": mapa["altura"]})
+
+
 # ── Receipt view ──────────────────────────────────────────────────────────────
 
 @app.get("/recibo/<rid>")
@@ -8608,6 +9014,8 @@ def recibo_view(rid: str):
     # o recibo volta à marca do Recibo Táxi sem ninguém reemitir nada.
     context["logo"] = logo_do_recibo(rid)
     context["logo_alt"] = texto_alternativo_do_logo(receipt.get("driver_snapshot") or {})
+    # O caminho gravado pelo GPS do app, quando o recibo tem e ainda está no prazo.
+    context["trajeto"] = trajeto_para_a_pagina(receipt)
     extras = {}
     if context["logo"]:
         # A prévia do link (WhatsApp) também deixa de ser o desenho do táxi.

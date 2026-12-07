@@ -1527,6 +1527,25 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
 /* Endereco colado sem espaco (um link, um codigo) quebra em vez de vazar. */
 .rt-address { font-size: .9rem; font-weight: 700; color: var(--ink); margin-top: .1rem; overflow-wrap: anywhere; }
 
+/* Trajeto da corrida: o mapa de ruas (quando ha) ou o desenho do caminho. O
+   desenho e feito de tracos e preenchimentos de SVG, que a impressao mantem.
+   Os [hidden] vem escritos: o display de cima venceria o do navegador. */
+.receipt-route { margin: .9rem 0 0; }
+.receipt-route-map {
+  display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
+  border-radius: 12px; background-color: rgba(29,19,18,.05);
+}
+.receipt-route-map[hidden], .receipt-route-svg[hidden], .receipt-route-caption span[hidden] { display: none; }
+.receipt-route-svg { border: 1px solid rgba(29,19,18,.14); border-radius: 12px; overflow: hidden; }
+.receipt-route-svg svg { display: block; width: 100%; height: auto; }
+/* Medidas na escala do desenho (640 de largura): no celular ele encolhe pela metade. */
+.rr-line { stroke: var(--coal); stroke-width: 6; }
+.rr-start, .rr-end { fill: var(--coal); stroke: #fff; stroke-width: 3; }
+.rr-scale { stroke: var(--muted); stroke-width: 2; }
+.rr-scale-label { fill: var(--muted); font-size: 20px; font-weight: 700; }
+.receipt-route-caption { margin-top: .45rem; font-size: .76rem; color: var(--muted); }
+.receipt-route-caption span { display: block; }
+
 .receipt-stats { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .9rem; }
 .receipt-stat { background-color: rgba(29,19,18,.05); border-radius: 12px; padding: .6rem .75rem; }
 .receipt-stat-value {
@@ -1860,6 +1879,12 @@ select.form-control-db { background-color: rgba(255,255,255,.78); color: var(--i
   .receipt-amount-label, .detail-label, .receipt-doc-footer-text,
   .receipt-section-title, .rt-label, .receipt-doc-legal { color: #555 !important; }
   .rt-marker { border-color: #111 !important; }
+  .rr-line { stroke: #111 !important; }
+  .rr-start, .rr-end { fill: #111 !important; }
+  .rr-scale { stroke: #555 !important; }
+  .rr-scale-label { fill: #555 !important; }
+  .receipt-route-caption { color: #555 !important; }
+  .receipt-route-svg { border-color: #ccc !important; }
   .rt-stop-start::before { border-left-color: #777 !important; }
   .receipt-stat { background: none !important; border: 1px solid #ccc; }
   .receipt-payment-method { background-color: #f5f5f5 !important; color: #333 !important; border-color: #ccc !important; }

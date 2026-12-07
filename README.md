@@ -94,6 +94,7 @@ reservadas para documentação.
 | `EMAIL_REPLY_TO` | para a automação | Caixa que recebe as respostas dos e-mails automáticos. Sem ela, as respostas se perdem |
 | `EMAIL_FROM_AUTOMACAO` | não | Remetente dos e-mails automáticos. Padrão: o `EMAIL_FROM` |
 | `EMAIL_AVISOS` | não | Quem recebe os avisos de cadastro novo e de assinatura nova. Padrão: `suporte@recibotaxi.com.br`; vazio desliga |
+| `GEOAPIFY_API_KEY` | para o mapa do trajeto | Chave do Geoapify (Static Maps). Vazio: o recibo mostra o trajeto só como desenho, sem as ruas |
 
 ## Banco
 
@@ -117,6 +118,9 @@ Schema em `supabase/migrations/`. Tabelas principais:
   "Caixa (app 1.8)")
 - `affiliate_commissions` e `affiliate_settings` — comissões e valores do
   programa de afiliados (migração 0023; ver "Afiliados")
+- `receipt_maps` — cópia da imagem do mapa do trajeto de cada recibo (migração
+  0025; ver "Trajeto da corrida no recibo"). O traço fica em
+  `receipts.route_polyline`
 
 **Toda tabela de `public` tem RLS ligado e nenhuma policy** (migração 0006). O
 app conecta como `postgres`, dono das tabelas, e não é afetado; o que o RLS
@@ -463,6 +467,44 @@ fase do servidor; o app (bloco em "Meus dados" e logo no PDF) vem depois.
 - Sem a migração 0024 tudo isto fica desligado, sem erro: ninguém envia, o
   recibo sai com a nossa marca e a denúncia responde "indisponível".
 
+## Trajeto da corrida no recibo (app 1.9)
+
+O app grava o caminho da corrida pelo GPS e, com a caixa "Mostrar o trajeto no
+recibo" marcada, manda o traço junto com o recibo (migração 0025).
+
+- **Contrato:** campo opcional `trajeto` no `POST /api/recibos`: texto no
+  formato polyline, precisão 5 (o `codificar` do `mobile/www/trajeto.js`). O
+  app já tira de 200 a 400 m de cada ponta e simplifica (até 500 pontos).
+- **Conferência:** só o alfabeto do polyline, até 6.000 caracteres, de 2 a 600
+  pontos, coordenadas válidas e de 100 m a 300 km de comprimento. **Trajeto
+  que não serve nunca recusa o recibo:** é ignorado, e o recibo sai sem o
+  desenho. Fica em `receipts.route_polyline`. O reenvio do mesmo recibo
+  continua idempotente e não troca o trajeto.
+- **Página do recibo:** bloco logo depois da linha do tempo. Sem chave, um SVG
+  desenhado no servidor (norte para cima, bolinha na saída, quadrado na
+  chegada e barra de escala). Com `GEOAPIFY_API_KEY`, a imagem
+  `/recibo/<código>/mapa.jpg`: o mapa de ruas com o traço e as marcas A e B.
+  Se a imagem não vier, a página volta ao SVG.
+- **Mapa (Geoapify Static Maps):** pedido por `POST` em JSON, com a chave no
+  cabeçalho `x-api-key`, na primeira vez que alguém abre o recibo; a imagem
+  (1280×720, JPEG) fica em `receipt_maps` e não é pedida de novo. Falha não é
+  guardada. Tetos: 3 tentativas por recibo por dia e `MAPAS_POR_DIA` (400)
+  pedidos por dia no total, para caber no plano grátis (3.000 créditos por
+  dia; cada mapa gasta de 4 a 7). A imagem sai do nosso domínio: a CSP
+  (`img-src 'self'`) não muda, e o Geoapify não vê quem abre o recibo. Os
+  créditos (OpenStreetMap, OpenMapTiles, Geoapify) saem na imagem e embaixo
+  dela.
+- **Prazo:** `TRAJETO_DIAS_NA_PAGINA` (90). Depois disso a página, a imagem e a
+  rota do app deixam de mostrar o trajeto, e a limpeza diária apaga a imagem.
+  O traço continua em `receipts.route_polyline` até o recibo ser apagado. A
+  Política e os Termos citam o número, que chega aos textos por `trajeto_dias`.
+- **API do app:** `GET /api/trajeto/<código>/mapa` devolve
+  `{jpeg_base64, largura, altura}` do mapa de um recibo do próprio motorista
+  (404 nos outros casos). Fica fora de `/api/recibos` de propósito: a Política
+  diz que o app não busca recibos no servidor, e a suíte confere isso.
+- Sem a migração 0025 tudo isto fica desligado, sem erro: o recibo é aceito e
+  sai sem o trajeto.
+
 ## Caixa (app 1.8)
 
 O Caixa é o controle de receitas e despesas do motorista, **dentro do app** e
@@ -547,7 +589,9 @@ promete. Sem a migração, o bloco aparece como indisponível.
 (o que a Política de Privacidade promete), contadores de rate limit antigos e os
 túmulos do Caixa (lançamentos apagados no app) há mais de 29 dias: como a limpeza
 roda uma vez por dia, o corte um dia antes faz nenhum túmulo passar dos 30 dias
-que a Política promete. Com backlog, o túmulo mais velho sai primeiro.
+que a Política promete. Com backlog, o túmulo mais velho sai primeiro. Apaga
+também a imagem do mapa dos recibos que já passaram do prazo de mostrar o
+trajeto (ver "Trajeto da corrida no recibo").
 
 Protegida por `Authorization: Bearer $CRON_SECRET`. O `vercel.json` agenda a
 chamada diária às 04:00 UTC. Sem `CRON_SECRET` a rota fica fechada.

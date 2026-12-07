@@ -99,6 +99,7 @@
           <ul class="legal-list">
             <li>Nome do passageiro, e-mail, WhatsApp e, quando informados pelo motorista, CPF ou CNPJ e razão social (para o passageiro prestar contas da despesa). Na página pública do recibo e nas mensagens, o CPF aparece com o meio oculto; o PDF gerado pelo motorista leva o número inteiro.</li>
             <li>Data, horário de saída e de chegada, origem, destino, quilometragem, valor, forma de pagamento e observações da corrida.</li>
+            <li>Quando o motorista escolhe mostrar, o trajeto da corrida: o desenho do caminho gravado pelo GPS do app, sem o começo e o fim (seção 2.3).</li>
           </ul>
           <p class="legal-note">
             Esses dados são inseridos <strong>pelo motorista</strong>. Cabe a ele informar o
@@ -107,9 +108,24 @@
 
           <h3 class="legal-h3">2.3 Localização, só no app e só ao usar "Fazer corrida"</h3>
           <ul class="legal-list">
-            <li>Quando você abre uma corrida, o app usa a localização do aparelho, <strong>só com
-              o app aberto</strong>, para preencher a origem. Quem converte a posição em endereço
-              é o próprio sistema do aparelho (Apple ou Google).</li>
+            <li>Quando você abre uma corrida, o app usa a localização do aparelho para preencher a
+              origem e, a partir da versão 1.9, o endereço de chegada quando você encerra. Até a versão
+              1.8, isso acontece só com o app aberto. Quem converte a posição em endereço é o próprio
+              sistema do aparelho (Apple ou Google).</li>
+            <li><strong>Caminho da corrida (a partir da versão 1.9 do app):</strong> enquanto uma
+              corrida está aberta, do momento em que você a começa até encerrar, o app grava a posição
+              do aparelho pelo GPS, também com o Waze ou o Google Maps na frente e com a tela apagada.
+              O aparelho avisa que a localização está em uso (a faixa azul no iPhone, a notificação no
+              Android). Sem corrida aberta, o app não usa a localização. O caminho gravado fica no
+              aparelho e serve para medir a distância e o tempo da corrida, para calcular o valor pelo
+              "taxímetro pelo GPS", se você ligar essa opção, e para desenhar o trajeto.</li>
+            <li><strong>Trajeto no recibo:</strong> ao gerar o recibo de uma corrida, a caixa "Mostrar
+              o trajeto no recibo" vem marcada, e você pode desmarcá-la. Com ela marcada, o app manda
+              ao nosso servidor, junto com o recibo, o traço do caminho, já sem um trecho de 200 a 400
+              metros no começo e outro no fim, para não mostrar a porta de onde o passageiro saiu nem a
+              de onde ele chegou. Esse traço passa a aparecer no recibo (seções 5 e 6). Com a caixa
+              desmarcada, ou se você encerrar a corrida sem gerar recibo, o caminho fica só no
+              aparelho.</li>
             <li>Quando você toca em "Estimar valor", a posição de partida (ou a origem digitada) e
               o destino vão para o nosso servidor, que consulta o Google para calcular a rota. Eles
               servem só para essa conta: não ficam guardados no nosso banco nem nos nossos registros.</li>
@@ -140,9 +156,9 @@
               ligada à sua conta, para você não perder o que lançou. Por enquanto, o app não traz essa
               cópia de volta sozinho para um aparelho novo ou para o app reinstalado: nesse caso, nós a
               entregamos a seu pedido, sem custo (seção 7).</li>
-            <li><strong>O trajeto fica só no aparelho:</strong> o lançamento não leva a origem nem o
+            <li><strong>A origem e o destino ficam só no aparelho:</strong> o lançamento não leva a origem nem o
               destino da corrida ao nosso servidor (o "Estimar valor" manda os dois só para calcular a
-              rota, sem guardar; seção 2.3), e o Caixa não guarda dados do passageiro. O recibo que você
+              rota, sem guardar; seção 2.3), nem o caminho gravado pelo GPS, e o Caixa não guarda dados do passageiro. O recibo que você
               emitir continua guardando o que a seção 2.2 descreve.</li>
           </ul>
 
@@ -156,9 +172,10 @@
 
           <h3 class="legal-h3">2.6 Dados que <em>não</em> coletamos</h3>
           <ul class="legal-list">
-            <li>Não acompanhamos seus trajetos: o app não usa a localização em segundo plano nem
-              registra o caminho da corrida. A origem e o destino que o Caixa mostra ficam só no
-              aparelho (seção 2.4).</li>
+            <li>Não acompanhamos você fora das corridas: o app só usa a localização enquanto uma
+              corrida está aberta (seção 2.3), e nunca sem corrida. O caminho gravado só chega ao nosso
+              servidor no recibo em que você escolheu mostrar o trajeto, e sem o começo e o fim. A origem
+              e o destino que o Caixa mostra ficam só no aparelho (seção 2.4).</li>
             <li>Não recebemos nem armazenamos dados de cartão de crédito — eles vão direto para a Stripe.</li>
             <li>Não usamos seus dados para treinar modelos de inteligência artificial.</li>
             <li>Não vendemos seus dados a terceiros, em nenhuma hipótese.</li>
@@ -184,6 +201,11 @@
                 <tr>
                   <td>Preencher a origem da corrida e estimar o valor</td>
                   <td>Localização do aparelho no momento do uso e destino digitado</td>
+                  <td>Execução de contrato (art. 7º, V)</td>
+                </tr>
+                <tr>
+                  <td>Medir a corrida, calcular o valor pelo GPS quando você liga essa opção e mostrar o trajeto no recibo quando você escolhe (versão 1.9 do app)</td>
+                  <td>A posição do aparelho durante a corrida aberta, que fica no aparelho; no nosso servidor, só o traço do caminho, sem o começo e o fim, dos recibos em que você escolheu mostrá-lo</td>
                   <td>Execução de contrato (art. 7º, V)</td>
                 </tr>
                 <tr>
@@ -273,6 +295,11 @@
               a posição de partida, o destino e a cidade (a de onde o aparelho está ou, na falta
               dela, a do seu cadastro, para achar o endereço certo), sem seu nome nem outros
               dados da sua conta.</li>
+            <li><strong>Geoapify</strong> (geoapify.com) — desenha o mapa de ruas do trajeto no recibo,
+              com dados do OpenStreetMap. Recebe só as coordenadas do traço do caminho, sem o começo e o
+              fim, e nada mais: nem o seu nome, nem o do passageiro, nem outro dado do recibo ou da sua
+              conta. O pedido sai do nosso servidor, e a imagem pronta fica guardada conosco: o Geoapify
+              não fica sabendo quem abre o recibo.</li>
             <li><strong>Google Fonts e jsDelivr</strong> — entregam as fontes e as bibliotecas de
               interface. Ao carregar uma página, seu navegador se conecta a esses serviços, que
               recebem seu endereço IP e o tipo de navegador. Não enviamos a eles nenhum dado da
@@ -322,6 +349,13 @@
             responder.
           </p>
           <p>
+            <strong>Trajeto da corrida.</strong> Quando o motorista escolhe mostrar o trajeto, a página
+            pública do recibo e o PDF mostram o desenho do caminho, sobre um mapa de ruas quando ele está
+            disponível. O desenho é aproximado e não mostra o começo nem o fim do caminho. Na página, ele
+            aparece por {{ trajeto_dias }} dias a contar da emissão do recibo; nesse período, quem tiver o
+            link consegue vê-lo.
+          </p>
+          <p>
             <strong>Denunciar este recibo.</strong> Todo recibo tem esse link. Quem denuncia informa o motivo
             e, se quiser, um texto e um contato para a resposta. Guardamos a denúncia com o código do
             recibo e um resumo do endereço de internet de onde ela veio (não o endereço em si), só para
@@ -351,6 +385,10 @@
               Pro. Recusado, ou retirado dos recibos já emitidos (por você ou por nós), a imagem é apagada
               na hora e fica só o registro da decisão: data, motivo e quem decidiu. O logotipo que você
               trocou e que nenhum recibo usa mais é apagado em até 90 dias. Excluir a conta apaga todos.</li>
+            <li><strong>Trajeto da corrida:</strong> a página do recibo mostra o trajeto por
+              {{ trajeto_dias }} dias a contar da emissão. Depois disso ela deixa de mostrá-lo, e a imagem
+              do mapa é apagada do nosso servidor em até um dia. O traço do caminho continua guardado com o
+              recibo enquanto a conta existir. Excluir a conta apaga o recibo, o traço e a imagem na hora.</li>
             <li><strong>Denúncias de recibo:</strong> são de quem denunciou, não do motorista. Ficam guardadas
               pelo tempo necessário para tratar o caso e para a nossa defesa em eventual processo. Quando o
               motorista exclui a conta, a denúncia perde a ligação com a conta e fica só com o código do

@@ -221,6 +221,14 @@ Três coisas, pedidas em 03/12/2026 depois do teste do build 32:
    pontos): a tela do recibo e o PDF desenham em vetor, sem internet, e o
    `POST /api/recibos` manda o campo (o servidor de antes ignora; o novo
    guarda e mostra na página). O km do recibo vem medido pelo GPS.
+   **Mapa de ruas.** Depois que o recibo sobe, o app busca o mapa de ruas do
+   trajeto (`GET /api/trajeto/<rid>/mapa`: imagem do Geoapify, com dados do
+   OpenStreetMap, que pode ser guardada e impressa), guarda por recibo
+   (IndexedDB versão 4, loja `mapas`) e o mostra na tela do recibo e no PDF:
+   largo, abaixo da linha do tempo, quando sobra espaço na página; na caixa ao
+   lado da linha do tempo quando não. Sem o mapa (sem sinal, servidor sem a
+   chave), ficam os desenhos em vetor. Mapa do Google não serve aqui: os
+   termos dele proíbem guardar a imagem e pô-la num PDF.
 3. **Taxímetro pelo GPS** (com a flag). Chave na tela da corrida, que lembra a
    última escolha. Ligada, o valor corre na tela (bandeirada + km acima da
    velocidade de transição + hora parada abaixo dela, com a tarifa e a bandeira

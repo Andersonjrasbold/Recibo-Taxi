@@ -527,6 +527,9 @@ button:disabled { opacity:.5; }
 .recibo-mapa-escala { stroke:rgba(23,25,29,.55); stroke-width:1.5; fill:none; }
 .recibo-mapa-escala-texto { font-size:9px; font-weight:700; fill:rgba(23,25,29,.7); }
 .recibo-mapa figcaption { margin-top:.35rem; font-size:.72rem; font-weight:600; color:var(--muted); }
+/* O mapa de ruas (imagem do servidor), no lugar do traco em vetor. */
+.recibo-mapa img { display:block; width:100%; height:auto; border-radius:12px; border:1px solid rgba(23,25,29,.1); }
+.recibo-mapa-creditos { display:block; margin-top:.15rem; font-size:.62rem; font-weight:500; }
 
 /* ── Caixa (app 1.8) ───────────────────────────────────────────────────── */
 /* Numero de dinheiro sempre com algarismos da mesma largura: na lista, os

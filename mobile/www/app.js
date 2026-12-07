@@ -49,11 +49,11 @@ const Guardado = {
 };
 
 // Versao 2 (app 1.8): a loja dos lancamentos do caixa. Versao 3 (app 1.9): a
-// dos logos do motorista. Quem vem de uma anterior ganha a loja nova e fica
-// com o resto como estava.
+// dos logos do motorista. Versao 4 (app 1.9): a dos mapas de ruas do trajeto.
+// Quem vem de uma anterior ganha a loja nova e fica com o resto como estava.
 function abrirBanco() {
   return new Promise((ok, falha) => {
-    const req = indexedDB.open('recibo-taxi', 3);
+    const req = indexedDB.open('recibo-taxi', 4);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('recibos')) {
@@ -68,6 +68,10 @@ function abrirBanco() {
       // O JPEG do logo, por id (o mesmo id que o recibo guarda em logo_id).
       if (!db.objectStoreNames.contains('logos')) {
         db.createObjectStore('logos', { keyPath: 'id' });
+      }
+      // O JPEG do mapa de ruas do trajeto, por recibo.
+      if (!db.objectStoreNames.contains('mapas')) {
+        db.createObjectStore('mapas', { keyPath: 'rid' });
       }
     };
     req.onsuccess = () => {
@@ -213,6 +217,118 @@ async function limparRecibosLocais() {
     tx.oncomplete = () => ok();
     tx.onerror = () => falha(tx.error);
   });
+}
+
+// ── Mapa de ruas do trajeto (app 1.9) ──────────────────────────────────────
+//
+// O recibo leva o traco do caminho (dados.trajeto). O mapa de ruas com esse
+// traco e desenhado no servidor (Geoapify, com dados do OpenStreetMap: imagem
+// que pode ser guardada e impressa; a do Google nao pode, pelos termos dele) e
+// buscado aqui DEPOIS de o recibo subir:
+//   GET /api/trajeto/<rid>/mapa → { jpeg_base64, largura, altura }
+// Fica no banco do aparelho, por recibo, e entra na tela do recibo e no PDF.
+// Sem ele (sem sinal, recibo ainda na fila, servidor sem o mapa), valem os
+// desenhos em vetor: nada trava e nada espera.
+const MAPA_CREDITOS = '© OpenStreetMap contributors · © OpenMapTiles · Powered by Geoapify';
+const MAPA_BASE64_MAX = 4000000;
+const mapasNaMemoria = new Map();     // rid → { rid, base64, largura, altura }: so os ultimos abertos
+const buscasDeMapa = new Map();       // rid → o pedido em voo
+const tentativasDeMapa = new Map();   // rid → quantas vezes esta abertura do app ja pediu
+
+// Cada mapa tem uns 200 KB: a memoria fica com os 4 ultimos, e o banco com todos.
+function lembrarMapa(mapa) {
+  mapasNaMemoria.delete(mapa.rid);
+  mapasNaMemoria.set(mapa.rid, mapa);
+  while (mapasNaMemoria.size > 4) mapasNaMemoria.delete(mapasNaMemoria.keys().next().value);
+  return mapa;
+}
+
+async function guardarMapa(mapa) {
+  const db = await abrirBanco();
+  await new Promise((ok, falha) => {
+    const tx = transacao(db, 'mapas', 'readwrite');
+    tx.objectStore('mapas').put({ ...mapa, guardado_em: new Date().toISOString() });
+    tx.oncomplete = () => ok();
+    tx.onerror = () => falha(tx.error);
+    tx.onabort = () => falha(tx.error || new DOMException('Transação abortada', 'AbortError'));
+  });
+  return lembrarMapa(mapa);
+}
+
+// O mapa de um recibo: da memoria ou do banco do aparelho. null se nao esta aqui.
+async function lerMapa(rid) {
+  if (!rid) return null;
+  if (mapasNaMemoria.has(rid)) return mapasNaMemoria.get(rid);
+  const db = await abrirBanco();
+  const mapa = await new Promise((ok, falha) => {
+    const req = transacao(db, 'mapas', 'readonly').objectStore('mapas').get(String(rid));
+    req.onsuccess = () => ok(req.result || null);
+    req.onerror = () => falha(req.error);
+  });
+  return mapa && mapa.base64 ? lembrarMapa(mapa) : null;
+}
+
+// O que o servidor mandou so entra se for um JPEG de verdade: a imagem vai
+// para a tela (dentro de um data:) e para dentro do PDF.
+function mapaValido(corpo) {
+  const b = corpo && corpo.jpeg_base64;
+  if (typeof b !== 'string' || b.length < 200 || b.length > MAPA_BASE64_MAX || !/^[A-Za-z0-9+/]+=*$/.test(b)) return null;
+  const lido = dimensoesDoJpeg(b);
+  if (!lido || !(lido.largura >= 100 && lido.altura >= 50) || ![1, 3].includes(lido.canais)) return null;
+  return { base64: b, largura: lido.largura, altura: lido.altura };
+}
+
+// Pede o mapa ao servidor e guarda. Nunca rejeita. null sem trajeto, sem
+// sessao, com o recibo ainda na fila ou recusado, ou se o servidor nao tem o
+// mapa (404: sem a chave do mapa, fora do prazo, recibo de outro motorista).
+// Ate 3 pedidos por recibo a cada abertura do app: o que falha de vez nao
+// fica batendo no servidor a cada vez que a tela e redesenhada.
+function buscarMapa(recibo) {
+  const rid = recibo && recibo.rid;
+  if (!rid || !recibo.dados || !recibo.dados.trajeto || recibo.pendente || recibo.recusado || !token()) return Promise.resolve(null);
+  if (buscasDeMapa.has(rid)) return buscasDeMapa.get(rid);
+  if ((tentativasDeMapa.get(rid) || 0) >= 3) return Promise.resolve(null);
+  tentativasDeMapa.set(rid, (tentativasDeMapa.get(rid) || 0) + 1);
+  const busca = (async () => {
+    try {
+      const resp = await api(`/api/trajeto/${rid}/mapa`);
+      if (!resp.ok) return null;
+      const mapa = mapaValido(await resp.json());
+      return mapa ? await guardarMapa({ rid, ...mapa }) : null;
+    } catch { return null; }
+  })().finally(() => buscasDeMapa.delete(rid));
+  buscasDeMapa.set(rid, busca);
+  return busca;
+}
+
+// O mapa para o PDF: o guardado, ou uma busca curta (o passageiro esta
+// esperando o recibo). Sem ele, o PDF sai com o traco em vetor.
+async function mapaParaOPdf(recibo) {
+  if (!recibo || !recibo.dados || !recibo.dados.trajeto) return null;
+  try {
+    return (await lerMapa(recibo.rid))
+      || (await Promise.race([buscarMapa(recibo), new Promise((ok) => { setTimeout(() => ok(null), 4000); })]));
+  } catch { return null; }
+}
+
+// Mapa de recibo que nao esta mais no aparelho nao fica ocupando espaco.
+async function apagarMapasSemRecibo() {
+  const rids = new Set((await todosOsRecibos()).map((r) => r.rid));
+  const db = await abrirBanco();
+  const sobras = await new Promise((ok, falha) => {
+    const req = transacao(db, 'mapas', 'readonly').objectStore('mapas').getAllKeys();
+    req.onsuccess = () => ok((req.result || []).filter((rid) => !rids.has(rid)));
+    req.onerror = () => falha(req.error);
+  });
+  if (!sobras.length) return;
+  const db2 = await abrirBanco();
+  await new Promise((ok, falha) => {
+    const tx = transacao(db2, 'mapas', 'readwrite');
+    sobras.forEach((rid) => tx.objectStore('mapas').delete(rid));
+    tx.oncomplete = () => ok();
+    tx.onerror = () => falha(tx.error);
+  });
+  sobras.forEach((rid) => mapasNaMemoria.delete(rid));
 }
 
 // ── Logo do motorista no recibo (app 1.9) ──────────────────────────────────
@@ -789,6 +905,12 @@ async function sincronizar({ semTelaDoPro = false, contador = null } = {}) {
         const corpo = await resp.json();
         await salvarRecibo({ ...recibo, pendente: false, url: corpo.url });
         enviados++;
+        // O mapa de ruas do trajeto so existe no servidor depois de o recibo
+        // subir. Busca sem esperar (a fila segue); chegando, a tela do recibo,
+        // se e a dele, e redesenhada.
+        if (recibo.dados.trajeto) {
+          buscarMapa({ ...recibo, pendente: false }).then((m) => { if (m) redesenharReciboAberto(recibo.rid); }).catch(() => {});
+        }
         // 201 = recibo novo, que conta no mes do plano Gratis. O numero
         // guardado (o do menu e o da vitrine) acompanha sem esperar a proxima
         // sessao; quando ela chega, vale o numero do servidor. Se uma sessao
@@ -1317,8 +1439,19 @@ function paradaDoRecibo(classe, rotulo, hora, onde) {
 // O trajeto que o recibo levou: o caminho que o GPS gravou na corrida, sem as
 // pontas. So numeros entram no desenho (o Trajeto.doRecibo recusa o resto).
 // '' sem trajeto.
-function mapaDoRecibo(d) {
+function mapaDoRecibo(recibo) {
+  const d = recibo && recibo.dados;
   const T = window.Trajeto;
+  const legenda = 'Trajeto pelo GPS do motorista (aproximado). O começo e o fim do caminho não aparecem.';
+  // O mapa de ruas, se ja esta no aparelho (so de recibo que tem trajeto).
+  const ruas = d && d.trajeto && T && T.doRecibo(d.trajeto).length >= 2 ? mapasNaMemoria.get(recibo.rid) : null;
+  if (ruas) {
+    return `
+    <figure class="recibo-mapa recibo-mapa-ruas">
+      <img src="data:image/jpeg;base64,${ruas.base64}" width="${Number(ruas.largura) || 1280}" height="${Number(ruas.altura) || 720}" alt="Mapa de ruas com o trajeto da corrida">
+      <figcaption>${legenda}<span class="recibo-mapa-creditos">${MAPA_CREDITOS}</span></figcaption>
+    </figure>`;
+  }
   // Os 18 de baixo sao da barra de escala: o traco e as marcas nao descem ate la.
   const forma = T && d ? T.paraSvg(T.doRecibo(d.trajeto), { largura: 320, altura: 152, margem: 18 }) : null;
   if (!forma) return '';
@@ -1333,8 +1466,16 @@ function mapaDoRecibo(d) {
         ${escala ? `<path class="recibo-mapa-escala" d="M10 161v-5M10 161h${escala.pixels}M${10 + escala.pixels} 161v-5"/>
         <text class="recibo-mapa-escala-texto" x="${15 + escala.pixels}" y="164">${escala.texto}</text>` : ''}
       </svg>
-      <figcaption>Trajeto pelo GPS do motorista (aproximado). O começo e o fim do caminho não aparecem.</figcaption>
+      <figcaption>${legenda}</figcaption>
     </figure>`;
+}
+
+// O mapa de ruas chegou (ou o recibo subiu): se a tela mostra este recibo,
+// desenha de novo com o que esta guardado agora.
+async function redesenharReciboAberto(rid) {
+  if ($('recibo').dataset.rid !== rid || $('tela-recibo').hidden) return;
+  const recibo = (await listarRecibos()).find((r) => r.rid === rid);
+  if (recibo && $('recibo').dataset.rid === rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
 }
 
 function montarRecibo(recibo) {
@@ -1359,7 +1500,7 @@ function montarRecibo(recibo) {
       ${paradaDoRecibo('recibo-parada-inicio', 'Saída', d.hora, d.origem)}
       ${paradaDoRecibo('recibo-parada-fim', 'Chegada', d.hora_fim, d.destino)}
     </ol>
-    ${mapaDoRecibo(d)}
+    ${mapaDoRecibo(recibo)}
     <dl class="recibo-dados">
       ${d.passageiro ? `<dt>Passageiro</dt><dd>${d.passageiro}</dd>` : ''}
       ${d.documento_passageiro ? `<dt>${rotuloDocumentoDe(d)}</dt><dd>${d.documento_passageiro}</dd>` : ''}
@@ -1414,6 +1555,13 @@ function mostrarRecibo(recibo) {
   if (logoId && !logosNaMemoria.has(logoId)) {
     lerLogo(logoId).then((logo) => {
       if (logo && caixa.dataset.rid === recibo.rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
+    }).catch(() => {});
+  }
+  // O mapa de ruas do trajeto: do banco do aparelho ou, se o recibo ja subiu,
+  // do servidor. Enquanto nao chega, a tela fica com o traco em vetor.
+  if ((recibo.dados || {}).trajeto && !mapasNaMemoria.has(recibo.rid)) {
+    lerMapa(recibo.rid).then((mapa) => mapa || buscarMapa(recibo)).then((mapa) => {
+      if (mapa && caixa.dataset.rid === recibo.rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
     }).catch(() => {});
   }
 }
@@ -2119,6 +2267,8 @@ $('btn-compartilhar').addEventListener('click', async () => {
         data: pdfDoRecibo(recibo, {
           link: linkDoRecibo(recibo), qr: qrDoRecibo(recibo),
           logo: await lerLogo(String(recibo.dados.logo_id || '')).catch(() => null),
+          // O mapa de ruas do trajeto, se ja esta no aparelho ou chega em 4 s.
+          mapa: await mapaParaOPdf(recibo),
         }),
         directory: 'CACHE',
       });
@@ -6371,6 +6521,7 @@ async function iniciar() {
   abrirVitrineAoAbrir(inicioDesde);   // no Gratis, os planos cobrem a tela uma vez por abertura
   await atualizarSugestoesDeLocal();
   await atualizarAvisoFila();
+  apagarMapasSemRecibo().catch(() => {});   // mapa de recibo que saiu do aparelho nao fica guardado
   sincronizar().then(atualizarAvisoFila);
 }
 

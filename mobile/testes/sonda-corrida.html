@@ -79,6 +79,8 @@ window.CAIXA_A_PARTIR = '2000-01-01T00:00:00-03:00';
 window.__lotes = [];                    // corpos que o app mandou para /api/lancamentos
 window.__avaliacoes = 0;                // quantas vezes o app pediu avaliacao a loja
 window.__ouvintes = {};                 // eventos do plugin App ('resume', 'pause', 'appStateChange', 'backButton')
+window.__mapa = null;                   // {status, corpo, falhar, atraso} do GET /api/trajeto/<rid>/mapa; null = 404
+window.__mapaPedidos = [];              // os rids cujo mapa o app pediu
 window.__endereco = null;               // o que o geocodificador devolve para a posicao do aparelho (null = Av. Paulista)
 window.__ida = { lat: -23.5617, lng: -46.656 };   // onde o geocodificador acha o destino digitado
 window.__idas = [];                     // os enderecos que o app pediu para achar
@@ -173,6 +175,16 @@ window.fetch = async (url, op) => {
   }
   const json = (corpo, status) => new Response(JSON.stringify(corpo),
     { status, headers: { 'Content-Type': 'application/json' } });
+  // Mapa de ruas do trajeto (1.9): so GET, e so de recibo que ja subiu.
+  const doMapa = /\/api\/trajeto\/([0-9A-F]+)\/mapa$/.exec(String(url));
+  if (SERVIDOR && doMapa && (!op || !op.method || op.method === 'GET')) {
+    window.__mapaPedidos.push(doMapa[1]);
+    const regra = window.__mapa;
+    if (!regra) return json({ erro: 'sem_mapa' }, 404);
+    await new Promise((ok) => setTimeout(ok, regra.atraso || 0));
+    if (regra.falhar) throw new TypeError('sonda: a conexao caiu');
+    return json(regra.corpo || {}, regra.status || 200);
+  }
   if (SERVIDOR && String(url).endsWith('/api/recibos') && op && op.method === 'POST') {
     const corpo = JSON.parse(op.body);
     window.__ordem.push('recibo');
@@ -1425,9 +1437,9 @@ window.addEventListener('load', async () => {
       Guardado.set('motorista', retratoV);
       const recibosV1 = await todosOsRecibos();
       const bancoV2 = await abrirBanco();
-      // A versao de agora e a 3 (app 1.9, a loja dos logos): quem vem da 1 ganha as duas lojas novas.
-      ok('caixa: o banco da versao 1 sobe para a atual sem perder recibo', recibosV1.length === 8 && bancoV2.version === 3
-         && bancoV2.objectStoreNames.contains('lancamentos') && bancoV2.objectStoreNames.contains('logos'),
+      // A versao de agora e a 4 (app 1.9: a loja dos logos e a dos mapas do trajeto): quem vem da 1 ganha as tres lojas novas.
+      ok('caixa: o banco da versao 1 sobe para a atual sem perder recibo', recibosV1.length === 8 && bancoV2.version === 4
+         && bancoV2.objectStoreNames.contains('lancamentos') && bancoV2.objectStoreNames.contains('logos') && bancoV2.objectStoreNames.contains('mapas'),
          `${recibosV1.length} recibos, versao ${bancoV2.version}`);
       // Os recibos antigos viram receitas, com o decimalDoValor de verdade.
       const criadosV1 = await completarCaixaComRecibos();
@@ -3635,6 +3647,101 @@ window.addEventListener('load', async () => {
       ok('sem logo, o PDF leva a marca do Recibo Táxi e nao fala em logotipo',
          pdfSem.includes(`/Width ${MARCA_JPEG.largura}/Height ${MARCA_JPEG.altura}`) && !pdfSem.includes('Logotipo enviado')
          && pdfSem.includes('(Este recibo não é documento fiscal.)') && pdfSem.includes(`(Para denunciar este recibo: ${link}/denunciar)`));
+      // ── Mapa de ruas do trajeto: do servidor para o aparelho, a tela e o PDF ──
+      {
+        const G2 = 111194.93;
+        const caminho = Array.from({ length: 60 }, (_, i) => ({ lat: -23.5617 + (i * 60) / G2, lng: -46.656 + (Math.sin(i / 9) * 400) / G2 }));
+        const traco = Trajeto.codificar(caminho);
+        const mapaJpeg = jpegDe(1280, 720, '#DDE6D5', 'MAPA DE TESTE');
+        const comTrajeto = { ...comLogo, rid: 'ABCDEF01234567', pendente: false, dados: { ...comLogo.dados, rid: 'ABCDEF01234567', trajeto: traco } };
+        await salvarRecibo(comTrajeto);
+        const temMapaNoBanco = async (rid) => { mapasNaMemoria.clear(); return !!(await lerMapa(rid)); };
+        const pedidosDoMapa = () => __mapaPedidos.filter((r) => r === comTrajeto.rid).length;
+
+        // Sem mapa no servidor (sem a chave, por exemplo): fica o vetor, e nada quebra.
+        window.__mapa = null; __mapaPedidos.length = 0; tentativasDeMapa.clear();
+        abrirRecibo(comTrajeto); await espera(200);
+        ok('mapa: o app pede o mapa do recibo que tem trajeto e ja subiu', pedidosDoMapa() === 1, JSON.stringify(__mapaPedidos));
+        ok('mapa: servidor sem o mapa (404): a tela fica com o traco em vetor', !!q('recibo').querySelector('.recibo-mapa svg') && !q('recibo').querySelector('.recibo-mapa img')
+           && !(await temMapaNoBanco(comTrajeto.rid)));
+        for (let i = 0; i < 5; i++) { mostrarRecibo(comTrajeto); await espera(40); }
+        ok('mapa: o que falha nao fica batendo no servidor a cada redesenho (3 pedidos por abertura do app)', pedidosDoMapa() === 3, String(pedidosDoMapa()));
+
+        // Recibo ainda na fila, recusado ou sem trajeto: nem pede.
+        __mapaPedidos.length = 0; tentativasDeMapa.clear();
+        ok('mapa: recibo na fila, recusado ou sem trajeto nao pede mapa', (await buscarMapa({ ...comTrajeto, pendente: true })) === null
+           && (await buscarMapa({ ...comTrajeto, recusado: 'limite_mensal' })) === null && (await buscarMapa(comLogo)) === null && __mapaPedidos.length === 0);
+
+        // Resposta que nao e imagem: nao entra.
+        window.__mapa = { status: 200, corpo: { jpeg_base64: btoa('<svg onload=alert(1)>'.repeat(20)) } };
+        ok('mapa: resposta que nao e um JPEG nao e guardada', (await buscarMapa(comTrajeto)) === null && !(await temMapaNoBanco(comTrajeto.rid)));
+        // O fecha-script vai partido: inteiro, dentro desta sonda (que e um <script> na pagina), ele fecharia a propria sonda.
+        window.__mapa = { status: 200, corpo: { jpeg_base64: mapaJpeg + '"><scr' + 'ipt>alert(1)</scr' + 'ipt>' } };
+        ok('mapa: base64 com sobra de codigo nao e guardado', (await buscarMapa(comTrajeto)) === null && !(await temMapaNoBanco(comTrajeto.rid)));
+        window.__mapa = { falhar: true };
+        ok('mapa: conexao caida nao derruba nada', (await buscarMapa(comTrajeto)) === null);
+
+        // O mapa chega: guardado, na tela e no PDF.
+        tentativasDeMapa.clear(); __mapaPedidos.length = 0;
+        window.__mapa = { status: 200, corpo: { jpeg_base64: mapaJpeg, largura: 1280, altura: 720 }, atraso: 80 };
+        abrirRecibo(comTrajeto); await espera(30);
+        ok('mapa: enquanto o mapa nao chega, a tela mostra o vetor', !!q('recibo').querySelector('.recibo-mapa svg'));
+        await espera(350);
+        const imgDoMapa = q('recibo').querySelector('.recibo-mapa img');
+        ok('mapa: chegando, a tela troca o vetor pelo mapa de ruas, com os creditos', !!imgDoMapa && imgDoMapa.src === `data:image/jpeg;base64,${mapaJpeg}`
+           && !q('recibo').querySelector('.recibo-mapa svg')
+           && q('recibo').querySelector('.recibo-mapa-creditos').textContent === '© OpenStreetMap contributors · © OpenMapTiles · Powered by Geoapify', imgDoMapa && imgDoMapa.src.slice(0, 40));
+        await imgDoMapa.decode().catch(() => {});
+        const caixaDaImagem = imgDoMapa.getBoundingClientRect();
+        ok('mapa: a imagem cabe no cartao do recibo, na proporcao certa', caixaDaImagem.left >= 0 && caixaDaImagem.right <= innerWidth && caixaDaImagem.width > 250
+           && Math.abs(caixaDaImagem.width / caixaDaImagem.height - 1280 / 720) < 0.03, JSON.stringify([caixaDaImagem.width, caixaDaImagem.height]));
+        ok('mapa: fica guardado no aparelho, e um pedido basta', (await temMapaNoBanco(comTrajeto.rid)) && pedidosDoMapa() === 1, String(pedidosDoMapa()));
+        // Sem rede dali em diante: vem do banco do aparelho.
+        window.__mapa = { falhar: true }; mapasNaMemoria.clear(); __mapaPedidos.length = 0;
+        abrirRecibo(comTrajeto); await espera(250);
+        ok('mapa: sem sinal, a tela usa o mapa guardado, sem pedir de novo', !!q('recibo').querySelector('.recibo-mapa img') && __mapaPedidos.length === 0);
+
+        const pdfMapa = atob(pdfDoRecibo(comTrajeto, { link, qr: qrDoRecibo(comTrajeto), logo: await lerLogo('L1'), mapa: await mapaParaOPdf(comTrajeto) }));
+        const noPdf = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im2 Do Q/.exec(pdfMapa);
+        ok('mapa: o PDF embute o mapa de ruas (com o logo junto), sem o traco em vetor', !!noPdf && pdfMapa.includes('/XObject<</Im1 7 0 R/Im2 8 0 R>>')
+           && pdfMapa.includes('/Width 1280/Height 720') && !pdfMapa.includes(' RG 1.8 w') && pdfMapa.endsWith('%%EOF'), pdfMapa.slice(0, 60));
+        ok('mapa: com espaco na pagina, o mapa vai largo, abaixo da linha do tempo e acima do QR', !!noPdf && Number(noPdf[2]) >= 150 && Number(noPdf[3]) === 56
+           && Number(noPdf[3]) + Number(noPdf[1]) <= 539.01 && Number(noPdf[4]) > 215 && Math.abs(Number(noPdf[1]) / Number(noPdf[2]) - 1280 / 720) < 0.02, JSON.stringify(noPdf && noPdf.slice(1)));
+        ok('mapa: o PDF leva a legenda e os creditos do mapa', pdfMapa.includes('Trajeto pelo GPS do motorista') && pdfMapa.includes('OpenStreetMap contributors') && pdfMapa.includes('Powered by Geoapify'));
+        // Pagina cheia (passageiro, CNPJ, razao social, observacao): o mapa vai na caixa do lado.
+        const cheio = { ...comTrajeto, dados: { ...comTrajeto.dados, passageiro: 'Passageiro de Teste', documento_passageiro: '12.345.678/0001-90',
+          razao_social: 'Empresa de Teste Comércio e Serviços Ltda', observacoes: 'Corrida de teste, com espera no aeroporto' },
+          motorista: { ...comTrajeto.motorista, license_number: '12345', coop_name: 'Cooperativa', coop_cnpj: '12.345.678/0001-90', whatsapp: '(11) 99999-0000' } };
+        const pdfCheio = atob(pdfDoRecibo(cheio, { link, qr: qrDoRecibo(comTrajeto), mapa: await lerMapa(comTrajeto.rid) }));
+        const noLado = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im2 Do Q/.exec(pdfCheio);
+        ok('mapa: sem espaco na pagina, o mapa cabe na caixa ao lado da linha do tempo', !!noLado && Number(noLado[1]) <= 195.01 && Number(noLado[2]) <= 112.01
+           && Number(noLado[3]) === 344 && pdfCheio.includes('OpenStreetMap contributors'), JSON.stringify(noLado && noLado.slice(1)));
+        ok('mapa: sem o mapa, o mesmo recibo sai com o traco em vetor', (() => {
+          const semMapa = atob(pdfDoRecibo(comTrajeto, { link, qr: qrDoRecibo(comTrajeto) }));
+          return semMapa.includes(' RG 1.8 w') && !semMapa.includes('/Im2') && !semMapa.includes('Geoapify');
+        })());
+        ok('mapa: imagem que nao e JPEG nao entra no PDF (fica o vetor)', (() => {
+          const ruim = atob(pdfDoRecibo(comTrajeto, { link, mapa: { base64: btoa('isto nao e um jpeg') } }));
+          return ruim.includes(' RG 1.8 w') && !ruim.includes('/Im2') && ruim.endsWith('%%EOF');
+        })());
+        ok('mapa: recibo sem trajeto ignora um mapa que venha junto', !atob(pdfDoRecibo(comLogo, { link, mapa: { base64: mapaJpeg } })).includes('/Im2')
+           && !montarRecibo({ ...comLogo, rid: comTrajeto.rid }).includes('recibo-mapa'));
+
+        // Depois de subir, a fila busca o mapa sozinha.
+        tentativasDeMapa.clear(); __mapaPedidos.length = 0; mapasNaMemoria.clear();
+        window.__mapa = { status: 200, corpo: { jpeg_base64: mapaJpeg, largura: 1280, altura: 720 } };
+        const naFila = { ...comTrajeto, rid: 'ABCDEF01234568', pendente: true, criado_em: new Date().toISOString(), dados: { ...comTrajeto.dados, rid: 'ABCDEF01234568' } };
+        await salvarRecibo(naFila);
+        await sincronizar(); await espera(300);
+        ok('mapa: quando o recibo sobe, o app busca o mapa dele sem ninguem pedir', __mapaPedidos.includes('ABCDEF01234568') && (await temMapaNoBanco('ABCDEF01234568')), JSON.stringify(__mapaPedidos));
+
+        // Mapa de recibo que saiu do aparelho nao fica guardado.
+        await guardarMapa({ rid: 'FFFFFFFFFFFFFF', base64: mapaJpeg, largura: 1280, altura: 720 });
+        await apagarMapasSemRecibo();
+        ok('mapa: o de recibo que nao esta mais no aparelho e apagado; os outros ficam', !(await temMapaNoBanco('FFFFFFFFFFFFFF')) && (await temMapaNoBanco(comTrajeto.rid)));
+        window.__mapa = null;
+      }
+
       const pdfLixo = atob(pdfDoRecibo(comLogo, { link, logo: { base64: btoa('isto nao e um jpeg') } }));
       ok('logo que nao e um JPEG legivel: o PDF cai para a marca, sem quebrar',
          pdfLixo.includes(`/Width ${MARCA_JPEG.largura}/Height ${MARCA_JPEG.altura}`) && !pdfLixo.includes('Logotipo enviado') && pdfLixo.endsWith('%%EOF'));

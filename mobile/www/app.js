@@ -353,7 +353,17 @@ const MAPA_CREDITOS = '© OpenStreetMap contributors · © OpenMapTiles · Power
 const MAPA_BASE64_MAX = 4000000;
 const mapasNaMemoria = new Map();     // rid → { rid, base64, largura, altura }: so os ultimos abertos
 const buscasDeMapa = new Map();       // rid → o pedido em voo
-const tentativasDeMapa = new Map();   // rid → quantas vezes esta abertura do app ja pediu
+const tentativasDeMapa = new Map();   // rid → { n, ultimo }: pedidos seguidos e a hora do ultimo
+// O pedido que falha nao fica batendo no servidor: 3 seguidos por recibo e uma
+// pausa. A pausa acaba sozinha, porque o app do celular fica aberto por dias:
+// um limite "por abertura do app" deixaria o recibo sem mapa ate ele ser fechado.
+const MAPA_PEDIDOS_SEGUIDOS = 3;
+const MAPA_PAUSA_MS = 10 * 60000;
+// Com o recibo na tela e o mapa sem chegar, de quanto em quanto pedir de novo.
+// (O teste encurta por window.ESPERAS_DO_MAPA_MS.)
+const esperasDoMapa = () => window.ESPERAS_DO_MAPA_MS || [5000, 20000];
+let mapaEsperado = null;              // { rid, timer, vez, tentar }: o recibo cuja tela espera o mapa
+let reciboMostrado = null;            // o ultimo recibo desenhado na tela do recibo
 
 // Cada mapa tem uns 200 KB: a memoria fica com os 4 ultimos, e o banco com todos.
 function lembrarMapa(mapa) {
@@ -398,27 +408,126 @@ function mapaValido(corpo) {
   return { base64: b, largura: lido.largura, altura: lido.altura };
 }
 
+function podePedirMapa(rid) {
+  const t = tentativasDeMapa.get(rid) || { n: 0, ultimo: 0 };
+  if (t.n >= MAPA_PEDIDOS_SEGUIDOS) {
+    if (Date.now() - t.ultimo < MAPA_PAUSA_MS) return false;
+    t.n = 0;
+  }
+  t.n++;
+  t.ultimo = Date.now();
+  tentativasDeMapa.set(rid, t);
+  return true;
+}
+
+// O que aconteceu com cada pedido de mapa, para o "Enviar diagnostico": o
+// motorista ve "o mapa nao apareceu"; aqui fica o porque (sem resposta, 404,
+// imagem recusada, banco do aparelho). So o fim do codigo do recibo e o motivo.
+function anotarMapa(rid, resultado) {
+  try {
+    const lista = (Guardado.get('mapa_pedidos') || []).filter((x) => x && typeof x.r === 'string');
+    lista.unshift({ t: new Date().toISOString(), rid: String(rid).slice(-6), r: String(resultado).slice(0, 120) });
+    Guardado.set('mapa_pedidos', lista.slice(0, 12));
+  } catch { /* o registro nunca atrapalha o app */ }
+}
+
 // Pede o mapa ao servidor e guarda. Nunca rejeita. null sem trajeto, sem
 // sessao, com o recibo ainda na fila ou recusado, ou se o servidor nao tem o
 // mapa (404: sem a chave do mapa, fora do prazo, recibo de outro motorista).
-// Ate 3 pedidos por recibo a cada abertura do app: o que falha de vez nao
-// fica batendo no servidor a cada vez que a tela e redesenhada.
+// Chegando, o mapa vai para a tela na hora, se ela mostra este recibo, venha o
+// pedido de onde vier (a fila, a tela, o PDF). Se o banco do aparelho nao
+// guardar, o mapa vale do mesmo jeito nesta abertura do app.
 function buscarMapa(recibo) {
   const rid = recibo && recibo.rid;
   if (!rid || !recibo.dados || !recibo.dados.trajeto || recibo.pendente || recibo.recusado || !token()) return Promise.resolve(null);
   if (buscasDeMapa.has(rid)) return buscasDeMapa.get(rid);
-  if ((tentativasDeMapa.get(rid) || 0) >= 3) return Promise.resolve(null);
-  tentativasDeMapa.set(rid, (tentativasDeMapa.get(rid) || 0) + 1);
+  if (!podePedirMapa(rid)) return Promise.resolve(null);
   const busca = (async () => {
+    let resultado = 'chegou';
     try {
       const resp = await api(`/api/trajeto/${rid}/mapa`);
-      if (!resp.ok) return null;
-      const mapa = mapaValido(await resp.json());
-      return mapa ? await guardarMapa({ rid, ...mapa }) : null;
-    } catch { return null; }
+      if (!resp.ok) { resultado = `o servidor respondeu ${resp.status}`; return null; }
+      const valido = mapaValido(await resp.json());
+      if (!valido) { resultado = 'a resposta não é um mapa'; return null; }
+      const mapa = lembrarMapa({ rid, ...valido });
+      try {
+        await guardarMapa(mapa);
+      } catch (e) {
+        resultado = `chegou, mas o aparelho não guardou (${(e && e.name) || 'erro'})`;
+        anotarErro('mapa-guardar', e);
+      }
+      mostrarMapaNoReciboAberto(rid);
+      return mapa;
+    } catch (e) {
+      resultado = `sem resposta (${(e && e.name) || 'erro'}: ${String((e && e.message) || e).slice(0, 60)})`;
+      return null;
+    } finally {
+      anotarMapa(rid, resultado);
+    }
   })().finally(() => buscasDeMapa.delete(rid));
   buscasDeMapa.set(rid, busca);
   return busca;
+}
+
+const reciboNaTela = (rid) => !!rid && $('recibo').dataset.rid === rid && !$('tela-recibo').hidden;
+
+// O mapa chegou: se a tela mostra este recibo, desenha de novo, com o recibo
+// como esta agora no aparelho (ele pode ter acabado de subir).
+async function mostrarMapaNoReciboAberto(rid) {
+  try {
+    if (!reciboNaTela(rid) || !mapasNaMemoria.has(rid)) return;
+    let recibo = null;
+    try { recibo = (await listarRecibos()).find((r) => r.rid === rid) || null; } catch (e) { anotarErro('mapa-tela', e); }
+    if (!recibo && reciboMostrado && reciboMostrado.rid === rid) recibo = reciboMostrado;
+    if (recibo && reciboNaTela(rid)) mostrarRecibo(recibo);
+  } catch (e) { anotarErro('mapa-tela', e); }
+}
+
+// A tela do recibo fica de olho no mapa enquanto ele nao chega. O primeiro
+// pedido pode falhar (o sinal caiu um instante na chegada, o servidor ainda
+// desenhando, o recibo ainda na fila): a tela pede de novo sozinha, e de novo
+// quando o app volta do segundo plano ou o sinal volta. Antes, o pedido saia
+// uma vez so, e o recibo ficava no desenho simples ate ser reaberto.
+function acompanharMapa(rid) {
+  if (mapaEsperado && mapaEsperado.rid === rid) {
+    // Ja esta de olho neste, e a tela foi redesenhada (o recibo subiu, por
+    // exemplo): tenta agora, sem esperar o relogio. A espera interrompida nao
+    // conta: se esta tentativa falhar, a proxima vem no mesmo prazo curto.
+    if (mapaEsperado.timer) {
+      clearTimeout(mapaEsperado.timer);
+      mapaEsperado.timer = null;
+      mapaEsperado.vez = Math.max(0, mapaEsperado.vez - 1);
+      mapaEsperado.tentar();
+    }
+    return;
+  }
+  if (mapaEsperado) clearTimeout(mapaEsperado.timer);
+  const esta = { rid, timer: null, vez: 0, tentar: null };
+  mapaEsperado = esta;
+  const fim = () => { if (mapaEsperado === esta) mapaEsperado = null; };
+  esta.tentar = async () => {
+    let mapa = null;
+    try {
+      const recibo = (await listarRecibos()).find((r) => r.rid === rid) || null;
+      if (mapaEsperado !== esta) return;
+      if (!recibo || !(recibo.dados || {}).trajeto || !reciboNaTela(rid)) { fim(); return; }
+      mapa = await lerMapa(rid);
+      if (mapa) { fim(); if (reciboNaTela(rid)) mostrarRecibo(recibo); return; }
+      mapa = await buscarMapa(recibo);     // chegando, o proprio buscarMapa redesenha
+    } catch (e) { anotarErro('mapa-tela', e); }
+    if (mapaEsperado !== esta) return;
+    const esperas = esperasDoMapa();
+    if (mapa || !reciboNaTela(rid) || esta.vez >= esperas.length) { fim(); return; }
+    esta.timer = setTimeout(() => { esta.timer = null; esta.tentar(); }, esperas[esta.vez++]);
+  };
+  esta.tentar();
+}
+
+// O app voltou do segundo plano, ou o sinal voltou, com um recibo na tela
+// ainda sem o mapa: e hora de pedir de novo.
+function acompanharMapaDoReciboAberto() {
+  const rid = $('recibo').dataset.rid;
+  if (reciboNaTela(rid) && !mapasNaMemoria.has(rid)) acompanharMapa(rid);
 }
 
 // O mapa para o PDF: o guardado, ou uma busca curta (o passageiro esta
@@ -1026,10 +1135,10 @@ async function sincronizar({ semTelaDoPro = false, contador = null } = {}) {
         await salvarRecibo({ ...recibo, pendente: false, url: corpo.url });
         enviados++;
         // O mapa de ruas do trajeto so existe no servidor depois de o recibo
-        // subir. Busca sem esperar (a fila segue); chegando, a tela do recibo,
-        // se e a dele, e redesenhada.
+        // subir. Busca sem esperar (a fila segue); chegando, o buscarMapa
+        // redesenha a tela do recibo, se e a dele.
         if (recibo.dados.trajeto) {
-          buscarMapa({ ...recibo, pendente: false }).then((m) => { if (m) redesenharReciboAberto(recibo.rid); }).catch(() => {});
+          buscarMapa({ ...recibo, pendente: false }).catch(() => {});
         }
         // 201 = recibo novo, que conta no mes do plano Gratis. O numero
         // guardado (o do menu e o da vitrine) acompanha sem esperar a proxima
@@ -1590,14 +1699,6 @@ function mapaDoRecibo(recibo) {
     </figure>`;
 }
 
-// O mapa de ruas chegou (ou o recibo subiu): se a tela mostra este recibo,
-// desenha de novo com o que esta guardado agora.
-async function redesenharReciboAberto(rid) {
-  if ($('recibo').dataset.rid !== rid || $('tela-recibo').hidden) return;
-  const recibo = (await listarRecibos()).find((r) => r.rid === rid);
-  if (recibo && $('recibo').dataset.rid === rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
-}
-
 function montarRecibo(recibo) {
   const d = recibo.dados, m = recibo.motorista || {};
   // Com o logo do motorista (o que o recibo levou na emissao), ele ocupa o
@@ -1649,6 +1750,7 @@ function mostrarRecibo(recibo) {
   // motorista abriu para mostrar ao passageiro.
   const qrAberto = caixa.dataset.rid === recibo.rid && !!caixa.querySelector('details.recibo-qr[open]');
   caixa.innerHTML = montarRecibo(recibo);
+  reciboMostrado = recibo;
   caixa.dataset.rid = recibo.rid;
   caixa.dataset.estado = estadoDoRecibo(recibo);
   if (qrAberto) caixa.querySelector('details.recibo-qr')?.setAttribute('open', '');
@@ -1678,12 +1780,9 @@ function mostrarRecibo(recibo) {
     }).catch(() => {});
   }
   // O mapa de ruas do trajeto: do banco do aparelho ou, se o recibo ja subiu,
-  // do servidor. Enquanto nao chega, a tela fica com o traco em vetor.
-  if ((recibo.dados || {}).trajeto && !mapasNaMemoria.has(recibo.rid)) {
-    lerMapa(recibo.rid).then((mapa) => mapa || buscarMapa(recibo)).then((mapa) => {
-      if (mapa && caixa.dataset.rid === recibo.rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
-    }).catch(() => {});
-  }
+  // do servidor. Enquanto nao chega, a tela fica com o traco em vetor e
+  // pede de novo sozinha (ver acompanharMapa).
+  if ((recibo.dados || {}).trajeto && !mapasNaMemoria.has(recibo.rid)) acompanharMapa(recibo.rid);
 }
 
 // Leva para a tela do recibo, venha ele de ser emitido, do historico ou do
@@ -4171,7 +4270,7 @@ async function redesenharReciboAberto() {
 }
 
 window.addEventListener('online', async () => {
-  await sincronizar(); atualizarAvisoFila(); redesenharReciboAberto();
+  await sincronizar(); atualizarAvisoFila(); redesenharReciboAberto(); acompanharMapaDoReciboAberto();
 });
 window.addEventListener('offline', atualizarAvisoFila);
 
@@ -4181,6 +4280,7 @@ if (P().Network) {
     if (st.connected) await sincronizar();
     atualizarAvisoFila();
     redesenharReciboAberto();
+    if (st.connected) acompanharMapaDoReciboAberto();
   });
 }
 
@@ -4194,6 +4294,8 @@ if (P().App) {
     atualizarAvisoFila();
     redesenharReciboAberto();
   });
+  // O recibo na tela ainda sem o mapa de ruas: pede de novo ao voltar.
+  P().App.addListener('resume', () => { acompanharMapaDoReciboAberto(); });
 }
 
 // ── Tela inicial ───────────────────────────────────────────────────────────
@@ -6127,7 +6229,12 @@ function textoDoDiagnosticoDoTrajeto() {
     const quando = agoraLocal(new Date(x.t));
     return `  ${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · ${x.onde}${x.vezes ? ` (${x.vezes}x)` : ''} · ${x.msg}`;
   });
+  const mapas = (Guardado.get('mapa_pedidos') || []).filter((x) => x && typeof x.r === 'string').map((x) => {
+    const quando = agoraLocal(new Date(x.t));
+    return `  ${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · recibo …${x.rid} · ${x.r}`;
+  });
   return ['Recibo Táxi · trajeto pelo GPS (teste interno)', ...lista.slice(0, 10).map(uma),
+    ...(mapas.length ? [['Mapa de ruas, últimos pedidos:', ...mapas].join('\n')] : []),
     ...(erros.length ? [['Erros recentes do app:', ...erros].join('\n')] : [])].join('\n\n');
 }
 

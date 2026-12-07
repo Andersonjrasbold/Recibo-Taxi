@@ -524,6 +524,17 @@ try {
   linhas.push(`FALHA excecao: ${e && e.stack || e}`);
 }
 
+// Guarda: duas funcoes com o mesmo nome no mesmo arquivo. O JavaScript aceita
+// calado e fica com a de baixo. Foi assim que o redesenho do recibo com o mapa
+// de ruas (build 34) nunca rodou: ja havia uma redesenharReciboAberto mais abaixo.
+// (No trajeto.js e no caixa.js as funcoes ficam um nivel para dentro, no bloco do modulo.)
+for (const [arquivo, recuo] of [['app.js', ''], ['pdf.js', ''], ['trajeto.js', '  '], ['caixa.js', '  ']]) {
+  const fonte = fs.readFileSync(path.join(AQUI, '..', 'www', arquivo), 'utf8');
+  const nomes = [...fonte.matchAll(new RegExp(`^${recuo}(?:async )?function\\*? ([A-Za-z0-9_$]+)`, 'gm'))].map((m) => m[1]);
+  const repetidas = [...new Set(nomes.filter((n, i) => nomes.indexOf(n) !== i))];
+  ok(`${arquivo}: nenhuma funcao declarada duas vezes`, nomes.length > 0 && repetidas.length === 0, repetidas.join(', '));
+}
+
 console.log(linhas.join('\n'));
 const falhas = linhas.filter((l) => !l.startsWith('OK'));
 console.log(`\n${falhas.length ? `FALHAS: ${falhas.length}` : `Tudo certo (${linhas.length}).`}`);

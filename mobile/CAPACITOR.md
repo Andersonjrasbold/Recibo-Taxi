@@ -250,6 +250,21 @@ página recarrega sozinha quando não há nada digitado a perder
 últimos erros ficam anotados no aparelho (`erros_recentes`) e vão no "Enviar
 diagnóstico".
 
+**Mapa que não aparecia no app (build 36).** No primeiro recibo de verdade com
+o mapa (07/12), a página pública mostrou o mapa de ruas e o app ficou no desenho
+simples. O app pedia o mapa uma vez só, logo depois de o recibo subir: se esse
+pedido falhasse (o sinal trocando na chegada, o servidor ainda desenhando), a
+tela não pedia de novo até o recibo ser reaberto. Agora a tela do recibo fica de
+olho (`acompanharMapa`): pede de novo em 5 s e em 20 s, e outra vez quando o app
+volta do segundo plano ou o sinal volta; são 3 pedidos seguidos por recibo e
+depois uma pausa de 10 minutos (antes era "3 por abertura do app", e o app do
+celular fica aberto por dias). O mapa que chega por qualquer caminho (a fila, a
+tela, o PDF) vai para a tela na hora, e vale mesmo se o banco do aparelho não o
+guardar. O resultado de cada pedido fica em `mapa_pedidos` e vai no "Enviar
+diagnóstico". De quebra: havia duas funções `redesenharReciboAberto` no
+`app.js`, e a do mapa nunca rodava (o JavaScript fica com a de baixo, calado);
+o `trajeto.mjs` agora confere que nenhuma função é declarada duas vezes.
+
 A flag continua **desligada** no repositório. Antes de ligar num build de
 loja: Política e Termos (o caminho gravado, o traço no servidor, o taxímetro),
 fichas de privacidade das duas lojas (localização precisa) e a declaração de

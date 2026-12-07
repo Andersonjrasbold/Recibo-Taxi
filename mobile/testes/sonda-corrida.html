@@ -3663,13 +3663,27 @@ window.addEventListener('load', async () => {
         const pedidosDoMapa = () => __mapaPedidos.filter((r) => r === comTrajeto.rid).length;
 
         // Sem mapa no servidor (sem a chave, por exemplo): fica o vetor, e nada quebra.
+        // Com o recibo na tela, o app pede de novo sozinho (aqui, a cada 300 ms).
+        window.ESPERAS_DO_MAPA_MS = [300, 300];
+        localStorage.removeItem('mapa_pedidos');
         window.__mapa = null; __mapaPedidos.length = 0; tentativasDeMapa.clear();
-        abrirRecibo(comTrajeto); await espera(200);
+        abrirRecibo(comTrajeto); await espera(150);
         ok('mapa: o app pede o mapa do recibo que tem trajeto e ja subiu', pedidosDoMapa() === 1, JSON.stringify(__mapaPedidos));
         ok('mapa: servidor sem o mapa (404): a tela fica com o traco em vetor', !!q('recibo').querySelector('.recibo-mapa svg') && !q('recibo').querySelector('.recibo-mapa img')
            && !(await temMapaNoBanco(comTrajeto.rid)));
+        await espera(800);
+        ok('mapa: o mapa nao veio e o recibo segue na tela: o app pede de novo sozinho, duas vezes', pedidosDoMapa() === 3, String(pedidosDoMapa()));
         for (let i = 0; i < 5; i++) { mostrarRecibo(comTrajeto); await espera(40); }
-        ok('mapa: o que falha nao fica batendo no servidor a cada redesenho (3 pedidos por abertura do app)', pedidosDoMapa() === 3, String(pedidosDoMapa()));
+        (__ouvintes.resume || []).forEach((f) => f()); await espera(120);
+        ok('mapa: depois de 3 pedidos seguidos, uma pausa: redesenhar e voltar ao app nao batem no servidor', pedidosDoMapa() === 3, String(pedidosDoMapa()));
+        tentativasDeMapa.get(comTrajeto.rid).ultimo -= 11 * 60000;
+        (__ouvintes.resume || []).forEach((f) => f()); await espera(150);
+        ok('mapa: passada a pausa (10 minutos), voltar ao app pede o mapa de novo', pedidosDoMapa() === 4, String(pedidosDoMapa()));
+        ok('mapa: o diagnostico conta o que houve com cada pedido', (Guardado.get('mapa_pedidos') || []).length === 4
+           && (Guardado.get('mapa_pedidos') || []).every((x) => x.r === 'o servidor respondeu 404' && x.rid === comTrajeto.rid.slice(-6))
+           && textoDoDiagnosticoDoTrajeto().includes('Mapa de ruas, últimos pedidos:')
+           && textoDoDiagnosticoDoTrajeto().includes(`recibo …${comTrajeto.rid.slice(-6)} · o servidor respondeu 404`), JSON.stringify(Guardado.get('mapa_pedidos')));
+        await espera(700);     // o acompanhamento desta tela termina antes da proxima parte
 
         // Recibo ainda na fila, recusado ou sem trajeto: nem pede.
         __mapaPedidos.length = 0; tentativasDeMapa.clear();
@@ -3738,6 +3752,52 @@ window.addEventListener('load', async () => {
         await salvarRecibo(naFila);
         await sincronizar(); await espera(300);
         ok('mapa: quando o recibo sobe, o app busca o mapa dele sem ninguem pedir', __mapaPedidos.includes('ABCDEF01234568') && (await temMapaNoBanco('ABCDEF01234568')), JSON.stringify(__mapaPedidos));
+
+        // O primeiro pedido falha (o sinal caiu um instante na chegada): a tela
+        // pede de novo sozinha. Foi o que deixou o recibo 722E4E3650A537 no
+        // desenho simples no aparelho, com o mapa pronto no servidor (07/12).
+        const novoComTrajeto = async (rid) => { const r = { ...comTrajeto, rid, dados: { ...comTrajeto.dados, rid } }; await salvarRecibo(r); return r; };
+        const mapaBom = { status: 200, corpo: { jpeg_base64: mapaJpeg, largura: 1280, altura: 720 } };
+        const temImagem = () => !!q('recibo').querySelector('.recibo-mapa img');
+        const r1 = await novoComTrajeto('ABCDEF01234569');
+        tentativasDeMapa.clear(); __mapaPedidos.length = 0; mapasNaMemoria.clear(); localStorage.removeItem('mapa_pedidos');
+        window.__mapa = { falhar: true };
+        abrirRecibo(r1); await espera(150);
+        ok('mapa: o primeiro pedido falhou e a tela fica no vetor, por enquanto', !temImagem() && !!q('recibo').querySelector('.recibo-mapa svg')
+           && __mapaPedidos.filter((r) => r === r1.rid).length === 1 && /^sem resposta \(TypeError/.test((Guardado.get('mapa_pedidos') || [{}])[0].r), JSON.stringify(Guardado.get('mapa_pedidos')));
+        window.__mapa = mapaBom;
+        await espera(500);
+        ok('mapa: a tela pede de novo sozinha e o mapa aparece, sem ninguem reabrir o recibo', temImagem() && __mapaPedidos.filter((r) => r === r1.rid).length === 2
+           && (Guardado.get('mapa_pedidos') || [{}])[0].r === 'chegou', `${temImagem()} ${JSON.stringify(__mapaPedidos)}`);
+
+        // O mapa que chega por outro caminho (o PDF sendo montado) tambem vai para a tela.
+        const r2 = await novoComTrajeto('ABCDEF0123456A');
+        window.ESPERAS_DO_MAPA_MS = [60000, 60000];
+        window.__mapa = { falhar: true };
+        abrirRecibo(r2); await espera(150);
+        window.__mapa = mapaBom;
+        const doPdf = await mapaParaOPdf(r2); await espera(120);
+        ok('mapa: buscado para o PDF, o mapa tambem entra na tela do recibo aberto', !!doPdf && temImagem() && q('recibo').dataset.rid === r2.rid);
+
+        // O app volta do segundo plano com o recibo na tela ainda sem mapa.
+        const r3 = await novoComTrajeto('ABCDEF0123456B');
+        window.__mapa = { falhar: true };
+        abrirRecibo(r3); await espera(150);
+        window.__mapa = mapaBom;
+        (__ouvintes.resume || []).forEach((f) => f()); await espera(200);
+        ok('mapa: voltar ao app com o recibo na tela busca o mapa que faltava', temImagem() && q('recibo').dataset.rid === r3.rid, JSON.stringify(__mapaPedidos));
+
+        // O banco do aparelho nao guarda: o mapa vale do mesmo jeito nesta abertura.
+        const r4 = await novoComTrajeto('ABCDEF0123456C');
+        const guardarDeVerdade = guardarMapa;
+        guardarMapa = async () => { throw new DOMException('Connection to Indexed Database server lost.', 'UnknownError'); };
+        window.ESPERAS_DO_MAPA_MS = [300, 300];
+        abrirRecibo(r4); await espera(200);
+        guardarMapa = guardarDeVerdade;
+        ok('mapa: o aparelho nao guardou, e o mapa aparece assim mesmo (e o diagnostico diz)', temImagem() && q('recibo').dataset.rid === r4.rid
+           && (Guardado.get('mapa_pedidos') || [{}])[0].r === 'chegou, mas o aparelho não guardou (UnknownError)'
+           && (Guardado.get('erros_recentes') || []).some((x) => x.onde === 'mapa-guardar'), JSON.stringify((Guardado.get('mapa_pedidos') || [])[0]));
+        delete window.ESPERAS_DO_MAPA_MS;
 
         // Mapa de recibo que saiu do aparelho nao fica guardado.
         await guardarMapa({ rid: 'FFFFFFFFFFFFFF', base64: mapaJpeg, largura: 1280, altura: 720 });

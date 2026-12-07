@@ -4,4 +4,10 @@
     <string name="title_activity_main">Recibo Táxi</string>
     <string name="package_name">br.com.recibotaxi.app</string>
     <string name="custom_url_scheme">br.com.recibotaxi.app</string>
+    <!-- PROTÓTIPO do trajeto: o plugin @capgo/background-geolocation le estes
+         tres pelo nome. O canal e o que aparece em Ajustes > Notificacoes; o
+         icone e o da notificacao "Gravando o trajeto da corrida" (tem de ser
+         de uma cor so: o icone do app viraria um quadrado branco). -->
+    <string name="capacitor_background_geolocation_notification_channel_name">Trajeto da corrida</string>
+    <string name="capacitor_background_geolocation_notification_icon" translatable="false">drawable/ic_stat_trajeto</string>
 </resources>

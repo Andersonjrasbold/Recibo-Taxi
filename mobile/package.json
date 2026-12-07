@@ -21,6 +21,7 @@
     "@capacitor/network": "^8.0.1",
     "@capacitor/preferences": "^8.0.1",
     "@capacitor/share": "^8.0.1",
+    "@capgo/background-geolocation": "8.6.5",
     "@capgo/nativegeocoder": "^8.0.31",
     "@revenuecat/purchases-capacitor": "^13.5.1"
   },

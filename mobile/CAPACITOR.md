@@ -204,6 +204,153 @@ Só no Pro, e só depois de a equipe aprovar a imagem (o servidor decide; ver
 Os testes ficam em `mobile/testes/sonda-corrida.html`, modo `#c=logo`, e rodam
 com o resto (`node mobile/testes/rodar.mjs`).
 
+## Corrida com GPS: chegada, trajeto no recibo e taxímetro do app
+
+Três coisas, pedidas em 03/12/2026 depois do teste do build 32:
+
+1. **Chegada pelo GPS** (vale sempre, com ou sem a flag). Ao encerrar, o app
+   olha a posição uma vez, com o app aberto, e compara com o destino digitado
+   (geocodificador nativo, nos dois sentidos). Parou a mais de 400 m do
+   destino, ou não achou o destino no mapa: o campo "Chegada (sai no recibo)"
+   vem com o endereço de onde parou. Parou perto: fica o que o motorista
+   digitou, e o endereço do GPS fica a um toque. O campo é dele: pode corrigir.
+   A posição não é guardada; só o texto, dentro da corrida.
+2. **Trajeto no recibo** (com a flag). O cartão "Trajeto da corrida" mostra o
+   caminho sem as pontas e a caixa "Mostrar o trajeto no recibo", marcada de
+   saída. Marcada, o recibo leva `dados.trajeto` (polyline, precisão 5, até 500
+   pontos): a tela do recibo e o PDF desenham em vetor, sem internet, e o
+   `POST /api/recibos` manda o campo (o servidor de antes ignora; o novo
+   guarda e mostra na página). O km do recibo vem medido pelo GPS.
+   **Mapa de ruas.** Depois que o recibo sobe, o app busca o mapa de ruas do
+   trajeto (`GET /api/trajeto/<rid>/mapa`: imagem do Geoapify, com dados do
+   OpenStreetMap, que pode ser guardada e impressa), guarda por recibo
+   (IndexedDB versão 4, loja `mapas`) e o mostra na tela do recibo e no PDF:
+   largo, abaixo da linha do tempo, quando sobra espaço na página; na caixa ao
+   lado da linha do tempo quando não. Sem o mapa (sem sinal, servidor sem a
+   chave), ficam os desenhos em vetor. Mapa do Google não serve aqui: os
+   termos dele proíbem guardar a imagem e pô-la num PDF.
+3. **Taxímetro pelo GPS** (com a flag). Chave na tela da corrida, que lembra a
+   última escolha. Ligada, o valor corre na tela (bandeirada + km acima da
+   velocidade de transição + hora parada abaixo dela, com a tarifa e a bandeira
+   do motorista) e, ao encerrar, entra no "Quanto cobrou?" com a conta
+   embaixo. O que o motorista digitou nunca é trocado. **Não é taxímetro
+   aferido** (Portaria Inmetro 124/2022): a tela diz isso, e o valor do recibo
+   é o que o motorista confirma. Corrida esquecida aberta: se o carro parou há
+   mais de 10 minutos, o fim oferece "Encerrar às HH:MM".
+
+**Banco do aparelho fora do ar (build 35).** No iPhone, depois de um tempo em
+segundo plano (a corrida inteira, com o Waze na frente), o WebKit pode perder a
+ligação com o IndexedDB: todo pedido falha até a página recarregar. No build 34
+isso fez o "Gerar recibo" do fim da corrida não reagir, sem mensagem (a tela só
+abria depois de ler o banco). Agora: cada abertura do banco tem prazo de 5 s e
+uma segunda tentativa; a tela do recibo abre antes de ler o banco; ao voltar do
+segundo plano o banco é conferido (`conferirBanco`) e, se não responde, a
+página recarrega sozinha quando não há nada digitado a perder
+(`recuperarBanco`, no máximo uma vez por minuto) e volta para a corrida; e os
+últimos erros ficam anotados no aparelho (`erros_recentes`) e vão no "Enviar
+diagnóstico".
+
+**Mapa que não aparecia no app (build 36).** No primeiro recibo de verdade com
+o mapa (07/12), a página pública mostrou o mapa de ruas e o app ficou no desenho
+simples. O app pedia o mapa uma vez só, logo depois de o recibo subir: se esse
+pedido falhasse (o sinal trocando na chegada, o servidor ainda desenhando), a
+tela não pedia de novo até o recibo ser reaberto. Agora a tela do recibo fica de
+olho (`acompanharMapa`): pede de novo em 5 s e em 20 s, e outra vez quando o app
+volta do segundo plano ou o sinal volta; são 3 pedidos seguidos por recibo e
+depois uma pausa de 10 minutos (antes era "3 por abertura do app", e o app do
+celular fica aberto por dias). O mapa que chega por qualquer caminho (a fila, a
+tela, o PDF) vai para a tela na hora, e vale mesmo se o banco do aparelho não o
+guardar. O resultado de cada pedido fica em `mapa_pedidos` e vai no "Enviar
+diagnóstico". De quebra: havia duas funções `redesenharReciboAberto` no
+`app.js`, e a do mapa nunca rodava (o JavaScript fica com a de baixo, calado);
+o `trajeto.mjs` agora confere que nenhuma função é declarada duas vezes.
+
+A flag continua **desligada** no repositório. Antes de ligar num build de
+loja: Política e Termos (o caminho gravado, o traço no servidor, o taxímetro),
+fichas de privacidade das duas lojas (localização precisa) e a declaração de
+serviço em primeiro plano do Google Play.
+
+O gravador, com a flag ligada:
+
+- ao tocar em "Abrir no Waze", "Abrir no Google Maps" ou "Começar sem abrir o
+  mapa", liga o plugin `@capgo/background-geolocation` (8.6.5, versão fixa) e
+  só depois abre o mapa;
+- grava até o "Encerrar corrida". No Android, aparece a notificação "Gravando o
+  trajeto da corrida"; no iPhone, a pílula azul da localização;
+- no fim da corrida, mostra o cartão "Trajeto da corrida": o desenho e a caixa
+  do recibo; recolhidos em "Números do GPS (teste interno)", o km pelo GPS ao
+  lado do km da rota estimada, pontos, precisão, buracos e a conta do
+  taxímetro.
+
+**Do que é gravado, só o traço sem as pontas sai do aparelho**, dentro do
+recibo, e só com a caixa marcada. Os pontos brutos e o traço inteiro ficam no
+aparelho e somem quando a corrida some (recibo gerado, "Só lançar no caixa" ou
+"Não lançar"). Sobra um histórico de números, sem coordenadas, para o botão
+"Enviar diagnóstico".
+
+A flag é `window.TRAJETO_PROTOTIPO`, no `www/config.js`, e fica **desligada**
+no repositório: desligada, o plugin nem é chamado, e somem o cartão do
+trajeto, o km medido e a chave do taxímetro (a sonda confere isso). Para o build de teste, ela é ligada só na cópia que entra no
+pacote, que o git ignora:
+
+```bash
+# Android (APK de depuração, para instalar pelo cabo ou mandar o arquivo)
+cd mobile && npx cap sync android && ./testes/ligar-trajeto.sh android
+cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21 ./gradlew --no-daemon assembleDebug
+python3 ../testes/conferir-manifesto.py app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml
+
+# iPhone (TestFlight interno). O número do build precisa ser maior que o último enviado.
+TRAJETO=1 ./mobile/subir_build.sh
+```
+
+Testes, sem aparelho:
+
+```bash
+node mobile/testes/trajeto.mjs               # as contas (inclusive o taxímetro) e o gravador, com plugin falso, no Node
+SO=trajeto node mobile/testes/rodar.mjs      # o fluxo na tela (c=trajeto): gravação, chegada, taxímetro e recibo, no Chrome sem janela
+```
+
+Onde está cada coisa: `www/trajeto.js` (contas, taxímetro e gravador); no
+`www/app.js`, as seções "Fim da corrida: a chegada de verdade", "Trajeto pelo
+GPS" e "Taxímetro do app"; o desenho no PDF, no `www/pdf.js`;
+`android/app/src/main/AndroidManifest.xml` e `ios/App/App/Info.plist`.
+
+Armadilhas, todas tratadas no código e com teste onde dá:
+
+- **iPhone pede "Sempre".** Com `backgroundMessage`, o plugin chama
+  `requestAlwaysAuthorization`. O `start()` vai com `requestPermissions:false`,
+  e a permissão continua a ser pedida pelo `@capacitor/geolocation`, em
+  "Durante o uso".
+- **O `start()` não espera o serviço.** No Capacitor ele é um método "de
+  callback": o que devolve resolve quando o pedido sai do JavaScript. O
+  gravador faz em seguida um `checkPermissions()` ao mesmo plugin, que só
+  responde depois de o código nativo do `start()` ter rodado (no Android os
+  métodos de plugin rodam em fila numa thread só). No Android, o app ainda
+  espera 300 ms antes de abrir o mapa.
+- **Android 14+**: serviço em primeiro plano de localização só nasce com o app
+  na tela. Por isso o `<a>` do Waze não segue sozinho com a flag ligada: o app
+  segura o toque, liga o GPS e navega (`sairParaOMapa`).
+- **GPS obrigatório no manifesto.** O plugin declara
+  `android.hardware.location.gps` sem `required`; o nosso manifesto usa
+  `tools:node="replace"`. Sempre conferir o manifesto mesclado
+  (`conferir-manifesto.py`).
+- **Receivers de geofence e de boot** do plugin saem (`tools:node="remove"`),
+  junto com a permissão `RECEIVE_BOOT_COMPLETED`.
+- **Ícone da notificação.** O plugin acha o ícone pelo nome, em tempo de
+  execução; o `shrinkResources` do build de release o tiraria do pacote, e sem
+  ícone o serviço cai. O `res/raw/keep.xml` o mantém.
+- **Localização aproximada.** No Android o plugin usa o GPS, que exige a
+  precisa, e falha calado: o app confere antes e não grava. No iPhone não dá
+  para saber antes; o cartão marca "aproximada" quando a precisão dos pontos é
+  de quilômetros.
+- **`hidden` num `<svg>`** não funciona pela propriedade do JavaScript (o
+  atributo fica). O desenho mora numa `div`, e é ela que some.
+
+O que só o aparelho responde (ver o roteiro no PR): se o iOS mantém a gravação
+com o Waze na frente e a tela apagada; se Samsung e Xiaomi matam o serviço;
+"Permitir uma vez" no iPhone; gasto de bateria; e a diferença entre o km do GPS
+e o do taxímetro.
+
 ## Campo de data e hora do iOS
 
 `input[type="date"]` e `input[type="time"]` não encolhem abaixo da largura do

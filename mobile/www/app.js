@@ -49,11 +49,31 @@ const Guardado = {
 };
 
 // Versao 2 (app 1.8): a loja dos lancamentos do caixa. Versao 3 (app 1.9): a
-// dos logos do motorista. Quem vem de uma anterior ganha a loja nova e fica
-// com o resto como estava.
-function abrirBanco() {
+// dos logos do motorista. Versao 4 (app 1.9): a dos mapas de ruas do trajeto.
+// Quem vem de uma anterior ganha a loja nova e fica com o resto como estava.
+//
+// O banco do aparelho pode parar de responder. No iPhone e uma falha conhecida
+// do WebKit: depois de um tempo com o app em segundo plano (a corrida inteira,
+// com o Waze na frente), a pagina perde a ligacao com o IndexedDB ("Connection
+// to Indexed Database server lost. Refresh the page to try again") e todo
+// pedido falha, ou nem responde, ate a pagina recarregar. Foi o "Gerar recibo"
+// que nao reagia no build 34 (07/12/2026). Por isso:
+//   * cada abertura tem prazo e uma segunda tentativa;
+//   * nenhuma tela espera pelo banco para abrir (ver irParaEmitir);
+//   * quando o banco falha de vez, o app recarrega a pagina sozinho, se nao ha
+//     nada digitado a perder (ver recuperarBanco). A corrida, o valor e a
+//     chegada vivem no localStorage e voltam como estavam.
+// (O teste encurta o prazo por window.PRAZO_DO_BANCO_MS.)
+const prazoDoBanco = () => window.PRAZO_DO_BANCO_MS || 5000;
+
+function abrirBancoUmaVez() {
   return new Promise((ok, falha) => {
-    const req = indexedDB.open('recibo-taxi', 3);
+    let decidido = false;
+    let prazo = null;
+    const decidir = (fn, valor) => { if (decidido) return; decidido = true; clearTimeout(prazo); fn(valor); };
+    let req;
+    try { req = indexedDB.open('recibo-taxi', 4); } catch (e) { falha(e); return; }
+    prazo = setTimeout(() => decidir(falha, new DOMException('O banco do aparelho não respondeu', 'TimeoutError')), prazoDoBanco());
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('recibos')) {
@@ -69,18 +89,120 @@ function abrirBanco() {
       if (!db.objectStoreNames.contains('logos')) {
         db.createObjectStore('logos', { keyPath: 'id' });
       }
+      // O JPEG do mapa de ruas do trajeto, por recibo.
+      if (!db.objectStoreNames.contains('mapas')) {
+        db.createObjectStore('mapas', { keyPath: 'rid' });
+      }
     };
     req.onsuccess = () => {
       const db = req.result;
+      // Chegou depois do prazo: ninguem mais espera por esta conexao.
+      if (decidido) { db.close(); return; }
       // Cada chamada abre uma conexao, que fecha quando a transacao dela acaba
       // (ver transacao). A que ainda estiver aberta (uma leitura em voo) fecha
       // aqui quando alguem pede a subida de versao (ou o deleteDatabase dos
       // testes): sem isto, a subida esperaria por ela para sempre.
       db.onversionchange = () => db.close();
-      ok(db);
+      decidir(ok, db);
     };
-    req.onerror = () => falha(req.error);
+    req.onerror = () => decidir(falha, req.error || new DOMException('Falha ao abrir o banco do aparelho', 'UnknownError'));
   });
+}
+
+let bancoFalhando = false;    // a ultima abertura falhou nas duas tentativas
+
+async function abrirBanco() {
+  try {
+    const db = await abrirBancoUmaVez();
+    bancoFalhando = false;
+    return db;
+  } catch (primeira) {
+    // Uma segunda vez, logo depois: a falha de um instante (o sistema ocupado
+    // ao voltar do segundo plano) nao pode derrubar o recibo.
+    await new Promise((ok) => { setTimeout(ok, 250); });
+    try {
+      const db = await abrirBancoUmaVez();
+      bancoFalhando = false;
+      return db;
+    } catch (segunda) {
+      bancoFalhando = true;
+      anotarErro('banco', segunda);
+      throw segunda;
+    }
+  }
+}
+
+// Os ultimos erros do app, so neste aparelho: sem isto, uma falha em corrida
+// de verdade nao deixa rastro nenhum (o botao so "nao funciona"). Vao no texto
+// do "Enviar diagnóstico". So a mensagem tecnica do erro: nada do motorista,
+// do passageiro ou da corrida.
+function anotarErro(onde, erro) {
+  try {
+    const nome = erro && erro.name ? `${erro.name}: ` : '';
+    const texto = `${nome}${(erro && erro.message) || erro || 'erro'}`.slice(0, 180);
+    const lista = (Guardado.get('erros_recentes') || []).filter((x) => x && typeof x.msg === 'string');
+    // O mesmo erro em seguida (um botao tocado dez vezes) conta, nao enche a lista.
+    if (lista[0] && lista[0].msg === texto && lista[0].onde === onde) lista[0] = { ...lista[0], t: new Date().toISOString(), vezes: (lista[0].vezes || 1) + 1 };
+    else lista.unshift({ t: new Date().toISOString(), onde: String(onde).slice(0, 40), msg: texto });
+    Guardado.set('erros_recentes', lista.slice(0, 15));
+  } catch { /* o registro nunca atrapalha o app */ }
+}
+window.addEventListener('error', (ev) => { anotarErro('erro', ev.error || ev.message); });
+window.addEventListener('unhandledrejection', (ev) => { anotarErro('promessa', ev.reason); });
+
+// O banco parou de responder: recarregar a pagina e o que o proprio WebKit
+// manda fazer. So quando nao ha nada digitado a perder (o recibo avulso pela
+// metade, um lancamento do caixa, o cadastro), e no maximo uma vez por minuto,
+// para uma falha que nao passa nao virar um pisca-pisca. Devolve true se vai
+// recarregar.
+function podeRecarregar() {
+  const aVista = (id) => $(id) && !$(id).hidden;
+  if (['tela-inicio', 'tela-corrida', 'tela-recibo', 'tela-historico', 'tela-caixa', 'tela-caixa-mes'].some(aVista)) return true;
+  // O recibo que veio da corrida se refaz com um toque: os dados estao na corrida guardada.
+  return aVista('tela-emitir') && reciboDaCorrida && !!corridaAtual();
+}
+
+function recuperarBanco() {
+  let ultima = 0;
+  try { ultima = Number(sessionStorage.getItem('recarregou_em')) || 0; } catch { /* sem sessionStorage, nao recarrega */ return false; }
+  if (Date.now() - ultima < 60000 || !podeRecarregar()) return false;
+  try {
+    sessionStorage.setItem('recarregou_em', String(Date.now()));
+    // Com corrida guardada, a pagina nova volta direto para ela.
+    if (corridaAtual()) sessionStorage.setItem('voltar_para_a_corrida', '1');
+  } catch { return false; }
+  anotarErro('banco', 'pagina recarregada para recuperar o banco do aparelho');
+  recarregarPagina();
+  return true;
+}
+// A parte, para o teste trocar: recarregar de verdade acabaria com a sonda.
+function recarregarPagina() { window.location.reload(); }
+
+// A pagina foi recarregada para recuperar o banco no meio de uma corrida:
+// volta para ela, que e onde o motorista estava. true se voltou.
+function retomarDepoisDeRecarregar() {
+  let voltar = false;
+  try {
+    voltar = sessionStorage.getItem('voltar_para_a_corrida') === '1';
+    sessionStorage.removeItem('voltar_para_a_corrida');
+  } catch { /* sem sessionStorage */ }
+  if (!voltar || !corridaAtual()) return false;
+  vitrineCheiaNestaAbertura = true;     // os planos em tela cheia nao entram por cima da corrida
+  abrirCorrida();
+  return true;
+}
+
+// Ao voltar do segundo plano, confere se o banco responde ANTES de o motorista
+// tocar em qualquer coisa. Se nao responde, recupera.
+async function conferirBanco() {
+  try {
+    const db = await abrirBanco();
+    db.close();
+    return true;
+  } catch {
+    recuperarBanco();
+    return false;
+  }
 }
 
 // A transacao de cada operacao, numa conexao que fecha quando ela acaba (bem
@@ -113,7 +235,9 @@ async function todosOsRecibos() {
   const db = await abrirBanco();
   return new Promise((ok, falha) => {
     const req = transacao(db, 'recibos', 'readonly').objectStore('recibos').getAll();
-    req.onsuccess = () => ok(req.result.sort((a, b) => b.criado_em.localeCompare(a.criado_em)));
+    // Um erro dentro deste ouvinte deixaria a promessa sem resposta para sempre:
+    // o registro sem data (nao deveria existir) vai para o fim, sem derrubar a lista.
+    req.onsuccess = () => ok((req.result || []).sort((a, b) => String(b.criado_em || '').localeCompare(String(a.criado_em || ''))));
     req.onerror = () => falha(req.error);
   });
 }
@@ -213,6 +337,227 @@ async function limparRecibosLocais() {
     tx.oncomplete = () => ok();
     tx.onerror = () => falha(tx.error);
   });
+}
+
+// ── Mapa de ruas do trajeto (app 1.9) ──────────────────────────────────────
+//
+// O recibo leva o traco do caminho (dados.trajeto). O mapa de ruas com esse
+// traco e desenhado no servidor (Geoapify, com dados do OpenStreetMap: imagem
+// que pode ser guardada e impressa; a do Google nao pode, pelos termos dele) e
+// buscado aqui DEPOIS de o recibo subir:
+//   GET /api/trajeto/<rid>/mapa → { jpeg_base64, largura, altura }
+// Fica no banco do aparelho, por recibo, e entra na tela do recibo e no PDF.
+// Sem ele (sem sinal, recibo ainda na fila, servidor sem o mapa), valem os
+// desenhos em vetor: nada trava e nada espera.
+const MAPA_CREDITOS = '© OpenStreetMap contributors · © OpenMapTiles · Powered by Geoapify';
+const MAPA_BASE64_MAX = 4000000;
+const mapasNaMemoria = new Map();     // rid → { rid, base64, largura, altura }: so os ultimos abertos
+const buscasDeMapa = new Map();       // rid → o pedido em voo
+const tentativasDeMapa = new Map();   // rid → { n, ultimo }: pedidos seguidos e a hora do ultimo
+// O pedido que falha nao fica batendo no servidor: 3 seguidos por recibo e uma
+// pausa. A pausa acaba sozinha, porque o app do celular fica aberto por dias:
+// um limite "por abertura do app" deixaria o recibo sem mapa ate ele ser fechado.
+const MAPA_PEDIDOS_SEGUIDOS = 3;
+const MAPA_PAUSA_MS = 10 * 60000;
+// Com o recibo na tela e o mapa sem chegar, de quanto em quanto pedir de novo.
+// (O teste encurta por window.ESPERAS_DO_MAPA_MS.)
+const esperasDoMapa = () => window.ESPERAS_DO_MAPA_MS || [5000, 20000];
+let mapaEsperado = null;              // { rid, timer, vez, tentar }: o recibo cuja tela espera o mapa
+let reciboMostrado = null;            // o ultimo recibo desenhado na tela do recibo
+
+// Cada mapa tem uns 200 KB: a memoria fica com os 4 ultimos, e o banco com todos.
+function lembrarMapa(mapa) {
+  mapasNaMemoria.delete(mapa.rid);
+  mapasNaMemoria.set(mapa.rid, mapa);
+  while (mapasNaMemoria.size > 4) mapasNaMemoria.delete(mapasNaMemoria.keys().next().value);
+  return mapa;
+}
+
+async function guardarMapa(mapa) {
+  const db = await abrirBanco();
+  await new Promise((ok, falha) => {
+    const tx = transacao(db, 'mapas', 'readwrite');
+    tx.objectStore('mapas').put({ ...mapa, guardado_em: new Date().toISOString() });
+    tx.oncomplete = () => ok();
+    tx.onerror = () => falha(tx.error);
+    tx.onabort = () => falha(tx.error || new DOMException('Transação abortada', 'AbortError'));
+  });
+  return lembrarMapa(mapa);
+}
+
+// O mapa de um recibo: da memoria ou do banco do aparelho. null se nao esta aqui.
+async function lerMapa(rid) {
+  if (!rid) return null;
+  if (mapasNaMemoria.has(rid)) return mapasNaMemoria.get(rid);
+  const db = await abrirBanco();
+  const mapa = await new Promise((ok, falha) => {
+    const req = transacao(db, 'mapas', 'readonly').objectStore('mapas').get(String(rid));
+    req.onsuccess = () => ok(req.result || null);
+    req.onerror = () => falha(req.error);
+  });
+  return mapa && mapa.base64 ? lembrarMapa(mapa) : null;
+}
+
+// O que o servidor mandou so entra se for um JPEG de verdade: a imagem vai
+// para a tela (dentro de um data:) e para dentro do PDF.
+function mapaValido(corpo) {
+  const b = corpo && corpo.jpeg_base64;
+  if (typeof b !== 'string' || b.length < 200 || b.length > MAPA_BASE64_MAX || !/^[A-Za-z0-9+/]+=*$/.test(b)) return null;
+  const lido = dimensoesDoJpeg(b);
+  if (!lido || !(lido.largura >= 100 && lido.altura >= 50) || ![1, 3].includes(lido.canais)) return null;
+  return { base64: b, largura: lido.largura, altura: lido.altura };
+}
+
+function podePedirMapa(rid) {
+  const t = tentativasDeMapa.get(rid) || { n: 0, ultimo: 0 };
+  if (t.n >= MAPA_PEDIDOS_SEGUIDOS) {
+    if (Date.now() - t.ultimo < MAPA_PAUSA_MS) return false;
+    t.n = 0;
+  }
+  t.n++;
+  t.ultimo = Date.now();
+  tentativasDeMapa.set(rid, t);
+  return true;
+}
+
+// O que aconteceu com cada pedido de mapa, para o "Enviar diagnostico": o
+// motorista ve "o mapa nao apareceu"; aqui fica o porque (sem resposta, 404,
+// imagem recusada, banco do aparelho). So o fim do codigo do recibo e o motivo.
+function anotarMapa(rid, resultado) {
+  try {
+    const lista = (Guardado.get('mapa_pedidos') || []).filter((x) => x && typeof x.r === 'string');
+    lista.unshift({ t: new Date().toISOString(), rid: String(rid).slice(-6), r: String(resultado).slice(0, 120) });
+    Guardado.set('mapa_pedidos', lista.slice(0, 12));
+  } catch { /* o registro nunca atrapalha o app */ }
+}
+
+// Pede o mapa ao servidor e guarda. Nunca rejeita. null sem trajeto, sem
+// sessao, com o recibo ainda na fila ou recusado, ou se o servidor nao tem o
+// mapa (404: sem a chave do mapa, fora do prazo, recibo de outro motorista).
+// Chegando, o mapa vai para a tela na hora, se ela mostra este recibo, venha o
+// pedido de onde vier (a fila, a tela, o PDF). Se o banco do aparelho nao
+// guardar, o mapa vale do mesmo jeito nesta abertura do app.
+function buscarMapa(recibo) {
+  const rid = recibo && recibo.rid;
+  if (!rid || !recibo.dados || !recibo.dados.trajeto || recibo.pendente || recibo.recusado || !token()) return Promise.resolve(null);
+  if (buscasDeMapa.has(rid)) return buscasDeMapa.get(rid);
+  if (!podePedirMapa(rid)) return Promise.resolve(null);
+  const busca = (async () => {
+    let resultado = 'chegou';
+    try {
+      const resp = await api(`/api/trajeto/${rid}/mapa`);
+      if (!resp.ok) { resultado = `o servidor respondeu ${resp.status}`; return null; }
+      const valido = mapaValido(await resp.json());
+      if (!valido) { resultado = 'a resposta não é um mapa'; return null; }
+      const mapa = lembrarMapa({ rid, ...valido });
+      try {
+        await guardarMapa(mapa);
+      } catch (e) {
+        resultado = `chegou, mas o aparelho não guardou (${(e && e.name) || 'erro'})`;
+        anotarErro('mapa-guardar', e);
+      }
+      mostrarMapaNoReciboAberto(rid);
+      return mapa;
+    } catch (e) {
+      resultado = `sem resposta (${(e && e.name) || 'erro'}: ${String((e && e.message) || e).slice(0, 60)})`;
+      return null;
+    } finally {
+      anotarMapa(rid, resultado);
+    }
+  })().finally(() => buscasDeMapa.delete(rid));
+  buscasDeMapa.set(rid, busca);
+  return busca;
+}
+
+const reciboNaTela = (rid) => !!rid && $('recibo').dataset.rid === rid && !$('tela-recibo').hidden;
+
+// O mapa chegou: se a tela mostra este recibo, desenha de novo, com o recibo
+// como esta agora no aparelho (ele pode ter acabado de subir).
+async function mostrarMapaNoReciboAberto(rid) {
+  try {
+    if (!reciboNaTela(rid) || !mapasNaMemoria.has(rid)) return;
+    let recibo = null;
+    try { recibo = (await listarRecibos()).find((r) => r.rid === rid) || null; } catch (e) { anotarErro('mapa-tela', e); }
+    if (!recibo && reciboMostrado && reciboMostrado.rid === rid) recibo = reciboMostrado;
+    if (recibo && reciboNaTela(rid)) mostrarRecibo(recibo);
+  } catch (e) { anotarErro('mapa-tela', e); }
+}
+
+// A tela do recibo fica de olho no mapa enquanto ele nao chega. O primeiro
+// pedido pode falhar (o sinal caiu um instante na chegada, o servidor ainda
+// desenhando, o recibo ainda na fila): a tela pede de novo sozinha, e de novo
+// quando o app volta do segundo plano ou o sinal volta. Antes, o pedido saia
+// uma vez so, e o recibo ficava no desenho simples ate ser reaberto.
+function acompanharMapa(rid) {
+  if (mapaEsperado && mapaEsperado.rid === rid) {
+    // Ja esta de olho neste, e a tela foi redesenhada (o recibo subiu, por
+    // exemplo): tenta agora, sem esperar o relogio. A espera interrompida nao
+    // conta: se esta tentativa falhar, a proxima vem no mesmo prazo curto.
+    if (mapaEsperado.timer) {
+      clearTimeout(mapaEsperado.timer);
+      mapaEsperado.timer = null;
+      mapaEsperado.vez = Math.max(0, mapaEsperado.vez - 1);
+      mapaEsperado.tentar();
+    }
+    return;
+  }
+  if (mapaEsperado) clearTimeout(mapaEsperado.timer);
+  const esta = { rid, timer: null, vez: 0, tentar: null };
+  mapaEsperado = esta;
+  const fim = () => { if (mapaEsperado === esta) mapaEsperado = null; };
+  esta.tentar = async () => {
+    let mapa = null;
+    try {
+      const recibo = (await listarRecibos()).find((r) => r.rid === rid) || null;
+      if (mapaEsperado !== esta) return;
+      if (!recibo || !(recibo.dados || {}).trajeto || !reciboNaTela(rid)) { fim(); return; }
+      mapa = await lerMapa(rid);
+      if (mapa) { fim(); if (reciboNaTela(rid)) mostrarRecibo(recibo); return; }
+      mapa = await buscarMapa(recibo);     // chegando, o proprio buscarMapa redesenha
+    } catch (e) { anotarErro('mapa-tela', e); }
+    if (mapaEsperado !== esta) return;
+    const esperas = esperasDoMapa();
+    if (mapa || !reciboNaTela(rid) || esta.vez >= esperas.length) { fim(); return; }
+    esta.timer = setTimeout(() => { esta.timer = null; esta.tentar(); }, esperas[esta.vez++]);
+  };
+  esta.tentar();
+}
+
+// O app voltou do segundo plano, ou o sinal voltou, com um recibo na tela
+// ainda sem o mapa: e hora de pedir de novo.
+function acompanharMapaDoReciboAberto() {
+  const rid = $('recibo').dataset.rid;
+  if (reciboNaTela(rid) && !mapasNaMemoria.has(rid)) acompanharMapa(rid);
+}
+
+// O mapa para o PDF: o guardado, ou uma busca curta (o passageiro esta
+// esperando o recibo). Sem ele, o PDF sai com o traco em vetor.
+async function mapaParaOPdf(recibo) {
+  if (!recibo || !recibo.dados || !recibo.dados.trajeto) return null;
+  try {
+    return (await lerMapa(recibo.rid))
+      || (await Promise.race([buscarMapa(recibo), new Promise((ok) => { setTimeout(() => ok(null), 4000); })]));
+  } catch { return null; }
+}
+
+// Mapa de recibo que nao esta mais no aparelho nao fica ocupando espaco.
+async function apagarMapasSemRecibo() {
+  const rids = new Set((await todosOsRecibos()).map((r) => r.rid));
+  const db = await abrirBanco();
+  const sobras = await new Promise((ok, falha) => {
+    const req = transacao(db, 'mapas', 'readonly').objectStore('mapas').getAllKeys();
+    req.onsuccess = () => ok((req.result || []).filter((rid) => !rids.has(rid)));
+    req.onerror = () => falha(req.error);
+  });
+  if (!sobras.length) return;
+  const db2 = await abrirBanco();
+  await new Promise((ok, falha) => {
+    const tx = transacao(db2, 'mapas', 'readwrite');
+    sobras.forEach((rid) => tx.objectStore('mapas').delete(rid));
+    tx.oncomplete = () => ok();
+    tx.onerror = () => falha(tx.error);
+  });
+  sobras.forEach((rid) => mapasNaMemoria.delete(rid));
 }
 
 // ── Logo do motorista no recibo (app 1.9) ──────────────────────────────────
@@ -789,6 +1134,12 @@ async function sincronizar({ semTelaDoPro = false, contador = null } = {}) {
         const corpo = await resp.json();
         await salvarRecibo({ ...recibo, pendente: false, url: corpo.url });
         enviados++;
+        // O mapa de ruas do trajeto so existe no servidor depois de o recibo
+        // subir. Busca sem esperar (a fila segue); chegando, o buscarMapa
+        // redesenha a tela do recibo, se e a dele.
+        if (recibo.dados.trajeto) {
+          buscarMapa({ ...recibo, pendente: false }).catch(() => {});
+        }
         // 201 = recibo novo, que conta no mes do plano Gratis. O numero
         // guardado (o do menu e o da vitrine) acompanha sem esperar a proxima
         // sessao; quando ela chega, vale o numero do servidor. Se uma sessao
@@ -1314,6 +1665,40 @@ function paradaDoRecibo(classe, rotulo, hora, onde) {
       </li>`;
 }
 
+// O trajeto que o recibo levou: o caminho que o GPS gravou na corrida, sem as
+// pontas. So numeros entram no desenho (o Trajeto.doRecibo recusa o resto).
+// '' sem trajeto.
+function mapaDoRecibo(recibo) {
+  const d = recibo && recibo.dados;
+  const T = window.Trajeto;
+  const legenda = 'Trajeto pelo GPS do motorista (aproximado). O começo e o fim do caminho não aparecem.';
+  // O mapa de ruas, se ja esta no aparelho (so de recibo que tem trajeto).
+  const ruas = d && d.trajeto && T && T.doRecibo(d.trajeto).length >= 2 ? mapasNaMemoria.get(recibo.rid) : null;
+  if (ruas) {
+    return `
+    <figure class="recibo-mapa recibo-mapa-ruas">
+      <img src="data:image/jpeg;base64,${ruas.base64}" width="${Number(ruas.largura) || 1280}" height="${Number(ruas.altura) || 720}" alt="Mapa de ruas com o trajeto da corrida">
+      <figcaption>${legenda}<span class="recibo-mapa-creditos">${MAPA_CREDITOS}</span></figcaption>
+    </figure>`;
+  }
+  // Os 18 de baixo sao da barra de escala: o traco e as marcas nao descem ate la.
+  const forma = T && d ? T.paraSvg(T.doRecibo(d.trajeto), { largura: 320, altura: 152, margem: 18 }) : null;
+  if (!forma) return '';
+  const escala = T.escalaDoDesenho(forma.metrosPorPixel);
+  const [x0, y0] = forma.inicio, [x1, y1] = forma.fim;
+  return `
+    <figure class="recibo-mapa">
+      <svg viewBox="0 0 320 170" role="img" aria-label="Desenho do trajeto da corrida, gravado pelo GPS">
+        <path class="recibo-mapa-linha" d="${forma.d}"/>
+        <circle class="recibo-mapa-saida" cx="${x0}" cy="${y0}" r="5"/>
+        <rect class="recibo-mapa-chegada" x="${x1 - 5}" y="${y1 - 5}" width="10" height="10"/>
+        ${escala ? `<path class="recibo-mapa-escala" d="M10 161v-5M10 161h${escala.pixels}M${10 + escala.pixels} 161v-5"/>
+        <text class="recibo-mapa-escala-texto" x="${15 + escala.pixels}" y="164">${escala.texto}</text>` : ''}
+      </svg>
+      <figcaption>${legenda}</figcaption>
+    </figure>`;
+}
+
 function montarRecibo(recibo) {
   const d = recibo.dados, m = recibo.motorista || {};
   // Com o logo do motorista (o que o recibo levou na emissao), ele ocupa o
@@ -1336,6 +1721,7 @@ function montarRecibo(recibo) {
       ${paradaDoRecibo('recibo-parada-inicio', 'Saída', d.hora, d.origem)}
       ${paradaDoRecibo('recibo-parada-fim', 'Chegada', d.hora_fim, d.destino)}
     </ol>
+    ${mapaDoRecibo(recibo)}
     <dl class="recibo-dados">
       ${d.passageiro ? `<dt>Passageiro</dt><dd>${d.passageiro}</dd>` : ''}
       ${d.documento_passageiro ? `<dt>${rotuloDocumentoDe(d)}</dt><dd>${d.documento_passageiro}</dd>` : ''}
@@ -1364,6 +1750,7 @@ function mostrarRecibo(recibo) {
   // motorista abriu para mostrar ao passageiro.
   const qrAberto = caixa.dataset.rid === recibo.rid && !!caixa.querySelector('details.recibo-qr[open]');
   caixa.innerHTML = montarRecibo(recibo);
+  reciboMostrado = recibo;
   caixa.dataset.rid = recibo.rid;
   caixa.dataset.estado = estadoDoRecibo(recibo);
   if (qrAberto) caixa.querySelector('details.recibo-qr')?.setAttribute('open', '');
@@ -1392,6 +1779,10 @@ function mostrarRecibo(recibo) {
       if (logo && caixa.dataset.rid === recibo.rid && !$('tela-recibo').hidden) mostrarRecibo(recibo);
     }).catch(() => {});
   }
+  // O mapa de ruas do trajeto: do banco do aparelho ou, se o recibo ja subiu,
+  // do servidor. Enquanto nao chega, a tela fica com o traco em vetor e
+  // pede de novo sozinha (ver acompanharMapa).
+  if ((recibo.dados || {}).trajeto && !mapasNaMemoria.has(recibo.rid)) acompanharMapa(recibo.rid);
 }
 
 // Leva para a tela do recibo, venha ele de ser emitido, do historico ou do
@@ -1898,6 +2289,17 @@ $('form-recibo').addEventListener('submit', async (ev) => {
   if (emitindo) return;
   const erroRecibo = $('erro-recibo');
   erroRecibo.hidden = true;
+  // Os campos obrigatorios, com aviso na tela e o campo a vista. Antes, quem
+  // barrava era o proprio navegador (required), e com o campo vazio fora da
+  // vista (a origem de uma corrida em que o GPS nao respondeu na saida) o
+  // botao simplesmente nao reagia.
+  const vazio = [['data', 'a data'], ['origem', 'a origem'], ['destino', 'o destino']].find(([id]) => !$(id).value.trim());
+  if (vazio) {
+    erroRecibo.textContent = `Preencha ${vazio[1]} para gerar o recibo.`;
+    erroRecibo.hidden = false;
+    $(vazio[0]).focus();
+    return;
+  }
   const km = kmNormalizado($('km').value);
   if (km === null) {
     erroRecibo.textContent = 'Km rodado: só o número, ex.: 12,4. Ou deixe em branco.';
@@ -1916,6 +2318,10 @@ $('form-recibo').addEventListener('submit', async (ev) => {
   emitindo = true;
   const rid = novoRid();
   const criadoEm = new Date().toISOString();
+  // O caminho da corrida, sem as pontas, quando o GPS gravou e o motorista
+  // deixou marcado "Mostrar o trajeto no recibo". Lido agora: a corrida (e o
+  // traco dela) some logo depois de o recibo ser guardado.
+  const trajeto = reciboDaCorrida ? trajetoParaORecibo() : '';
   const recibo = {
     rid,
     criado_em: criadoEm,
@@ -1955,6 +2361,7 @@ $('form-recibo').addEventListener('submit', async (ev) => {
       // Para medir quantos recibos saem do caminho da corrida. O servidor
       // ainda ignora o campo; passa a guardar quando a coluna existir.
       ...(reciboDaCorrida ? { via_corrida: true } : {}),
+      ...(trajeto ? { trajeto } : {}),
       // O logo que vale AGORA (aprovado, Pro e com a imagem no aparelho), ou
       // vazio. Vai sempre: e com a chave que o servidor sabe que este app
       // imprime o logo no PDF e usa na pagina o mesmo que saiu aqui.
@@ -1966,7 +2373,12 @@ $('form-recibo').addEventListener('submit', async (ev) => {
     try {
       await salvarRecibo(recibo);        // primeiro guarda, depois tenta enviar
     } catch (e) {
-      erroRecibo.textContent = 'Não foi possível guardar o recibo no aparelho. Tente de novo.';
+      anotarErro('guardar-recibo', e);
+      // No recibo da corrida, recarregar resolve e nao perde nada: a corrida
+      // encerrada volta no inicio, com o valor e a chegada. No avulso, fica o
+      // aviso, com o que ele digitou na tela.
+      if (recuperarBanco()) return;
+      erroRecibo.textContent = 'Não foi possível guardar o recibo no aparelho. Feche o app, abra de novo e tente outra vez.';
       erroRecibo.hidden = false;
       return;
     }
@@ -2090,6 +2502,8 @@ $('btn-compartilhar').addEventListener('click', async () => {
         data: pdfDoRecibo(recibo, {
           link: linkDoRecibo(recibo), qr: qrDoRecibo(recibo),
           logo: await lerLogo(String(recibo.dados.logo_id || '')).catch(() => null),
+          // O mapa de ruas do trajeto, se ja esta no aparelho ou chega em 4 s.
+          mapa: await mapaParaOPdf(recibo),
         }),
         directory: 'CACHE',
       });
@@ -3079,9 +3493,15 @@ async function irParaEmitir({ comHoraDeAgora = true, daCorrida = null } = {}) {
     if (reciboDaCorrida) limparCorridaDoFormulario();
     if (comHoraDeAgora) preencherDataEHora();
   }
-  await atualizarSugestoesDeLocal();   // aprende o local que acabou de ser usado
-  await atualizarAvisoFila();
+  // A tela abre primeiro. A lista de locais e o aviso da fila leem o banco do
+  // aparelho, que pode falhar ou demorar (ver abrirBanco): antes, eram
+  // esperados ANTES de trocar de tela, e com o banco fora do ar o "Gerar
+  // recibo" do fim da corrida simplesmente nao reagia, sem mensagem nenhuma.
   mostrar('tela-emitir');
+  try { await atualizarSugestoesDeLocal(); } catch (e) { anotarErro('sugestoes', e); }   // aprende o local que acabou de ser usado
+  try { await atualizarAvisoFila(); } catch (e) { anotarErro('aviso-fila', e); }
+  // O banco nao respondeu: melhor recuperar agora do que na hora de guardar o recibo.
+  if (bancoFalhando) recuperarBanco();
 }
 
 // O valor e o que ele digitou no "Quanto cobrou?" do fim da corrida, ou
@@ -3100,11 +3520,15 @@ function preencherComCorrida(c) {
   // ficar guardado) e nao e o km rodado. Ela aparece so como dica, com o
   // credito "Google Maps", como a estimativa do valor.
   $('hora-fim').value = c.fim ? agoraLocal(new Date(c.fim)).hora : '';
-  $('km').value = '';
+  // Com o caminho gravado (flag do trajeto), o km e o que o GPS do aparelho
+  // mediu: dado nosso, pode ir ao recibo. O motorista confere.
+  const kmMedido = kmMedidoDaCorrida(c);
+  $('km').value = kmMedido;
   const kmDaRota = c.estimativa && typeof c.estimativa.km === 'number' ? kmBR(c.estimativa.km) : '';
-  desenharDicaDoKm(kmDaRota);
+  desenharDicaDoKm(kmMedido ? '' : kmDaRota, { medido: !!kmMedido });
   $('origem').value = c.origem || '';
-  $('destino').value = c.destino || '';
+  // Onde a corrida terminou de verdade (o que esta no campo "Chegada" do fim).
+  $('destino').value = destinoDoRecibo(c);
   $('valor').value = c.valor_cobrado || '';
   if (FORMAS_DE_PAGAMENTO.includes(c.forma)) $('forma').value = c.forma;
   // O exemplo "45,00" do campo, logo acima da faixa, pareceria um valor sugerido.
@@ -3119,10 +3543,10 @@ function preencherComCorrida(c) {
 
 // "Pela rota do Google Maps: 14,2 km. Digite o km rodado." O nome do Google
 // vai num elemento proprio, sem traducao (exigencia de credito dele).
-function desenharDicaDoKm(km) {
+function desenharDicaDoKm(km, { medido = false } = {}) {
   const dica = $('dica-km');
-  dica.textContent = '';
-  dica.hidden = !km;
+  dica.textContent = medido ? 'Km medido pelo GPS do celular (aproximado). Confira antes de gerar.' : '';
+  dica.hidden = !km && !medido;
   if (!km) return;
   const marca = document.createElement('span');
   marca.setAttribute('translate', 'no');
@@ -3846,7 +4270,7 @@ async function redesenharReciboAberto() {
 }
 
 window.addEventListener('online', async () => {
-  await sincronizar(); atualizarAvisoFila(); redesenharReciboAberto();
+  await sincronizar(); atualizarAvisoFila(); redesenharReciboAberto(); acompanharMapaDoReciboAberto();
 });
 window.addEventListener('offline', atualizarAvisoFila);
 
@@ -3856,6 +4280,7 @@ if (P().Network) {
     if (st.connected) await sincronizar();
     atualizarAvisoFila();
     redesenharReciboAberto();
+    if (st.connected) acompanharMapaDoReciboAberto();
   });
 }
 
@@ -3869,6 +4294,8 @@ if (P().App) {
     atualizarAvisoFila();
     redesenharReciboAberto();
   });
+  // O recibo na tela ainda sem o mapa de ruas: pede de novo ao voltar.
+  P().App.addListener('resume', () => { acompanharMapaDoReciboAberto(); });
 }
 
 // ── Tela inicial ───────────────────────────────────────────────────────────
@@ -3889,7 +4316,7 @@ function mostrarCorridaAberta() {
   if (!c) return;
   $('corrida-aberta-rotulo').textContent = c.fim
     ? 'Corrida encerrada · falta o recibo' : 'Corrida em andamento';
-  $('corrida-aberta-destino').textContent = c.destino;
+  $('corrida-aberta-destino').textContent = c.fim ? destinoDoRecibo(c) : c.destino;
   $('corrida-aberta-desde').textContent = c.fim
     ? `Das ${horaDe(c.inicio)} às ${horaDe(c.fim)} · toque para decidir`
     : `Desde as ${horaDe(c.inicio)} · toque para continuar`;
@@ -4977,9 +5404,13 @@ $('btn-copiar-indicacao').addEventListener('click', async () => {
 
 // ── Corrida ────────────────────────────────────────────────────────────────
 //
-// O app nao mede a corrida pelo GPS no caminho: quem mede e cobra e o
-// taximetro. Ele guarda de onde e para onde, a hora de saida e, se o motorista
-// pediu, a rota que o Google estimou. No fim, leva tudo para o recibo.
+// O app guarda de onde e para onde, a hora de saida e, se o motorista pediu,
+// a rota que o Google estimou. No fim, leva tudo para o recibo, com a chegada
+// de verdade (onde ele encerrou, pelo GPS). Com a flag do trajeto ligada, o
+// caminho e gravado em segundo plano e, se ele ligar o taximetro do app, o
+// valor e calculado por esse caminho. Onde o taximetro do carro e
+// obrigatorio, quem mede e cobra e ele: o app so sugere, e o motorista
+// confirma o valor.
 //
 // Fica no localStorage, e nao so na memoria: o motorista abre o Waze, o
 // sistema pode fechar o app no meio do caminho, e a corrida nao pode sumir.
@@ -4995,7 +5426,11 @@ const donoAtual = () => Guardado.get('motorista_id') || emailLimpo((Guardado.get
 function corridaAtual() {
   const c = Guardado.get('corrida');
   const eu = identidades();
-  if (c && c.motorista && eu.length && !eu.includes(String(c.motorista))) { Guardado.del('corrida'); return null; }
+  if (c && c.motorista && eu.length && !eu.includes(String(c.motorista))) {
+    Guardado.del('corrida');
+    descartarTrajeto();   // prototipo do trajeto: o caminho de quem saiu nao fica para quem entra
+    return null;
+  }
   return c;
 }
 const guardarCorrida = (c) => Guardado.set('corrida', c);
@@ -5014,7 +5449,11 @@ function limparRascunhoDaCorrida() {
   $('corrida-destino').value = '';
   posicao = null; cidadeAtual = ''; origemDoGps = false; rotaEstimada = null;
 }
-const apagarCorrida = () => { Guardado.del('corrida'); limparRascunhoDaCorrida(); };
+const apagarCorrida = () => {
+  Guardado.del('corrida');
+  limparRascunhoDaCorrida();
+  descartarTrajeto();     // prototipo do trajeto: corrida apagada nao deixa ponto no aparelho
+};
 
 let posicao = null;        // {lat, lng} do GPS, para a estimativa
 let cidadeAtual = '';      // onde o aparelho esta: ajuda o Google a achar o destino certo
@@ -5062,11 +5501,15 @@ function desenharCorrida() {
   if (encerrada) { $('fim-resumo').textContent = resumoDaCorrida(c); desenharFimDaCorrida(c); }
   atualizarLinksDoMapa();
   desenharEstimativa();
+  // Trajeto e taximetro do app: somem sozinhos com a flag desligada.
+  desenharEstadoDoTrajeto(c);
+  desenharTrajeto(encerrada ? c : null);
+  desenharTaximetro();
 }
 
 function resumoDaCorrida(c) {
   const minutos = Math.max(1, Math.round((new Date(c.fim) - new Date(c.inicio)) / 60000));
-  return `${c.destino} · das ${horaDe(c.inicio)} às ${horaDe(c.fim)} (${minutos} min)`;
+  return `${destinoDoRecibo(c)} · das ${horaDe(c.inicio)} às ${horaDe(c.fim)} (${minutos} min)`;
 }
 
 // O proprio Waze procura o endereco perto de onde o motorista esta, entao vai
@@ -5104,6 +5547,8 @@ function comecarCorrida() {
     fim: null,
     estimativa: estimativaValida() ? rotaEstimada : null,
     bandeira,
+    // A escolha da chave na hora de sair (so existe com a flag do trajeto).
+    taximetro: taximetroDaCorrida(null),
   });
   vibrar('HEAVY');
   desenharCorrida();
@@ -5121,11 +5566,17 @@ function destinoParaSair(acao) {
 function aoAbrirMapa(ev) {
   if (!destinoParaSair('abrir o mapa')) { ev.preventDefault(); return; }
   if (!corridaAtual()) comecarCorrida();
+  // Prototipo do trajeto (flag ligada): o link NAO segue sozinho. A gravacao
+  // tem de estar de pe antes de o Waze cobrir o app; quem abre o mapa e o
+  // sairGravando, logo depois. Com a flag desligada, tudo como na 1.8.
+  if (trajetoLigado()) { ev.preventDefault(); sairGravando(ev.currentTarget.href); }
 }
 $('btn-waze').addEventListener('click', aoAbrirMapa);
 $('btn-maps').addEventListener('click', aoAbrirMapa);
 $('btn-comecar').addEventListener('click', () => {
-  if (destinoParaSair('começar')) comecarCorrida();
+  if (!destinoParaSair('começar')) return;
+  comecarCorrida();
+  gravarTrajeto();        // prototipo do trajeto; sem a flag, nao faz nada
 });
 
 // Com a corrida andando, o que muda na tela vai para a corrida guardada.
@@ -5155,17 +5606,31 @@ $('btn-encerrar').addEventListener('click', () => {
   if (!c) return;
   if (!c.destino) { erroNaCorrida('Digite o destino antes de encerrar.'); return; }
   c.fim = new Date().toISOString();
+  // Cada encerramento confere a chegada de novo: o de antes pode ter sido
+  // outro lugar ("Voltar para a corrida").
+  delete c.chegada; delete c.destino_final;
   guardarCorrida(c);
   vibrar('HEAVY');
+  fecharTrajeto(c);       // trajeto: para o GPS, monta o cartao e o valor do taximetro; sem a flag, nao faz nada
   desenharCorrida();
   window.scrollTo(0, 0);
+  localizarChegada();     // nao trava nada: a tela ja esta desenhada com o destino digitado
 });
 
 // Encerrou sem querer: a corrida volta a andar, com a mesma hora de saida.
 $('btn-retomar').addEventListener('click', () => {
   const c = corridaAtual();
-  if (c) { c.fim = null; guardarCorrida(c); }
+  if (c) {
+    c.fim = null;
+    delete c.chegada; delete c.destino_final;
+    // O valor que o taximetro pos sai junto: a corrida continua, e ele muda.
+    if (c.valor_do_taximetro && c.valor_cobrado === c.valor_do_taximetro) c.valor_cobrado = '';
+    delete c.valor_do_taximetro;
+    guardarCorrida(c);
+  }
+  buscaDaChegada++;       // a resposta de uma conferencia em andamento nao vale mais
   abrirCorrida();
+  gravarTrajeto({ retomada: true });   // prototipo do trajeto: continua de onde parou
 });
 
 // "Não lançar" (o antigo "Sem recibo"): a corrida some, e nada vai ao caixa.
@@ -5181,7 +5646,10 @@ $('btn-gerar-recibo').addEventListener('click', () => {
   const c = guardarFimDaCorrida() || corridaAtual();
   if (!c) { irParaInicio(); return; }
   vibrar('LIGHT');
-  irParaEmitir({ daCorrida: c });
+  irParaEmitir({ daCorrida: c }).catch((e) => {
+    anotarErro('gerar-recibo', e);
+    erroNoFim('Não deu para abrir o recibo. Toque em "Gerar recibo" de novo.');
+  });
 });
 
 // ── Fim da corrida: "Quanto cobrou?" ───────────────────────────────────────
@@ -5201,16 +5669,170 @@ function erroNoFim(texto) {
   $('erro-fim').hidden = !texto;
 }
 
-// A estimativa e so a dica de baixo: o campo nunca nasce com ela.
+// A estimativa e so a dica de baixo: o campo nunca nasce com ela. Com o
+// taximetro do app ligado, o campo nasce com o valor que ele calculou, e a
+// linha de baixo diz de onde saiu; o motorista confere e pode trocar.
+// Os campos so sao reescritos quando mudam: este desenho roda de novo quando
+// a chegada e o trajeto ficam prontos, com o motorista talvez ja digitando.
 function desenharFimDaCorrida(c) {
-  $('fim-valor').value = c.valor_cobrado || '';
+  const por = (id, valor) => { if ($(id).value !== valor) $(id).value = valor; };
+  por('fim-valor', c.valor_cobrado || '');
   $('fim-valor').placeholder = exemploDoValor(moedaDoCaixa().casas);
-  $('fim-forma').value = FORMAS_DE_PAGAMENTO.includes(c.forma) ? c.forma : ultimaForma();
+  por('fim-forma', FORMAS_DE_PAGAMENTO.includes(c.forma) ? c.forma : ultimaForma());
   const faixa = faixaDaCorrida(c);
   $('fim-estimativa').textContent = faixa ? `Estimativa desta corrida: ${textoDaFaixa(faixa)}` : '';
   $('fim-estimativa').hidden = !faixa;
+  const doTaximetro = linhaDoTaximetro(c);
+  $('fim-taximetro').textContent = doTaximetro;
+  $('fim-taximetro').hidden = !doTaximetro;
+  desenharChegada(c);
+  desenharCarroParado(c);
   erroNoFim('');
 }
+
+// ── Fim da corrida: a chegada de verdade ───────────────────────────────────
+//
+// O destino digitado e para onde o motorista ia. A corrida pode acabar antes
+// (o passageiro desce no meio do caminho), e o recibo tem de dizer onde ela
+// acabou. Ao encerrar, o app olha o GPS uma vez, com o app aberto (nada de
+// segundo plano aqui: funciona com ou sem a flag do trajeto):
+//   * parou perto do destino digitado: fica o que ele digitou, que e como ele
+//     e o passageiro chamam o lugar;
+//   * parou longe, ou nao deu para comparar: entra o endereco de onde parou.
+// O campo e dele: pode corrigir, e um toque volta ao que digitou. A posicao
+// nao fica guardada; so o texto do endereco, dentro da corrida.
+const PERTO_DO_DESTINO_KM = 0.4;
+let buscaDaChegada = 0;
+
+// O que sai no recibo como chegada.
+function destinoDoRecibo(c) {
+  if (!c) return '';
+  const escolhido = typeof c.destino_final === 'string' ? c.destino_final.trim() : '';
+  return escolhido || c.destino || '';
+}
+
+function desenharChegada(c, { buscando = false } = {}) {
+  const campo = $('fim-destino');
+  if (campo.value.trim() !== destinoDoRecibo(c)) campo.value = destinoDoRecibo(c);
+  $('fim-resumo').textContent = resumoDaCorrida(c);
+  const dica = $('fim-chegada'), texto = $('fim-chegada-texto'), botao = $('btn-fim-chegada');
+  const doGps = c.chegada && c.chegada.texto;
+  if (buscando && !doGps) {
+    texto.textContent = 'Conferindo pelo GPS onde você encerrou…';
+    botao.hidden = true; dica.hidden = false;
+    return;
+  }
+  if (!doGps || doGps === c.destino) { dica.hidden = true; return; }
+  const usando = destinoDoRecibo(c) === doGps;
+  texto.textContent = usando
+    ? (c.chegada.longe ? 'Você encerrou longe do destino digitado: este é o endereço de onde parou, pelo GPS. '
+      : 'Endereço de onde você encerrou, pelo GPS. ')
+    : `Pelo GPS, você encerrou em ${doGps}. `;
+  botao.textContent = usando ? 'Usar o destino digitado' : 'Usar esse endereço';
+  botao.hidden = false; dica.hidden = false;
+}
+
+// Nunca pergunta permissao (no fim da corrida nao e hora) e nunca trava: sem
+// GPS, sem internet para o nome da rua ou no navegador, fica o destino digitado.
+async function localizarChegada() {
+  const c = corridaAtual();
+  const { Geolocation, NativeGeocoder } = P();
+  if (!c || !c.fim || !Geolocation || !NativeGeocoder) return;
+  const minha = ++buscaDaChegada;
+  const fim = c.fim;
+  const aindaVale = () => {
+    const atual = corridaAtual();
+    return minha === buscaDaChegada && atual && atual.inicio === c.inicio && atual.fim === fim ? atual : null;
+  };
+  desenharChegada(c, { buscando: true });
+  let achado = null;
+  try {
+    const perm = await Geolocation.checkPermissions();
+    if (perm.location === 'granted' || perm.coarseLocation === 'granted') {
+      const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 });
+      const aqui = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      const { addresses } = await NativeGeocoder.reverseGeocode({
+        latitude: aqui.lat, longitude: aqui.lng, useLocale: true, maxResults: 1,
+      });
+      const a = (addresses || [])[0];
+      // So endereco com rua (ou o nome do lugar): bairro ou cidade sozinhos
+      // dizem menos que o destino que ele digitou.
+      const texto = a && (a.thoroughfare || (a.areasOfInterest || [])[0]) ? enderecoLegivel(a) : '';
+      if (texto) {
+        // Longe ate prova em contrario: sem conseguir achar o destino digitado
+        // no mapa, vale o lugar onde o carro esta.
+        let longe = true;
+        try {
+          const cidade = c.cidade && !c.destino.toLowerCase().includes(c.cidade.toLowerCase()) ? `, ${c.cidade}` : '';
+          const ida = await NativeGeocoder.forwardGeocode({ addressString: `${c.destino}${cidade}`, useLocale: true, maxResults: 1 });
+          const la = Number(((ida || {}).addresses || [])[0]?.latitude), lo = Number(((ida || {}).addresses || [])[0]?.longitude);
+          if (Number.isFinite(la) && Number.isFinite(lo)) longe = distanciaKm(aqui, { lat: la, lng: lo }) > PERTO_DO_DESTINO_KM;
+        } catch { /* fica longe */ }
+        achado = { texto, longe };
+      }
+    }
+  } catch { /* sem GPS ou sem o nome da rua: fica o destino digitado */ }
+  const atual = aindaVale();
+  if (!atual) return;
+  if (achado) {
+    atual.chegada = achado;
+    // Se ele ja mexeu no campo enquanto o GPS respondia, vale o que ele pos.
+    if (achado.longe && !atual.destino_final) atual.destino_final = achado.texto;
+    guardarCorrida(atual);
+  }
+  if (!$('corrida-fim').hidden) desenharChegada(atual);
+}
+
+$('fim-destino').addEventListener('input', () => {
+  const c = corridaAtual();
+  if (!c || !c.fim) return;
+  // Campo vazio volta ao destino digitado ao gerar (nunca um recibo sem chegada).
+  c.destino_final = $('fim-destino').value;
+  guardarCorrida(c);
+  $('fim-resumo').textContent = resumoDaCorrida(c);
+});
+$('fim-destino').addEventListener('blur', () => {
+  const c = corridaAtual();
+  if (c && c.fim) desenharChegada(c);
+});
+$('btn-fim-chegada').addEventListener('click', () => {
+  const c = corridaAtual();
+  if (!c || !c.fim || !c.chegada) return;
+  c.destino_final = destinoDoRecibo(c) === c.chegada.texto ? c.destino : c.chegada.texto;
+  guardarCorrida(c);
+  vibrar('LIGHT');
+  desenharChegada(c);
+});
+
+// ── Fim da corrida: o carro parou faz tempo ────────────────────────────────
+// Corrida esquecida aberta (aconteceu no teste de 03/12/2026: 7 horas). Com o
+// caminho gravado, o app sabe quando o carro andou pela ultima vez e oferece
+// encerrar nessa hora: a chegada do recibo e o valor do taximetro saem certos.
+const PARADO_HA_MS = 10 * 60000;
+
+function desenharCarroParado(c) {
+  const r = resultadoDoTrajeto(c);
+  const parou = r && r.resumo.ultimoMovimento;
+  const mostra = !!parou && new Date(c.fim).getTime() - parou >= PARADO_HA_MS && parou > new Date(c.inicio).getTime();
+  $('fim-parado').hidden = !mostra;
+  if (!mostra) return;
+  const hora = horaDe(new Date(parou).toISOString());
+  $('fim-parado-texto').textContent = `Pelo GPS, o carro parou às ${hora}. `;
+  $('btn-fim-parado').textContent = `Encerrar às ${hora}`;
+}
+
+$('btn-fim-parado').addEventListener('click', () => {
+  const c = corridaAtual();
+  const r = resultadoDoTrajeto(c);
+  if (!c || !r || !r.resumo.ultimoMovimento) return;
+  c.fim = new Date(r.resumo.ultimoMovimento).toISOString();
+  if (c.valor_do_taximetro && c.valor_cobrado === c.valor_do_taximetro) c.valor_cobrado = '';
+  delete c.valor_do_taximetro;
+  guardarCorrida(c);
+  vibrar('LIGHT');
+  fecharTrajeto(c);       // refaz a conta ate a hora nova
+  desenharCorrida();
+});
 
 $('fim-valor').addEventListener('input', () => { erroNoFim(''); guardarFimDaCorrida(); });
 $('fim-forma').addEventListener('change', guardarFimDaCorrida);
@@ -5245,7 +5867,8 @@ $('btn-lancar-corrida').addEventListener('click', async () => {
   if (motivo) { erroNoFim(motivo); $('fim-valor').focus(); return; }
   lancandoCorrida = true;
   try {
-    const l = await lancarCorridaNoCaixa(c, {
+    // A rota do lancamento leva a chegada de verdade, como o recibo levaria.
+    const l = await lancarCorridaNoCaixa({ ...c, destino: destinoDoRecibo(c) }, {
       centavos: Caixa.centavosDe(decimalDoValor(c.valor_cobrado), m.casas), forma: c.forma,
     });
     Guardado.set('caixa_forma', c.forma);
@@ -5262,19 +5885,553 @@ $('btn-lancar-corrida').addEventListener('click', async () => {
 
 $('btn-corrida-voltar').addEventListener('click', irParaInicio);
 
+// ── Trajeto pelo GPS ───────────────────────────────────────────────────────
+//
+// Com window.TRAJETO_PROTOTIPO ligada (config.js), o app grava o caminho da
+// corrida com o Waze ou o Maps na frente e, ao encerrar, mostra o cartao
+// "Trajeto da corrida". As contas e o gravador estao no trajeto.js. Do que e
+// gravado, so o traco sem as pontas sai do aparelho, dentro do recibo, e so
+// com a caixa "Mostrar o trajeto no recibo" marcada. O mesmo caminho serve ao
+// taximetro do app (mais abaixo) e ao km do recibo.
+//
+// Com a flag DESLIGADA (o padrao), toda funcao daqui volta na primeira linha:
+// o app e a 1.8, e o plugin de localizacao em segundo plano nem e chamado.
+//
+// So declaracoes de funcao, sem let nem const soltos: o corridaAtual() chama
+// o descartarTrajeto() e pode rodar antes de o arquivo chegar ate aqui.
+function trajetoLigado() {
+  return !!(window.TRAJETO_PROTOTIPO && window.Trajeto && nativo() && P().BackgroundGeolocation);
+}
+
+// O que a tela precisa lembrar: o resultado da ultima tentativa de gravar, se
+// o mapa esta para abrir, e se o cartao mostra o traco inteiro.
+function memoriaDoTrajeto() {
+  if (!memoriaDoTrajeto.m) memoriaDoTrajeto.m = { ultimo: null, ligando: null, saindo: false, fechando: null, tentados: {}, inteiro: false };
+  return memoriaDoTrajeto.m;
+}
+
+function gravador() {
+  if (!gravador.unico) {
+    gravador.unico = Trajeto.criarGravador({
+      plugin: P().BackgroundGeolocation,
+      guardar: Guardado,
+      // No Android, e a notificacao do servico em primeiro plano: fica a vista
+      // enquanto grava, e o toque nela volta ao app.
+      textos: { titulo: 'Recibo Táxi', mensagem: 'Gravando o trajeto da corrida. Toque para voltar e encerrar.' },
+    });
+    // Parada de seguranca (corrida esquecida aberta): a tela passa a dizer.
+    gravador.unico.aoPararSozinho((motivo) => {
+      const c = corridaAtual();
+      if (c) memoriaDoTrajeto().ultimo = { corrida: c.inicio, ok: false, motivo };
+      desenharEstadoDoTrajeto(c);
+    });
+  }
+  return gravador.unico;
+}
+
+// A permissao e pedida pelo @capacitor/geolocation, como no resto do app, e
+// fica em "Durante o uso". O plugin de segundo plano NUNCA pede localizacao
+// (requestPermissions:false no start): no iPhone ele pediria "Sempre".
+// `pedir` false (ao reabrir o app): so confere, sem mostrar pergunta.
+async function permissaoParaOTrajeto(pedir) {
+  const { Geolocation, BackgroundGeolocation } = P();
+  if (!Geolocation) return { pode: false, motivo: 'sem_plugin' };
+  try {
+    let perm = await Geolocation.checkPermissions();
+    if (pedir && ['prompt', 'prompt-with-rationale'].includes(perm.location)) {
+      perm = await Geolocation.requestPermissions({ permissions: ['location'] });
+    }
+    if (perm.location !== 'granted') {
+      // Para a origem do recibo a aproximada serve; para o caminho, nao. No
+      // Android o plugin usa o GPS, que exige a precisa, e falha calado.
+      return { pode: false, motivo: perm.coarseLocation === 'granted' ? 'localizacao_aproximada' : 'sem_permissao' };
+    }
+  } catch {
+    return { pode: false, motivo: 'sem_permissao' };
+  }
+  // Android 13+: sem esta permissao o servico roda, mas a notificacao so
+  // aparece no Gerenciador de tarefas. Uma pergunta so, na primeira corrida;
+  // se ele recusar, a gravacao segue.
+  if (pedir && plataforma() === 'android' && !Guardado.get('trajeto_pediu_aviso')) {
+    try {
+      const n = await BackgroundGeolocation.checkPermissions();
+      if (n && n.notification === 'prompt') {
+        Guardado.set('trajeto_pediu_aviso', true);
+        await BackgroundGeolocation.requestPermissions({ permissions: ['notification'] });
+      }
+    } catch { /* sem a pergunta; grava do mesmo jeito */ }
+  }
+  // No iPhone nao da para saber aqui se a "Localização precisa" esta ligada:
+  // o trajeto.js descobre pela precisao dos pontos.
+  return { pode: true, precisao: plataforma() === 'android' ? 'precisa' : 'desconhecida' };
+}
+
+// Liga a gravacao da corrida em andamento. Nunca rejeita. Devolve {ok, motivo}.
+function gravarTrajeto({ retomada = false, pedir = true } = {}) {
+  if (!trajetoLigado()) return Promise.resolve({ ok: false, motivo: 'desligado' });
+  const m = memoriaDoTrajeto();
+  if (m.ligando) return m.ligando;
+  m.ligando = (async () => {
+    const c = corridaAtual();
+    if (!c || c.fim) return { ok: false, motivo: 'sem_corrida' };
+    const g = gravador();
+    if (g.gravando() === c.inicio) return { ok: true, ja: true };
+    let r;
+    try {
+      const perm = await permissaoParaOTrajeto(pedir);
+      if (!perm.pode) {
+        g.anotarFalha(c.inicio, perm.motivo, { plataforma: plataforma() });
+        r = { ok: false, motivo: perm.motivo };
+      } else {
+        r = await Promise.race([
+          g.iniciar(c.inicio, {
+            retomada: retomada || g.temGravacao(c.inicio), precisao: perm.precisao, plataforma: plataforma(),
+          }),
+          // O mapa nunca espera mais que isto pela gravacao.
+          new Promise((ok) => { setTimeout(() => ok({ ok: false, motivo: 'demorou' }), 2500); }),
+        ]);
+      }
+    } catch (e) {
+      r = { ok: false, motivo: 'erro' };
+    }
+    m.ultimo = { corrida: c.inicio, ...r };
+    return r;
+  })().finally(() => {
+    m.ligando = null;
+    desenharEstadoDoTrajeto(corridaAtual());
+  });
+  return m.ligando;
+}
+
+// Navegacao simples para fora da origem: o Capacitor entrega ao sistema, que
+// abre o Waze ou o Maps por cima do app, como o <a> fazia. Nao e window.open:
+// depois de um await a WKWebView trataria como popup e engoliria o toque.
+function sairParaOMapa(url) {
+  window.location.assign(url);
+}
+
+// ARMADILHA (Android 14+): o servico em primeiro plano de localizacao so pode
+// nascer com o app na tela. O <a> do Waze tirava o app da tela no mesmo
+// instante do toque; aqui o mapa so abre depois de a gravacao estar de pe (ou
+// de ela desistir: gravar e um extra, e nunca segura a corrida).
+function sairGravando(url) {
+  const m = memoriaDoTrajeto();
+  if (m.saindo) return;             // toque duplo: um mapa so
+  m.saindo = true;
+  gravarTrajeto()
+    // No Android, mais um instante para o servico se promover a primeiro
+    // plano (startForeground) antes de a tela do app sair.
+    .then((r) => (r.ok && !r.ja && plataforma() === 'android'
+      ? new Promise((ok) => { setTimeout(ok, 300); }) : null))
+    .catch(() => {})
+    .finally(() => { m.saindo = false; sairParaOMapa(url); });
+}
+
+function motivoDoTrajeto(motivo) {
+  const textos = {
+    sem_permissao: 'sem permissão de localização',
+    localizacao_aproximada: 'a localização está como aproximada (o caminho precisa da precisa)',
+    NOT_AUTHORIZED: 'o aparelho negou a localização (confira a permissão e se o GPS está ligado)',
+    limite_de_tempo: `a corrida passou de ${Trajeto.PADRAO.limiteHoras} horas`,
+    demorou: 'o GPS demorou para responder',
+    sem_gravacao: 'a gravação não chegou a começar',
+    sem_plugin: 'este aparelho não tem o gravador',
+  };
+  return textos[motivo] || `erro (${String(motivo).slice(0, 40)})`;
+}
+
+function desenharEstadoDoTrajeto(c) {
+  const el = $('trajeto-estado');
+  if (!trajetoLigado() || !c || c.fim) { el.hidden = true; return; }
+  const m = memoriaDoTrajeto();
+  let texto = '';
+  if (gravador().gravando() === c.inicio) texto = 'Gravando o trajeto pelo GPS.';
+  else if (m.ultimo && m.ultimo.corrida === c.inicio && !m.ultimo.ok) texto = `Trajeto sem gravar: ${motivoDoTrajeto(m.ultimo.motivo)}.`;
+  el.textContent = texto;
+  el.hidden = !texto;
+}
+
+// Para o GPS e monta o resultado. O cartao e redesenhado quando termina.
+function fecharTrajeto(c) {
+  if (!trajetoLigado() || !c || !c.fim) return;
+  const m = memoriaDoTrajeto();
+  if (m.fechando === c.inicio) return;
+  m.fechando = c.inicio;
+  m.tentados[`${c.inicio}|${c.fim}`] = true;
+  gravador().fechar(c.inicio, {
+    fim: new Date(c.fim).getTime(),
+    kmGoogle: c.estimativa ? c.estimativa.km : null,
+    // Com o taximetro do app ligado, a conta sai junto com o trajeto.
+    tarifa: c.taximetro ? tarifa() : null,
+    bandeira: c.bandeira || 1,
+  }).then((r) => { if (r) anotarNoHistoricoDoTrajeto(r); })
+    .catch(() => {})
+    .finally(() => {
+      m.fechando = null;
+      const atual = corridaAtual();
+      if (!atual || atual.inicio !== c.inicio || !atual.fim) return;
+      aplicarTaximetro(atual);
+      desenharTrajeto(atual);
+      // O valor, a linha do taximetro e o aviso do carro parado dependem do resultado.
+      if (!$('corrida-fim').hidden) desenharFimDaCorrida(atual);
+    });
+}
+
+// O resultado do trajeto DESTE fim da corrida, ou null (flag desligada,
+// corrida aberta, ainda fechando, ou resultado de um fim anterior).
+function resultadoDoTrajeto(c) {
+  if (!trajetoLigado() || !c || !c.fim) return null;
+  const r = gravador().resultado(c.inicio);
+  return r && r.resumo && r.resumo.fim === new Date(c.fim).getTime() ? r : null;
+}
+
+// O traco que pode ir no recibo: gravou, a localizacao era a precisa, sobrou
+// caminho depois dos cortes e o motorista nao desmarcou a caixa. '' se nao.
+function trajetoParaORecibo(c = corridaAtual()) {
+  const r = resultadoDoTrajeto(c);
+  if (!r || c.trajeto_no_recibo === false || r.resumo.precisao === 'aproximada') return '';
+  return Trajeto.doRecibo(r.exibido).length >= 2 ? r.exibido : '';
+}
+
+// O km que o GPS mediu nesta corrida, pronto para o campo do recibo ("5,2"),
+// ou '' (sem caminho, localizacao aproximada, ou curto demais para arredondar).
+function kmMedidoDaCorrida(c) {
+  const r = resultadoDoTrajeto(c);
+  if (!r || r.resumo.pontos.filtrados < 2 || r.resumo.precisao === 'aproximada') return '';
+  return kmNormalizado(String(r.resumo.km)) || '';
+}
+
+// So os numeros das ultimas corridas, sem coordenada nenhuma: e o que o
+// "Enviar diagnóstico" manda, para comparar aparelhos e dias.
+function anotarNoHistoricoDoTrajeto(r) {
+  const lista = (Guardado.get('trajeto_historico') || []).filter((x) => x && x.corrida !== r.corrida);
+  lista.unshift({ corrida: r.corrida, resumo: r.resumo });
+  Guardado.set('trajeto_historico', lista.slice(0, 20));
+}
+
+function linhasDoTrajeto(s) {
+  const km = (n) => `${kmBR(n)} km`;
+  const linhas = [];
+  linhas.push(['Km pelo GPS', s.pontos.filtrados >= 2 ? `${km(s.km)} (aproximado)` : 'sem pontos']);
+  if (s.kmGoogle !== null && s.kmGoogle > 0) {
+    const dif = s.pontos.filtrados >= 2 ? Math.round(((s.km - s.kmGoogle) / s.kmGoogle) * 100) : null;
+    linhas.push(['Rota estimada', `${km(s.kmGoogle)}${dif === null ? '' : ` (GPS ${dif > 0 ? '+' : ''}${dif}%)`}`, 'google']);
+  }
+  linhas.push(['Duração', `${Math.max(1, Math.round(s.duracaoS / 60))} min`]);
+  if (s.taximetro) {
+    const x = s.taximetro;
+    linhas.push(['Taxímetro', `${x.valor.toFixed(2).replace('.', ',')} · bandeira ${x.bandeira} · ${km(x.kmCobrado)} cobrados · ${
+      Math.round(x.segundosParado / 60)} min parado · transição ${String(x.transicaoKmh).replace('.', ',')} km/h`]);
+  }
+  linhas.push(['Pontos', `${s.pontos.filtrados} no caminho · ${s.pontos.traco} no traço · ${s.pontos.exibidos} exibidos`]);
+  linhas.push(['Recebidos', `${s.pontos.log} no log do aparelho · ${s.pontos.js} pela tela`]);
+  const d = s.descartes;
+  linhas.push(['Descartados', `${d.imprecisos} imprecisos · ${d.parados} parados · ${d.saltos} saltos`]);
+  linhas.push(['Precisão média', `${s.precisaoMediaM === null ? 'sem dado' : `${s.precisaoMediaM} m`} · localização ${
+    { precisa: 'precisa', aproximada: 'APROXIMADA', desconhecida: 'não conferida' }[s.precisao] || s.precisao}`]);
+  linhas.push(['Buracos', s.buracos
+    ? `${s.buracos} · maior de ${s.maiorBuracoS} s · ${km(s.kmEmBuracos)} sem gravar` : 'nenhum']);
+  linhas.push(['Maior intervalo', `${s.maiorIntervaloS} s entre dois pontos`]);
+  linhas.push(['Tamanho', `${s.tamanho.exibido} caracteres (inteiro: ${s.tamanho.traco})`]);
+  if (s.retomadas) linhas.push(['Retomadas', String(s.retomadas)]);
+  if (s.erros.length) linhas.push(['Avisos', s.erros.map(motivoDoTrajeto).join('; ')]);
+  if (!s.logLido) linhas.push(['Log do aparelho', 'não deu para ler']);
+  if (s.cheio) linhas.push(['Limite', 'o teto de pontos foi atingido']);
+  return linhas;
+}
+
+function avisoDoTrajeto(r, inteiro) {
+  const s = r.resumo;
+  if (s.pontos.filtrados < 2) {
+    const motivo = s.erros.length ? motivoDoTrajeto(s.erros[s.erros.length - 1]) : 'nenhum ponto do GPS chegou';
+    return `O caminho não foi gravado: ${motivo}.`;
+  }
+  if (s.precisao === 'aproximada') return 'A localização parece estar como aproximada: o desenho não vale.';
+  if (!inteiro && s.pontos.exibidos < 2) return 'Corrida curta: sem as pontas, não sobra caminho para mostrar.';
+  if (s.buracos) return `Trajeto parcial: ${s.buracos === 1 ? '1 trecho' : `${s.buracos} trechos`} sem gravação.`;
+  return '';
+}
+
+function desenharTrajeto(c) {
+  const cartao = $('trajeto-cartao');
+  if (!trajetoLigado() || !c || !c.fim) { cartao.hidden = true; return; }
+  cartao.hidden = false;
+  const m = memoriaDoTrajeto();
+  const aviso = $('trajeto-aviso'), quadro = $('trajeto-quadro'), numeros = $('trajeto-numeros');
+  const guardado = gravador().resultado(c.inicio);
+  // Depois de "Voltar para a corrida" e de encerrar de novo, o resultado
+  // guardado e o do primeiro fim: so vale o que foi fechado neste fim.
+  const r = guardado && guardado.resumo.fim === new Date(c.fim).getTime() ? guardado : null;
+  if (!r) {
+    const chave = `${c.inicio}|${c.fim}`;
+    // App reaberto com a corrida ja encerrada e sem resultado: fecha agora.
+    if (m.fechando !== c.inicio && !m.tentados[chave]) fecharTrajeto(c);
+    aviso.textContent = m.fechando === c.inicio ? 'Lendo o trajeto gravado…' : 'Não deu para ler o trajeto gravado.';
+    aviso.hidden = false;
+    quadro.hidden = true;
+    numeros.textContent = '';
+    $('btn-trajeto-inteiro').hidden = true;
+    $('btn-trajeto-enviar').hidden = true;
+    $('trajeto-mostrar-linha').hidden = true;
+    return;
+  }
+
+  // So aparece quando ha o que mostrar: o mesmo criterio do que vai no recibo.
+  $('trajeto-mostrar-linha').hidden = r.resumo.precisao === 'aproximada' || Trajeto.doRecibo(r.exibido).length < 2;
+  $('trajeto-mostrar').checked = c.trajeto_no_recibo !== false;
+
+  const texto = avisoDoTrajeto(r, m.inteiro);
+  aviso.textContent = texto;
+  aviso.hidden = !texto;
+
+  const forma = Trajeto.paraSvg(Trajeto.decodificar(m.inteiro ? r.traco : r.exibido), { largura: 320, altura: 180 });
+  quadro.hidden = !forma;
+  if (forma) {
+    $('trajeto-linha').setAttribute('d', forma.d);
+    $('trajeto-saida').setAttribute('cx', forma.inicio[0]);
+    $('trajeto-saida').setAttribute('cy', forma.inicio[1]);
+    $('trajeto-chegada').setAttribute('x', forma.fim[0] - 5);
+    $('trajeto-chegada').setAttribute('y', forma.fim[1] - 5);
+  }
+
+  numeros.textContent = '';
+  for (const [rotulo, valor, marca] of linhasDoTrajeto(r.resumo)) {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = rotulo;
+    dd.textContent = valor;
+    if (marca === 'google') {
+      // Credito exigido pelo Google quando o dado da rota aparece sem um mapa
+      // dele: o nome "Google Maps", sem traducao.
+      const credito = document.createElement('span');
+      credito.setAttribute('translate', 'no');
+      credito.textContent = 'Google Maps';
+      dd.append(' · ', credito);
+    }
+    numeros.append(dt, dd);
+  }
+
+  const botao = $('btn-trajeto-inteiro');
+  botao.hidden = r.resumo.pontos.traco < 2;
+  botao.textContent = m.inteiro ? 'Ver como sai no recibo' : 'Ver o traço inteiro';
+  botao.setAttribute('aria-pressed', m.inteiro ? 'true' : 'false');
+  $('btn-trajeto-enviar').hidden = false;
+}
+
+// Texto para ele mandar a quem esta testando: so numeros, nenhuma coordenada.
+function textoDoDiagnosticoDoTrajeto() {
+  const uma = ({ resumo: s }) => {
+    const quando = agoraLocal(new Date(s.inicio));
+    const cabeca = `${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · ${s.plataforma || '?'} · ${Math.max(1, Math.round(s.duracaoS / 60))} min`;
+    return [cabeca, ...linhasDoTrajeto(s).map(([rotulo, valor]) => `  ${rotulo}: ${valor}`)].join('\n');
+  };
+  const lista = Guardado.get('trajeto_historico') || [];
+  const erros = (Guardado.get('erros_recentes') || []).map((x) => {
+    const quando = agoraLocal(new Date(x.t));
+    return `  ${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · ${x.onde}${x.vezes ? ` (${x.vezes}x)` : ''} · ${x.msg}`;
+  });
+  const mapas = (Guardado.get('mapa_pedidos') || []).filter((x) => x && typeof x.r === 'string').map((x) => {
+    const quando = agoraLocal(new Date(x.t));
+    return `  ${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · recibo …${x.rid} · ${x.r}`;
+  });
+  return ['Recibo Táxi · trajeto pelo GPS (teste interno)', ...lista.slice(0, 10).map(uma),
+    ...(mapas.length ? [['Mapa de ruas, últimos pedidos:', ...mapas].join('\n')] : []),
+    ...(erros.length ? [['Erros recentes do app:', ...erros].join('\n')] : [])].join('\n\n');
+}
+
+// Marcada de saida (maquete aprovada em 01/12/2026). Desmarcada, o recibo sai
+// sem o trajeto e o caminho nao sai do aparelho.
+$('trajeto-mostrar').addEventListener('change', () => {
+  const c = corridaAtual();
+  if (!c) return;
+  c.trajeto_no_recibo = $('trajeto-mostrar').checked;
+  guardarCorrida(c);
+});
+
+$('btn-trajeto-inteiro').addEventListener('click', () => {
+  const m = memoriaDoTrajeto();
+  m.inteiro = !m.inteiro;
+  desenharTrajeto(corridaAtual());
+});
+
+$('btn-trajeto-enviar').addEventListener('click', async () => {
+  const texto = textoDoDiagnosticoDoTrajeto();
+  const { Share } = P();
+  try {
+    if (Share) await Share.share({ title: 'Trajeto pelo GPS (teste interno)', text: texto });
+    else await navigator.clipboard.writeText(texto);
+  } catch { /* fechou a folha de compartilhar: nada a fazer */ }
+});
+
+// A corrida apagada leva o traco junto: nem pontos, nem resultado, nem o log
+// do plugin. O historico de numeros (sem coordenadas) fica.
+function descartarTrajeto() {
+  if (!trajetoLigado()) return;
+  const m = memoriaDoTrajeto();
+  m.ultimo = null; m.inteiro = false; m.tentados = {};
+  gravador().descartar().catch(() => {});
+}
+
+// Ao abrir o app e ao voltar para a frente. O sistema pode ter fechado o app
+// com a corrida andando (a gravacao morre junto): retoma, e o intervalo
+// aparece como buraco. Sem corrida, nao pode sobrar traco guardado.
+async function aoVoltarComTrajeto() {
+  if (!trajetoLigado()) return;
+  const c = corridaAtual();
+  const g = gravador();
+  if (!c) {
+    if (Guardado.get('trajeto') || Guardado.get('trajeto_final')) await g.descartar().catch(() => {});
+    return;
+  }
+  if (c.fim) return;
+  if (g.conferirLimite()) return;       // parada de seguranca: quem avisa a tela e o aoPararSozinho
+  if (g.gravando() !== c.inicio) await gravarTrajeto({ retomada: true, pedir: false });
+}
+if (P().App) P().App.addListener('resume', () => { aoVoltarComTrajeto(); });
+// O banco do aparelho e conferido a cada volta do segundo plano (ver abrirBanco).
+if (P().App) P().App.addListener('resume', () => { conferirBanco(); });
+setTimeout(aoVoltarComTrajeto, 0);
+
+// ── Taxímetro do app ───────────────────────────────────────────────────────
+//
+// Pedido do Anderson (03/12/2026): uma chave na tela da corrida liga ou
+// desliga o taximetro, e o valor e calculado pela bandeira e pelo tempo, como
+// nos apps de corrida. A conta (Trajeto.taximetro) roda sobre o caminho que o
+// GPS grava em segundo plano, com a tarifa que o motorista digitou: por isso
+// so existe com a flag do trajeto ligada.
+//
+// NAO e taximetro aferido (Portaria Inmetro 124/2022: so o instrumento ligado
+// ao carro vale como taximetro). A tela diz isso, o valor entra no campo
+// "Quanto cobrou?" para o motorista conferir, e o recibo leva o que ele
+// confirmar. Desligado, o fim da corrida e o de sempre: ele digita o valor.
+//
+// A chave lembra a ultima escolha (Guardado 'taximetro'); a corrida guarda a
+// dela (c.taximetro), que pode mudar no meio do caminho: o trajeto e gravado
+// de qualquer jeito, entao ligar depois conta desde a saida.
+function taximetroDaCorrida(c) {
+  if (!trajetoLigado() || !tarifa()) return false;
+  return c ? c.taximetro === true : Guardado.get('taximetro') === true;
+}
+
+function definirTaximetro(ligado) {
+  Guardado.set('taximetro', !!ligado);
+  const c = corridaAtual();
+  if (c && !c.fim) { c.taximetro = !!ligado; guardarCorrida(c); }
+  vibrar('LIGHT');
+  desenharTaximetro();
+}
+
+$('taximetro-chave').addEventListener('click', () => {
+  const c = corridaAtual();
+  const ligar = !taximetroDaCorrida(c && !c.fim ? c : null);
+  // Sem tarifa nao ha conta: digita primeiro, e a chave liga ao salvar.
+  if (ligar && !tarifa()) { abrirTarifa({ depoisLigarTaximetro: true }); return; }
+  definirTaximetro(ligar);
+});
+
+function desenharTaximetro() {
+  const caixa = $('taximetro');
+  if (!trajetoLigado()) { caixa.hidden = true; return; }
+  caixa.hidden = false;
+  const c = corridaAtual();
+  const andando = !!c && !c.fim;
+  const ligado = taximetroDaCorrida(andando ? c : null);
+  $('taximetro-chave').setAttribute('aria-checked', String(ligado));
+  $('taximetro-visor').hidden = !(ligado && andando);
+  if (ligado && andando) atualizarTaximetro();
+}
+
+// O valor em dinheiro, com as casas da moeda do motorista.
+function centavosDoTaximetro(valor) {
+  const m = moedaDoCaixa();
+  return Caixa.centavosDe(Math.max(0, Number(valor) || 0).toFixed(m.casas + 2), m.casas) || 0;
+}
+function dinheiroDoTaximetro(valor) { return dinheiro(centavosDoTaximetro(valor), moedaDoCaixa()); }
+// O mesmo valor do jeito que o motorista digitaria no campo ("26,60").
+function valorDoTaximetroNoCampo(valor) {
+  const casas = moedaDoCaixa().casas;
+  return (centavosDoTaximetro(valor) / 10 ** casas).toFixed(casas).replace('.', ',');
+}
+
+// O valor que corre na tela, com a corrida andando. Le os pontos que o GPS
+// gravou ate agora (o que chegou com o Waze na frente vem do log do plugin) e
+// refaz a conta. De 5 em 5 s com a tela da corrida aberta; fora dela, nada.
+let lendoTaximetro = false;
+async function atualizarTaximetro() {
+  const c = corridaAtual();
+  if (lendoTaximetro || !c || c.fim || !taximetroDaCorrida(c) || $('tela-corrida').hidden || document.hidden) return;
+  lendoTaximetro = true;
+  try {
+    const g = gravador();
+    const inicio = new Date(c.inicio).getTime();
+    const gravando = g.gravando() === c.inicio;
+    const brutos = gravando || g.temGravacao(c.inicio) ? await g.parcial(c.inicio) : [];
+    const atual = corridaAtual();
+    if (!atual || atual.inicio !== c.inicio || atual.fim || !taximetroDaCorrida(atual)) return;
+    const agora = Date.now();
+    const { pontos } = Trajeto.filtrar(brutos, { inicio, fim: agora });
+    const conta = Trajeto.taximetro(pontos, { inicio, fim: agora, tarifa: tarifa(), bandeira: atual.bandeira || 1 });
+    if (!conta) return;
+    $('taximetro-valor').textContent = dinheiroDoTaximetro(conta.valor);
+    const partes = [`${kmBR(conta.km)} km`, `${Math.max(1, Math.round((agora - inicio) / 60000))} min`];
+    if (conta.segundosParado >= 60 && conta.valorTempo > 0) partes.push(`${Math.round(conta.segundosParado / 60)} min parado`);
+    partes.push(`bandeira ${conta.bandeira}`);
+    // Sem gravacao (permissao negada, GPS desligado), o valor so soma tempo: avisa.
+    const m = memoriaDoTrajeto();
+    const semGps = !gravando && !m.ligando
+      ? ` O GPS não está gravando${m.ultimo && m.ultimo.corrida === c.inicio && !m.ultimo.ok ? ` (${motivoDoTrajeto(m.ultimo.motivo)})` : ''}: o valor não conta o caminho.` : '';
+    $('taximetro-detalhe').textContent = `${partes.join(' · ')}.${semGps}`;
+  } catch { /* fica o ultimo valor na tela */ } finally {
+    lendoTaximetro = false;
+  }
+}
+setInterval(atualizarTaximetro, 5000);
+if (P().App) P().App.addListener('resume', () => { atualizarTaximetro(); });
+
+// Encerrou com o taximetro ligado: o valor calculado entra no "Quanto
+// cobrou?", se o campo esta vazio ou ainda com o valor que o proprio taximetro
+// pos (o que o motorista digitou nunca e trocado). Sem caminho gravado, nao
+// sugere nada: so o tempo nao e a corrida.
+function aplicarTaximetro(c) {
+  const r = resultadoDoTrajeto(c);
+  if (!c || !c.taximetro || !r || !r.taximetro || r.resumo.pontos.filtrados < 2) return;
+  const texto = valorDoTaximetroNoCampo(r.taximetro.valor);
+  if (!c.valor_cobrado || c.valor_cobrado === c.valor_do_taximetro) c.valor_cobrado = texto;
+  c.valor_do_taximetro = texto;
+  guardarCorrida(c);
+}
+
+// A linha embaixo do "Quanto cobrou?": de onde saiu o valor.
+function linhaDoTaximetro(c) {
+  if (!trajetoLigado() || !c || !c.fim || !c.taximetro) return '';
+  const r = resultadoDoTrajeto(c);
+  if (!r) return memoriaDoTrajeto().fechando === c.inicio ? 'Calculando o valor pelo taxímetro do app…' : '';
+  const x = r.taximetro;
+  if (!x || r.resumo.pontos.filtrados < 2) {
+    return 'O GPS não gravou o caminho desta corrida, e o taxímetro do app não calculou. Digite o valor.';
+  }
+  const partes = [`bandeirada ${dinheiroDoTaximetro(x.bandeirada)}`, `${kmBR(x.kmCobrado)} km ${dinheiroDoTaximetro(x.valorKm)}`];
+  if (x.segundosParado >= 30 && x.valorTempo > 0) {
+    partes.push(`${Math.max(1, Math.round(x.segundosParado / 60))} min parado ${dinheiroDoTaximetro(x.valorTempo)}`);
+  }
+  return `Taxímetro do app, bandeira ${x.bandeira}: ${partes.join(' + ')} = ${dinheiroDoTaximetro(x.valor)}. Confira antes de cobrar.`;
+}
+
 // ── Localização ────────────────────────────────────────────────────────────
 //
 // So com o app aberto, e so quando o motorista abre a corrida ou toca no alvo:
 // nada em segundo plano. A posicao serve para a origem do recibo e para a
-// estimativa, e nao e guardada em lugar nenhum fora do aparelho.
+// estimativa, e nao e guardada em lugar nenhum fora do aparelho. (O prototipo
+// do trajeto, acima, e a excecao, e so existe com a flag ligada.)
 
 // Rua e numero primeiro: e o que a empresa do passageiro espera ler no recibo.
 function enderecoLegivel(a) {
   const rua = [a.thoroughfare, a.subThoroughfare].filter(Boolean).join(', ');
-  const bairro = a.subLocality || '';
+  // Rua sem bairro (rodovia, estrada): vai a cidade, senao o recibo diz so
+  // "BR277" (o primeiro recibo de verdade com a chegada pelo GPS, em 04/12/2026).
+  const bairro = a.subLocality || a.locality || '';
   const texto = rua
     ? (bairro ? `${rua} - ${bairro}` : rua)
-    : ((a.areasOfInterest || [])[0] || bairro || a.locality || '');
+    : ((a.areasOfInterest || [])[0] || bairro || '');
   return texto.slice(0, 200);
 }
 
@@ -5427,6 +6584,7 @@ function escolherBandeira(b) {
   if (c) { c.bandeira = b; guardarCorrida(c); }
   vibrar('LIGHT');
   desenharEstimativa();
+  atualizarTaximetro();   // o valor que corre na tela muda com a bandeira
 }
 $('bandeira-1').addEventListener('click', () => escolherBandeira(1));
 $('bandeira-2').addEventListener('click', () => escolherBandeira(2));
@@ -5516,6 +6674,7 @@ $('btn-estimar').addEventListener('click', estimar);
 
 // ── Tarifa da cidade ───────────────────────────────────────────────────────
 let estimarDepoisDaTarifa = false;
+let taximetroDepoisDaTarifa = false;   // a chave do taximetro foi tocada sem tarifa: liga ao salvar
 
 // Reais digitados do jeito brasileiro: "4,50", "R$ 4,50" ou "4.50".
 function numeroDe(texto) {
@@ -5529,8 +6688,9 @@ function numeroDe(texto) {
 }
 const numeroBR = (n) => (n == null ? '' : n.toFixed(2).replace('.', ','));
 
-function abrirTarifa({ depoisEstimar = false } = {}) {
+function abrirTarifa({ depoisEstimar = false, depoisLigarTaximetro = false } = {}) {
   estimarDepoisDaTarifa = depoisEstimar;
+  taximetroDepoisDaTarifa = depoisLigarTaximetro;
   const t = tarifa() || {};
   $('t-bandeirada').value = numeroBR(t.bandeirada);
   $('t-hora').value = numeroBR(t.hora);
@@ -5544,6 +6704,7 @@ $('btn-tarifa').addEventListener('click', () => abrirTarifa());
 $('btn-editar-tarifa').addEventListener('click', () => abrirTarifa());
 $('btn-fechar-tarifa').addEventListener('click', () => {
   estimarDepoisDaTarifa = false;
+  taximetroDepoisDaTarifa = false;
   voltarParaBase();
 });
 
@@ -5565,7 +6726,11 @@ $('form-tarifa').addEventListener('submit', (ev) => {
   vibrar('LIGHT');
   const estimarAgora = estimarDepoisDaTarifa;
   estimarDepoisDaTarifa = false;
+  const ligarTaximetro = taximetroDepoisDaTarifa;
+  taximetroDepoisDaTarifa = false;
   voltarParaBase();
+  if (ligarTaximetro) definirTaximetro(true);
+  else if (!$('tela-corrida').hidden) desenharTaximetro();   // tarifa nova: o valor na tela muda
   // Veio do botao de estimar: segue para a estimativa, sem pedir outro toque.
   if (estimarAgora && !$('tela-corrida').hidden) estimar();
 });
@@ -5593,6 +6758,7 @@ async function iniciar() {
   if (!token()) { mostrar('tela-login'); return; }
   const inicioDesde = performance.now();   // a tela cheia da abertura so cobre quem ainda nao tocou em nada
   irParaInicio();
+  retomarDepoisDeRecarregar();
   // Antes de qualquer envio: recibos de antes desta versao ganham o dono, com
   // ou sem sinal, para a fila deste motorista nao se misturar com a de outro.
   // Se o banco local falhar, o app segue (a corrida ja vive sem ele).
@@ -5615,6 +6781,7 @@ async function iniciar() {
   abrirVitrineAoAbrir(inicioDesde);   // no Gratis, os planos cobrem a tela uma vez por abertura
   await atualizarSugestoesDeLocal();
   await atualizarAvisoFila();
+  apagarMapasSemRecibo().catch(() => {});   // mapa de recibo que saiu do aparelho nao fica guardado
   sincronizar().then(atualizarAvisoFila);
 }
 

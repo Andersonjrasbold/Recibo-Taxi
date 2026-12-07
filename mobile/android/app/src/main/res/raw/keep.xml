@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O shrinkResources tira do pacote o recurso que o codigo nao cita. O plugin
+     do trajeto acha o icone e os textos da notificacao PELO NOME, em tempo de
+     execucao (getIdentifier): para o compilador, ninguem usa. Sem o icone, o
+     servico em primeiro plano cai ao subir a notificacao. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_trajeto,@string/capacitor_background_geolocation_notification_*" />

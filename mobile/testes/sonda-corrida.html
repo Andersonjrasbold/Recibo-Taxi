@@ -15,6 +15,12 @@
 //                          baixas): o "Excluir minha conta" tem de aparecer e receber
 //                          o toque. &sem_rolar=1: sem rolar o menu; &email=longo
 //   #passo=N               para no passo N (fotos)
+//   #c=trajeto             trajeto pelo GPS: a flag ligada e um plugin de segundo plano
+//                          falso (so neste modo; nos outros, o app e a 1.8). Tambem a
+//                          chegada pelo GPS, o taximetro do app e o trajeto no recibo
+//   #c=trajeto&foto=1      para no fim da corrida, com a chegada, o valor e o trajeto (foto)
+//   #c=trajeto&foto=2      para na corrida andando, com o visor do taximetro (foto)
+//   #c=trajeto&foto=3      para no recibo com o trajeto (foto)
 //   #c=negado&passo=1      localizacao negada
 localStorage.clear();
 localStorage.setItem('motorista', JSON.stringify({ full_name: 'Teste Navegador', email: 'web@teste.invalid', plate: 'WEB1A23' }));
@@ -46,6 +52,10 @@ if (MENU) {
       email: 'jose.carlos.da.silva.taxista.centro@provedor-de-email-grande.com.br' }));
   }
 }
+// Modo trajeto (PROTÓTIPO): liga a flag antes do config.js. Nos outros modos
+// nao ha flag nem plugin de segundo plano, e o app tem de ser o da 1.8.
+const TRAJETO = H.get('c') === 'trajeto';
+if (TRAJETO) window.TRAJETO_PROTOTIPO = true;
 window.__regra = () => ({});
 window.__sessao = null;                 // corpo do GET /api/sessao; null = 503
 window.__refresh = null;                // {status, corpo} do POST /api/refresh; null = sem rede
@@ -69,6 +79,11 @@ window.CAIXA_A_PARTIR = '2000-01-01T00:00:00-03:00';
 window.__lotes = [];                    // corpos que o app mandou para /api/lancamentos
 window.__avaliacoes = 0;                // quantas vezes o app pediu avaliacao a loja
 window.__ouvintes = {};                 // eventos do plugin App ('resume', 'pause', 'appStateChange', 'backButton')
+window.__mapa = null;                   // {status, corpo, falhar, atraso} do GET /api/trajeto/<rid>/mapa; null = 404
+window.__mapaPedidos = [];              // os rids cujo mapa o app pediu
+window.__endereco = null;               // o que o geocodificador devolve para a posicao do aparelho (null = Av. Paulista)
+window.__ida = { lat: -23.5617, lng: -46.656 };   // onde o geocodificador acha o destino digitado
+window.__idas = [];                     // os enderecos que o app pediu para achar
 window.Capacitor = {
   isNativePlatform: () => true,
   getPlatform: () => 'ios',
@@ -81,16 +96,73 @@ window.Capacitor = {
       getCurrentPosition: async () => ({ coords: { latitude: -23.5617, longitude: -46.656 } }),
     },
     NativeGeocoder: {
-      reverseGeocode: async () => ({ addresses: [{
+      // __endereco troca o que o aparelho diz do lugar onde esta.
+      reverseGeocode: async () => ({ addresses: [window.__endereco || {
         thoroughfare: 'Avenida Paulista', subThoroughfare: '1578',
         subLocality: 'Bela Vista', locality: 'São Paulo' }] }),
+      // Endereco -> posicao: onde fica o destino digitado. __ida = {lat, lng};
+      // null = o mapa nao achou. De saida, o proprio lugar onde o aparelho esta.
+      forwardGeocode: async (o) => {
+        window.__idas.push(o.addressString);
+        const d = window.__ida;
+        return { addresses: d ? [{ latitude: d.lat, longitude: d.lng }] : [] };
+      },
     },
     Network: { getStatus: async () => ({ connected: true }), addListener: () => {} },
     App: { addListener: (ev, fn) => { (window.__ouvintes[ev] ||= []).push(fn); } },
     InAppReview: { requestReview: async () => { window.__avaliacoes++; } },
   },
 };
+if (TRAJETO) {
+  // Imita o @capgo/background-geolocation 8.6.5 como a ponte nativa do
+  // Capacitor o entrega: start() "de callback" (devolve o id na hora, e nao
+  // quando o servico sobe), log nativo com ids crescentes, e os outros metodos
+  // por promessa. __bg.atraso e quanto o codigo nativo demora a responder.
+  const bg = window.__bg = {
+    chamadas: [], log: [], proximoId: 1, ligado: false, opcoes: null, callback: null,
+    atraso: 150, erro: null, webview: true, notificacao: 'granted',
+  };
+  window.__plataforma = 'ios';
+  window.Capacitor.getPlatform = () => window.__plataforma;
+  // A permissao de localizacao com memoria, como no aparelho: "perguntar" ate
+  // o motorista aceitar, e concedida dali em diante. (Nos outros modos o
+  // conferir responde sempre "perguntar".)
+  let concedida = false;
+  const sim = { location: 'granted', coarseLocation: 'granted' };
+  window.Capacitor.Plugins.Geolocation.checkPermissions = async () => (concedida ? sim : { location: 'prompt', coarseLocation: 'prompt' });
+  window.Capacitor.Plugins.Geolocation.requestPermissions = async () => { concedida = true; return sim; };
+  window.Capacitor.Plugins.BackgroundGeolocation = {
+    stop: async () => { bg.chamadas.push('stop'); bg.ligado = false; bg.callback = null; },
+    clearLocationLog: async () => { bg.chamadas.push('clearLocationLog'); bg.log = []; },
+    start: (opcoes, callback) => {
+      bg.chamadas.push('start');
+      if (bg.erro) { const e = bg.erro; setTimeout(() => callback(null, e), 1); return 'cb'; }
+      bg.ligado = true; bg.opcoes = opcoes; bg.callback = callback;
+      return 'cb';
+    },
+    checkPermissions: async () => {
+      bg.chamadas.push('checkPermissions');
+      await new Promise((ok) => setTimeout(ok, bg.atraso));
+      return { location: 'granted', backgroundLocation: 'when_in_use', notification: bg.notificacao };
+    },
+    requestPermissions: async (o) => { bg.chamadas.push('requestPermissions:' + ((o && o.permissions) || ['tudo']).join('+')); return {}; },
+    getLocationLog: async ({ afterId = 0, limit = 1000 } = {}) => {
+      bg.chamadas.push('getLocationLog');
+      return { entries: bg.log.filter((e) => e.id > afterId).slice(0, limit) };
+    },
+  };
+  // O GPS entregou um ponto: vai para o log (codigo nativo) e, com o WebView
+  // acordado, para a tela.
+  bg.emitir = (lat, lng, t, acc = 5) => {
+    if (!bg.ligado) return;
+    const loc = { latitude: lat, longitude: lng, time: t, accuracy: acc };
+    if (bg.opcoes.locationLog) bg.log.push({ ...loc, id: bg.proximoId++ });
+    if (bg.webview && bg.callback) bg.callback(loc);
+  };
+}
+window.__buscas = [];                   // todo endereco que o app pediu a rede
 window.fetch = async (url, op) => {
+  window.__buscas.push(String(url));
   if (String(url).includes('/api/estimativa')) {
     window.__pedidos.push(JSON.parse(op.body));
     await new Promise((ok) => setTimeout(ok, 300));
@@ -103,6 +175,16 @@ window.fetch = async (url, op) => {
   }
   const json = (corpo, status) => new Response(JSON.stringify(corpo),
     { status, headers: { 'Content-Type': 'application/json' } });
+  // Mapa de ruas do trajeto (1.9): so GET, e so de recibo que ja subiu.
+  const doMapa = /\/api\/trajeto\/([0-9A-F]+)\/mapa$/.exec(String(url));
+  if (SERVIDOR && doMapa && (!op || !op.method || op.method === 'GET')) {
+    window.__mapaPedidos.push(doMapa[1]);
+    const regra = window.__mapa;
+    if (!regra) return json({ erro: 'sem_mapa' }, 404);
+    await new Promise((ok) => setTimeout(ok, regra.atraso || 0));
+    if (regra.falhar) throw new TypeError('sonda: a conexao caiu');
+    return json(regra.corpo || {}, regra.status || 200);
+  }
   if (SERVIDOR && String(url).endsWith('/api/recibos') && op && op.method === 'POST') {
     const corpo = JSON.parse(op.body);
     window.__ordem.push('recibo');
@@ -177,6 +259,10 @@ document.addEventListener('click', (e) => {
 });
 
 window.addEventListener('load', async () => {
+  // O app recarrega a pagina quando o banco do aparelho para de responder
+  // (recuperarBanco). Aqui isso acabaria com a sonda: so conta os pedidos.
+  window.__recargas = 0;
+  recarregarPagina = () => { window.__recargas++; };
   const q = (id) => document.getElementById(id);
   const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
   const digitar = (id, v) => { q(id).value = v; q(id).dispatchEvent(new Event('input')); };
@@ -1355,9 +1441,9 @@ window.addEventListener('load', async () => {
       Guardado.set('motorista', retratoV);
       const recibosV1 = await todosOsRecibos();
       const bancoV2 = await abrirBanco();
-      // A versao de agora e a 3 (app 1.9, a loja dos logos): quem vem da 1 ganha as duas lojas novas.
-      ok('caixa: o banco da versao 1 sobe para a atual sem perder recibo', recibosV1.length === 8 && bancoV2.version === 3
-         && bancoV2.objectStoreNames.contains('lancamentos') && bancoV2.objectStoreNames.contains('logos'),
+      // A versao de agora e a 4 (app 1.9: a loja dos logos e a dos mapas do trajeto): quem vem da 1 ganha as tres lojas novas.
+      ok('caixa: o banco da versao 1 sobe para a atual sem perder recibo', recibosV1.length === 8 && bancoV2.version === 4
+         && bancoV2.objectStoreNames.contains('lancamentos') && bancoV2.objectStoreNames.contains('logos') && bancoV2.objectStoreNames.contains('mapas'),
          `${recibosV1.length} recibos, versao ${bancoV2.version}`);
       // Os recibos antigos viram receitas, com o decimalDoValor de verdade.
       const criadosV1 = await completarCaixaComRecibos();
@@ -3565,6 +3651,161 @@ window.addEventListener('load', async () => {
       ok('sem logo, o PDF leva a marca do Recibo Táxi e nao fala em logotipo',
          pdfSem.includes(`/Width ${MARCA_JPEG.largura}/Height ${MARCA_JPEG.altura}`) && !pdfSem.includes('Logotipo enviado')
          && pdfSem.includes('(Este recibo não é documento fiscal.)') && pdfSem.includes(`(Para denunciar este recibo: ${link}/denunciar)`));
+      // ── Mapa de ruas do trajeto: do servidor para o aparelho, a tela e o PDF ──
+      {
+        const G2 = 111194.93;
+        const caminho = Array.from({ length: 60 }, (_, i) => ({ lat: -23.5617 + (i * 60) / G2, lng: -46.656 + (Math.sin(i / 9) * 400) / G2 }));
+        const traco = Trajeto.codificar(caminho);
+        const mapaJpeg = jpegDe(1280, 720, '#DDE6D5', 'MAPA DE TESTE');
+        const comTrajeto = { ...comLogo, rid: 'ABCDEF01234567', pendente: false, dados: { ...comLogo.dados, rid: 'ABCDEF01234567', trajeto: traco } };
+        await salvarRecibo(comTrajeto);
+        const temMapaNoBanco = async (rid) => { mapasNaMemoria.clear(); return !!(await lerMapa(rid)); };
+        const pedidosDoMapa = () => __mapaPedidos.filter((r) => r === comTrajeto.rid).length;
+
+        // Sem mapa no servidor (sem a chave, por exemplo): fica o vetor, e nada quebra.
+        // Com o recibo na tela, o app pede de novo sozinho (aqui, a cada 300 ms).
+        window.ESPERAS_DO_MAPA_MS = [300, 300];
+        localStorage.removeItem('mapa_pedidos');
+        window.__mapa = null; __mapaPedidos.length = 0; tentativasDeMapa.clear();
+        abrirRecibo(comTrajeto); await espera(150);
+        ok('mapa: o app pede o mapa do recibo que tem trajeto e ja subiu', pedidosDoMapa() === 1, JSON.stringify(__mapaPedidos));
+        ok('mapa: servidor sem o mapa (404): a tela fica com o traco em vetor', !!q('recibo').querySelector('.recibo-mapa svg') && !q('recibo').querySelector('.recibo-mapa img')
+           && !(await temMapaNoBanco(comTrajeto.rid)));
+        await espera(800);
+        ok('mapa: o mapa nao veio e o recibo segue na tela: o app pede de novo sozinho, duas vezes', pedidosDoMapa() === 3, String(pedidosDoMapa()));
+        for (let i = 0; i < 5; i++) { mostrarRecibo(comTrajeto); await espera(40); }
+        (__ouvintes.resume || []).forEach((f) => f()); await espera(120);
+        ok('mapa: depois de 3 pedidos seguidos, uma pausa: redesenhar e voltar ao app nao batem no servidor', pedidosDoMapa() === 3, String(pedidosDoMapa()));
+        tentativasDeMapa.get(comTrajeto.rid).ultimo -= 11 * 60000;
+        (__ouvintes.resume || []).forEach((f) => f()); await espera(150);
+        ok('mapa: passada a pausa (10 minutos), voltar ao app pede o mapa de novo', pedidosDoMapa() === 4, String(pedidosDoMapa()));
+        ok('mapa: o diagnostico conta o que houve com cada pedido', (Guardado.get('mapa_pedidos') || []).length === 4
+           && (Guardado.get('mapa_pedidos') || []).every((x) => x.r === 'o servidor respondeu 404' && x.rid === comTrajeto.rid.slice(-6))
+           && textoDoDiagnosticoDoTrajeto().includes('Mapa de ruas, últimos pedidos:')
+           && textoDoDiagnosticoDoTrajeto().includes(`recibo …${comTrajeto.rid.slice(-6)} · o servidor respondeu 404`), JSON.stringify(Guardado.get('mapa_pedidos')));
+        await espera(700);     // o acompanhamento desta tela termina antes da proxima parte
+
+        // Recibo ainda na fila, recusado ou sem trajeto: nem pede.
+        __mapaPedidos.length = 0; tentativasDeMapa.clear();
+        ok('mapa: recibo na fila, recusado ou sem trajeto nao pede mapa', (await buscarMapa({ ...comTrajeto, pendente: true })) === null
+           && (await buscarMapa({ ...comTrajeto, recusado: 'limite_mensal' })) === null && (await buscarMapa(comLogo)) === null && __mapaPedidos.length === 0);
+
+        // Resposta que nao e imagem: nao entra.
+        window.__mapa = { status: 200, corpo: { jpeg_base64: btoa('<svg onload=alert(1)>'.repeat(20)) } };
+        ok('mapa: resposta que nao e um JPEG nao e guardada', (await buscarMapa(comTrajeto)) === null && !(await temMapaNoBanco(comTrajeto.rid)));
+        // O fecha-script vai partido: inteiro, dentro desta sonda (que e um <script> na pagina), ele fecharia a propria sonda.
+        window.__mapa = { status: 200, corpo: { jpeg_base64: mapaJpeg + '"><scr' + 'ipt>alert(1)</scr' + 'ipt>' } };
+        ok('mapa: base64 com sobra de codigo nao e guardado', (await buscarMapa(comTrajeto)) === null && !(await temMapaNoBanco(comTrajeto.rid)));
+        window.__mapa = { falhar: true };
+        ok('mapa: conexao caida nao derruba nada', (await buscarMapa(comTrajeto)) === null);
+
+        // O mapa chega: guardado, na tela e no PDF.
+        tentativasDeMapa.clear(); __mapaPedidos.length = 0;
+        window.__mapa = { status: 200, corpo: { jpeg_base64: mapaJpeg, largura: 1280, altura: 720 }, atraso: 80 };
+        abrirRecibo(comTrajeto); await espera(30);
+        ok('mapa: enquanto o mapa nao chega, a tela mostra o vetor', !!q('recibo').querySelector('.recibo-mapa svg'));
+        await espera(350);
+        const imgDoMapa = q('recibo').querySelector('.recibo-mapa img');
+        ok('mapa: chegando, a tela troca o vetor pelo mapa de ruas, com os creditos', !!imgDoMapa && imgDoMapa.src === `data:image/jpeg;base64,${mapaJpeg}`
+           && !q('recibo').querySelector('.recibo-mapa svg')
+           && q('recibo').querySelector('.recibo-mapa-creditos').textContent === '© OpenStreetMap contributors · © OpenMapTiles · Powered by Geoapify', imgDoMapa && imgDoMapa.src.slice(0, 40));
+        await imgDoMapa.decode().catch(() => {});
+        const caixaDaImagem = imgDoMapa.getBoundingClientRect();
+        ok('mapa: a imagem cabe no cartao do recibo, na proporcao certa', caixaDaImagem.left >= 0 && caixaDaImagem.right <= innerWidth && caixaDaImagem.width > 250
+           && Math.abs(caixaDaImagem.width / caixaDaImagem.height - 1280 / 720) < 0.03, JSON.stringify([caixaDaImagem.width, caixaDaImagem.height]));
+        ok('mapa: fica guardado no aparelho, e um pedido basta', (await temMapaNoBanco(comTrajeto.rid)) && pedidosDoMapa() === 1, String(pedidosDoMapa()));
+        // Sem rede dali em diante: vem do banco do aparelho.
+        window.__mapa = { falhar: true }; mapasNaMemoria.clear(); __mapaPedidos.length = 0;
+        abrirRecibo(comTrajeto); await espera(250);
+        ok('mapa: sem sinal, a tela usa o mapa guardado, sem pedir de novo', !!q('recibo').querySelector('.recibo-mapa img') && __mapaPedidos.length === 0);
+
+        const pdfMapa = atob(pdfDoRecibo(comTrajeto, { link, qr: qrDoRecibo(comTrajeto), logo: await lerLogo('L1'), mapa: await mapaParaOPdf(comTrajeto) }));
+        const noPdf = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im2 Do Q/.exec(pdfMapa);
+        ok('mapa: o PDF embute o mapa de ruas (com o logo junto), sem o traco em vetor', !!noPdf && pdfMapa.includes('/XObject<</Im1 7 0 R/Im2 8 0 R>>')
+           && pdfMapa.includes('/Width 1280/Height 720') && !pdfMapa.includes(' RG 1.8 w') && pdfMapa.endsWith('%%EOF'), pdfMapa.slice(0, 60));
+        ok('mapa: com espaco na pagina, o mapa vai largo, abaixo da linha do tempo e acima do QR', !!noPdf && Number(noPdf[2]) >= 150 && Number(noPdf[3]) === 56
+           && Number(noPdf[3]) + Number(noPdf[1]) <= 539.01 && Number(noPdf[4]) > 215 && Math.abs(Number(noPdf[1]) / Number(noPdf[2]) - 1280 / 720) < 0.02, JSON.stringify(noPdf && noPdf.slice(1)));
+        ok('mapa: o PDF leva a legenda e os creditos do mapa', pdfMapa.includes('Trajeto pelo GPS do motorista') && pdfMapa.includes('OpenStreetMap contributors') && pdfMapa.includes('Powered by Geoapify'));
+        // Pagina cheia (passageiro, CNPJ, razao social, observacao): o mapa vai na caixa do lado.
+        const cheio = { ...comTrajeto, dados: { ...comTrajeto.dados, passageiro: 'Passageiro de Teste', documento_passageiro: '12.345.678/0001-90',
+          razao_social: 'Empresa de Teste Comércio e Serviços Ltda', observacoes: 'Corrida de teste, com espera no aeroporto' },
+          motorista: { ...comTrajeto.motorista, license_number: '12345', coop_name: 'Cooperativa', coop_cnpj: '12.345.678/0001-90', whatsapp: '(11) 99999-0000' } };
+        const pdfCheio = atob(pdfDoRecibo(cheio, { link, qr: qrDoRecibo(comTrajeto), mapa: await lerMapa(comTrajeto.rid) }));
+        const noLado = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im2 Do Q/.exec(pdfCheio);
+        ok('mapa: sem espaco na pagina, o mapa cabe na caixa ao lado da linha do tempo', !!noLado && Number(noLado[1]) <= 195.01 && Number(noLado[2]) <= 112.01
+           && Number(noLado[3]) === 344 && pdfCheio.includes('OpenStreetMap contributors'), JSON.stringify(noLado && noLado.slice(1)));
+        ok('mapa: sem o mapa, o mesmo recibo sai com o traco em vetor', (() => {
+          const semMapa = atob(pdfDoRecibo(comTrajeto, { link, qr: qrDoRecibo(comTrajeto) }));
+          return semMapa.includes(' RG 1.8 w') && !semMapa.includes('/Im2') && !semMapa.includes('Geoapify');
+        })());
+        ok('mapa: imagem que nao e JPEG nao entra no PDF (fica o vetor)', (() => {
+          const ruim = atob(pdfDoRecibo(comTrajeto, { link, mapa: { base64: btoa('isto nao e um jpeg') } }));
+          return ruim.includes(' RG 1.8 w') && !ruim.includes('/Im2') && ruim.endsWith('%%EOF');
+        })());
+        ok('mapa: recibo sem trajeto ignora um mapa que venha junto', !atob(pdfDoRecibo(comLogo, { link, mapa: { base64: mapaJpeg } })).includes('/Im2')
+           && !montarRecibo({ ...comLogo, rid: comTrajeto.rid }).includes('recibo-mapa'));
+
+        // Depois de subir, a fila busca o mapa sozinha.
+        tentativasDeMapa.clear(); __mapaPedidos.length = 0; mapasNaMemoria.clear();
+        window.__mapa = { status: 200, corpo: { jpeg_base64: mapaJpeg, largura: 1280, altura: 720 } };
+        const naFila = { ...comTrajeto, rid: 'ABCDEF01234568', pendente: true, criado_em: new Date().toISOString(), dados: { ...comTrajeto.dados, rid: 'ABCDEF01234568' } };
+        await salvarRecibo(naFila);
+        await sincronizar(); await espera(300);
+        ok('mapa: quando o recibo sobe, o app busca o mapa dele sem ninguem pedir', __mapaPedidos.includes('ABCDEF01234568') && (await temMapaNoBanco('ABCDEF01234568')), JSON.stringify(__mapaPedidos));
+
+        // O primeiro pedido falha (o sinal caiu um instante na chegada): a tela
+        // pede de novo sozinha. Foi o que deixou o recibo 722E4E3650A537 no
+        // desenho simples no aparelho, com o mapa pronto no servidor (07/12).
+        const novoComTrajeto = async (rid) => { const r = { ...comTrajeto, rid, dados: { ...comTrajeto.dados, rid } }; await salvarRecibo(r); return r; };
+        const mapaBom = { status: 200, corpo: { jpeg_base64: mapaJpeg, largura: 1280, altura: 720 } };
+        const temImagem = () => !!q('recibo').querySelector('.recibo-mapa img');
+        const r1 = await novoComTrajeto('ABCDEF01234569');
+        tentativasDeMapa.clear(); __mapaPedidos.length = 0; mapasNaMemoria.clear(); localStorage.removeItem('mapa_pedidos');
+        window.__mapa = { falhar: true };
+        abrirRecibo(r1); await espera(150);
+        ok('mapa: o primeiro pedido falhou e a tela fica no vetor, por enquanto', !temImagem() && !!q('recibo').querySelector('.recibo-mapa svg')
+           && __mapaPedidos.filter((r) => r === r1.rid).length === 1 && /^sem resposta \(TypeError/.test((Guardado.get('mapa_pedidos') || [{}])[0].r), JSON.stringify(Guardado.get('mapa_pedidos')));
+        window.__mapa = mapaBom;
+        await espera(500);
+        ok('mapa: a tela pede de novo sozinha e o mapa aparece, sem ninguem reabrir o recibo', temImagem() && __mapaPedidos.filter((r) => r === r1.rid).length === 2
+           && (Guardado.get('mapa_pedidos') || [{}])[0].r === 'chegou', `${temImagem()} ${JSON.stringify(__mapaPedidos)}`);
+
+        // O mapa que chega por outro caminho (o PDF sendo montado) tambem vai para a tela.
+        const r2 = await novoComTrajeto('ABCDEF0123456A');
+        window.ESPERAS_DO_MAPA_MS = [60000, 60000];
+        window.__mapa = { falhar: true };
+        abrirRecibo(r2); await espera(150);
+        window.__mapa = mapaBom;
+        const doPdf = await mapaParaOPdf(r2); await espera(120);
+        ok('mapa: buscado para o PDF, o mapa tambem entra na tela do recibo aberto', !!doPdf && temImagem() && q('recibo').dataset.rid === r2.rid);
+
+        // O app volta do segundo plano com o recibo na tela ainda sem mapa.
+        const r3 = await novoComTrajeto('ABCDEF0123456B');
+        window.__mapa = { falhar: true };
+        abrirRecibo(r3); await espera(150);
+        window.__mapa = mapaBom;
+        (__ouvintes.resume || []).forEach((f) => f()); await espera(200);
+        ok('mapa: voltar ao app com o recibo na tela busca o mapa que faltava', temImagem() && q('recibo').dataset.rid === r3.rid, JSON.stringify(__mapaPedidos));
+
+        // O banco do aparelho nao guarda: o mapa vale do mesmo jeito nesta abertura.
+        const r4 = await novoComTrajeto('ABCDEF0123456C');
+        const guardarDeVerdade = guardarMapa;
+        guardarMapa = async () => { throw new DOMException('Connection to Indexed Database server lost.', 'UnknownError'); };
+        window.ESPERAS_DO_MAPA_MS = [300, 300];
+        abrirRecibo(r4); await espera(200);
+        guardarMapa = guardarDeVerdade;
+        ok('mapa: o aparelho nao guardou, e o mapa aparece assim mesmo (e o diagnostico diz)', temImagem() && q('recibo').dataset.rid === r4.rid
+           && (Guardado.get('mapa_pedidos') || [{}])[0].r === 'chegou, mas o aparelho não guardou (UnknownError)'
+           && (Guardado.get('erros_recentes') || []).some((x) => x.onde === 'mapa-guardar'), JSON.stringify((Guardado.get('mapa_pedidos') || [])[0]));
+        delete window.ESPERAS_DO_MAPA_MS;
+
+        // Mapa de recibo que saiu do aparelho nao fica guardado.
+        await guardarMapa({ rid: 'FFFFFFFFFFFFFF', base64: mapaJpeg, largura: 1280, altura: 720 });
+        await apagarMapasSemRecibo();
+        ok('mapa: o de recibo que nao esta mais no aparelho e apagado; os outros ficam', !(await temMapaNoBanco('FFFFFFFFFFFFFF')) && (await temMapaNoBanco(comTrajeto.rid)));
+        window.__mapa = null;
+      }
+
       const pdfLixo = atob(pdfDoRecibo(comLogo, { link, logo: { base64: btoa('isto nao e um jpeg') } }));
       ok('logo que nao e um JPEG legivel: o PDF cai para a marca, sem quebrar',
          pdfLixo.includes(`/Width ${MARCA_JPEG.largura}/Height ${MARCA_JPEG.altura}`) && !pdfLixo.includes('Logotipo enviado') && pdfLixo.endsWith('%%EOF'));
@@ -3733,6 +3974,593 @@ window.addEventListener('load', async () => {
       ok('outro motorista no mesmo aparelho nao emite com o logo de quem saiu', estadoDoLogo() === null && (await logoParaEmitir()) === '');
     } catch (e) {
       r.push(`FALHA logo: excecao: ${e && e.stack || e}`);
+    }
+    terminar(r);
+    return;
+  }
+
+  if (TRAJETO) {
+    // ── Trajeto pelo GPS (PROTÓTIPO) ────────────────────────────────────────
+    // Com a flag ligada e o plugin falso: a gravacao sobe ANTES de o mapa
+    // abrir, para ao encerrar, sobrevive a pagina morrer, some com a corrida, e
+    // nada vai a rede nem ao recibo. No fim, a flag desligada com o plugin
+    // presente: o app nao toca nele.
+    const r = [];
+    const ok = (nome, cond, extra = '') => r.push(`${cond ? 'OK   ' : 'FALHA'} trajeto: ${nome}${cond ? '' : ' :: ' + extra}`);
+    const corrida = () => JSON.parse(localStorage.getItem('corrida') || 'null');
+    const guardado = (k) => JSON.parse(localStorage.getItem(k) || 'null');
+    const bg = window.__bg;
+    const saidas = [];
+    // O app sairia da pagina para o Waze. A sonda so anota, com o que o plugin
+    // ja tinha recebido ate ali.
+    sairParaOMapa = (url) => { saidas.push({ url, chamadas: bg.chamadas.slice(), ligado: bg.ligado, em: performance.now() }); };
+    const LAT = -23.5617, LNG = -46.656, G = 111194.93;
+    // Corrida que comecou ha 20 minutos: os pontos precisam caber entre o
+    // inicio e o fim, e o fim e "agora".
+    const corridaAntiga = (extra = {}) => {
+      const inicio = new Date(Date.now() - 20 * 60000).toISOString();
+      localStorage.setItem('corrida', JSON.stringify({
+        motorista: 'web-motorista', destino: 'Aeroporto de Congonhas', origem: 'Avenida Paulista, 1578',
+        origemDoGps: false, posicao: null, cidade: 'São Paulo', inicio, fim: null, bandeira: 1,
+        estimativa: { km: 3.1, minutos: 12, minutos_sem_transito: 10, destino: 'Aeroporto de Congonhas' }, ...extra,
+      }));
+      return inicio;
+    };
+    // n pontos a cada 15 m e 1 s, com uma curva suave, a partir do minuto `min` da corrida.
+    const andar = (inicio, n, min, de = 0) => {
+      const t0 = new Date(inicio).getTime() + min * 60000;
+      for (let i = 0; i < n; i++) bg.emitir(LAT + ((de + i) * 15) / G, LNG + (Math.sin((de + i) / 20) * 60) / G, t0 + i * 1000);
+    };
+    const valorDe = (rotulo) => {
+      const dt = [...q('trajeto-numeros').querySelectorAll('dt')].find((x) => x.textContent === rotulo);
+      return dt ? dt.nextElementSibling.textContent : null;
+    };
+    try {
+      vitrineCheiaNestaAbertura = true;   // os planos em tela cheia nao entram no meio
+      await espera(300);
+      // O banco e o mesmo das outras partes: sem os recibos e lancamentos delas.
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      if (H.get('foto')) {
+        localStorage.setItem('tarifa', JSON.stringify({ bandeirada: 6, km1: 3, km2: 4, hora: 36 }));
+        window.__ida = { lat: -23.6262, lng: -46.6566 };     // o destino digitado fica longe: encerrou no meio do caminho
+        const inicio = corridaAntiga({ taximetro: true });
+        await abrirCorrida(); await espera(100);
+        clicar('btn-waze'); await espera(500);
+        andar(inicio, 250, 1);
+        if (H.get('foto') === '2') { await atualizarTaximetro(); return; }
+        clicar('btn-encerrar'); await espera(900);
+        if (H.get('foto') === '3') {
+          clicar('btn-gerar-recibo'); await espera(400);
+          q('form-recibo').requestSubmit(); await espera(1200);
+        }
+        return;
+      }
+
+      // ── Corrida nova, pelo Waze ──
+      ok('com a flag e o plugin, o prototipo esta ligado', trajetoLigado());
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      ok('antes de comecar, nem estado nem cartao', q('trajeto-estado').hidden && q('trajeto-cartao').hidden);
+      ok('abrir a tela da corrida nao liga o GPS em segundo plano', !bg.chamadas.includes('start'), bg.chamadas.join(','));
+      digitar('corrida-destino', 'Aeroporto de Congonhas');
+      const toque = new MouseEvent('click', { cancelable: true, bubbles: true });
+      q('btn-waze').dispatchEvent(toque);
+      clicar('btn-waze');                 // toque duplo
+      ok('a corrida ja esta guardada antes de o GPS responder', !!corrida() && !corrida().fim);
+      ok('o toque no Waze nao sai na hora: o app segura o link', toque.defaultPrevented && saidas.length === 0);
+      await espera(70);
+      ok('enquanto o plugin nao responde, o mapa nao abre', saidas.length === 0 && bg.chamadas.includes('start'), bg.chamadas.join(','));
+      await espera(500);
+      ok('depois da resposta, abre o Waze, uma vez so (mesmo com toque duplo)', saidas.length === 1
+         && saidas[0].url === 'https://waze.com/ul?q=Aeroporto%20de%20Congonhas&navigate=yes', JSON.stringify(saidas.map((s) => s.url)));
+      ok('ARMADILHA do Android 14: o start() e a barreira vem ANTES de sair do app', saidas[0].ligado
+         && saidas[0].chamadas.join(',') === 'stop,clearLocationLog,start,checkPermissions', saidas[0].chamadas.join(','));
+      ok('ARMADILHA do iPhone: o plugin nao pede permissao (nada de "Sempre")', bg.opcoes.requestPermissions === false
+         && !bg.chamadas.some((c) => c.startsWith('requestPermissions')), bg.chamadas.join(','));
+      ok('grava em segundo plano, no log nativo, com aviso em portugues', bg.opcoes.locationLog === true
+         && bg.opcoes.backgroundTitle === 'Recibo Táxi' && bg.opcoes.backgroundMessage.startsWith('Gravando o trajeto da corrida'), JSON.stringify(bg.opcoes));
+      ok('nada de endereco de servidor no plugin', !('url' in bg.opcoes));
+      ok('a tela diz que esta gravando', !q('trajeto-estado').hidden && q('trajeto-estado').textContent.startsWith('Gravando o trajeto'), q('trajeto-estado').textContent);
+      clicar('btn-maps'); await espera(60);
+      ok('reabrir o mapa no meio da corrida sai direto, sem religar o GPS', saidas.length === 2 && saidas[1].url.startsWith('https://www.google.com/maps/dir/')
+         && bg.chamadas.filter((c) => c === 'start').length === 1, bg.chamadas.join(','));
+
+      // "Não lançar": a corrida some, e o traco com ela.
+      clicar('btn-encerrar'); await espera(500);
+      ok('encerrar para o GPS', !bg.ligado && bg.chamadas.filter((c) => c === 'stop').length >= 2, bg.chamadas.join(','));
+      ok('o cartao do trajeto aparece no fim da corrida', !q('trajeto-cartao').hidden && q('trajeto-titulo').textContent === 'Trajeto da corrida');
+      ok('sem ponto nenhum, o cartao diz que nao gravou, nao desenha e nao oferece o recibo', q('trajeto-aviso').textContent.startsWith('O caminho não foi gravado') && q('trajeto-quadro').hidden && q('trajeto-mostrar-linha').hidden, q('trajeto-aviso').textContent);
+      ok('o estado "gravando" some depois de encerrar', q('trajeto-estado').hidden);
+      clicar('btn-sem-recibo'); await espera(300);
+      ok('"Não lançar" apaga o traco: nem guardado, nem resultado, nem log', !guardado('trajeto') && !guardado('trajeto_final') && bg.log.length === 0 && bg.chamadas.at(-1) === 'clearLocationLog', bg.chamadas.join(','));
+
+      // ── Corrida com pontos: o cartao ──
+      const buscasAntes = __buscas.length;
+      let inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      bg.chamadas.length = 0;
+      clicar('btn-waze'); await espera(500);
+      ok('corrida ja em andamento e sem gravacao: o toque no Waze liga o GPS e depois sai', saidas.length === 3 && saidas[2].ligado && saidas[2].chamadas.includes('start'), saidas[2] && saidas[2].chamadas.join(','));
+      andar(inicio, 100, 1);
+      bg.webview = false;                 // o Waze na frente: o WebView pausa, o log nativo segue
+      andar(inicio, 150, 3, 100);
+      bg.webview = true;
+      ok('os pontos chegam ao log nativo mesmo com a tela pausada', bg.log.length === 250 && guardado('trajeto').pontos.length <= 100, `${bg.log.length} / ${guardado('trajeto').pontos.length}`);
+      clicar('btn-encerrar'); await espera(700);
+      ok('o cartao desenha o caminho', !q('trajeto-quadro').hidden && /^M[\d.]+ [\d.]+( L[\d.]+ [\d.]+){3,}$/.test(q('trajeto-linha').getAttribute('d')), q('trajeto-linha').getAttribute('d'));
+      const kmGps = parseFloat((valorDe('Km pelo GPS') || '').replace(',', '.'));
+      ok('km pelo GPS, marcado como aproximado', kmGps > 3.7 && kmGps < 4.1 && valorDe('Km pelo GPS').endsWith('(aproximado)'), valorDe('Km pelo GPS'));
+      ok('ao lado, a rota estimada, com o credito "Google Maps" sem traducao', (valorDe('Rota estimada') || '').startsWith('3,1 km (GPS +')
+         && (() => { const s = q('trajeto-numeros').querySelector('span[translate="no"]'); return !!s && s.textContent === 'Google Maps'; })(), valorDe('Rota estimada'));
+      ok('pontos: o log tinha os 250, a tela so os 100 de antes da pausa', (valorDe('Recebidos') || '') === '250 no log do aparelho · 100 pela tela', valorDe('Recebidos'));
+      ok('duracao, precisao e nenhum buraco', valorDe('Duração') === '20 min' && valorDe('Precisão média') === '5 m · localização precisa' && valorDe('Buracos') === 'nenhum',
+         [valorDe('Duração'), valorDe('Precisão média'), valorDe('Buracos')].join(' | '));
+      ok('sem aviso quando gravou bem', q('trajeto-aviso').hidden, q('trajeto-aviso').textContent);
+      const final1 = guardado('trajeto_final');
+      const dCortado = q('trajeto-linha').getAttribute('d');
+      ok('o desenho mostrado e o sem as pontas (o que sai no recibo)', final1.exibido !== final1.traco && final1.exibido.length > 0
+         && [final1.cortes.inicioM, final1.cortes.fimM].every((c) => c >= 200 && c <= 400), JSON.stringify(final1.cortes));
+      clicar('btn-trajeto-inteiro'); await espera(50);
+      ok('"Ver o traço inteiro" troca o desenho e o botao', q('trajeto-linha').getAttribute('d') !== dCortado
+         && q('btn-trajeto-inteiro').textContent === 'Ver como sai no recibo' && q('btn-trajeto-inteiro').getAttribute('aria-pressed') === 'true');
+      clicar('btn-trajeto-inteiro'); await espera(50);
+      ok('e volta', q('trajeto-linha').getAttribute('d') === dCortado && q('btn-trajeto-inteiro').getAttribute('aria-pressed') === 'false');
+      const caixaDoCartao = q('trajeto-cartao').getBoundingClientRect();
+      ok('o cartao cabe na largura da tela', caixaDoCartao.left >= 0 && caixaDoCartao.right <= innerWidth && q('trajeto-desenho').getBoundingClientRect().width > 250,
+         JSON.stringify([caixaDoCartao.left, caixaDoCartao.right, innerWidth, q('trajeto-desenho').getBoundingClientRect().width, q('trajeto-desenho').getBoundingClientRect().height]));
+      ok('o cartao fica abaixo dos botoes da corrida', caixaDoCartao.top > q('btn-retomar').getBoundingClientRect().bottom - 1);
+      const diag = textoDoDiagnosticoDoTrajeto();
+      ok('o diagnostico para enviar tem os numeros e nenhuma coordenada', diag.includes('Km pelo GPS') && diag.includes('ios') && !/-23[.,]5|-46[.,]6/.test(diag), diag);
+      ok('o historico guarda so numeros', !/-23\.5|-46\.6/.test(localStorage.getItem('trajeto_historico')) && guardado('trajeto_historico').length === 2);
+      ok('a corrida guardada nao leva o traco', !/trajeto|exibido|traco/.test(localStorage.getItem('corrida')));
+
+      // ── "Voltar para a corrida": continua de onde parou ──
+      bg.chamadas.length = 0;
+      clicar('btn-retomar'); await espera(500);
+      ok('voltar para a corrida religa o GPS sem limpar o log', bg.ligado && bg.chamadas.includes('start') && !bg.chamadas.includes('clearLocationLog') && bg.log.length === 250, bg.chamadas.join(','));
+      ok('e a tela volta a dizer que grava; o cartao some', !q('trajeto-estado').hidden && q('trajeto-cartao').hidden);
+
+      // ── O sistema fechou o app com a corrida andando ──
+      bg.ligado = false; bg.callback = null;          // a gravacao morre com o app
+      gravador.unico = null; memoriaDoTrajeto.m = null;   // pagina nova: nada na memoria
+      bg.chamadas.length = 0;
+      await aoVoltarComTrajeto(); await espera(300);
+      ok('ao reabrir, retoma a gravacao sozinho, sem perguntar nada e sem limpar o log', bg.ligado && bg.chamadas.includes('start')
+         && !bg.chamadas.includes('clearLocationLog') && !bg.chamadas.some((c) => c.startsWith('requestPermissions')), bg.chamadas.join(','));
+      ok('reabrir nao abre o mapa', saidas.length === 3);
+      // Mais 80 pontos, 8 min depois do ultimo: o intervalo vira buraco.
+      const t1 = new Date(inicio).getTime() + 14 * 60000;
+      for (let i = 0; i < 80; i++) bg.emitir(LAT + ((400 + i) * 15) / G, LNG, t1 + i * 1000);
+      await abrirCorrida(); await espera(100);
+      clicar('btn-encerrar'); await espera(700);
+      const final2 = guardado('trajeto_final');
+      ok('o trecho sem gravar aparece como buraco, e o aviso diz "parcial"', final2.resumo.buracos === 1 && valorDe('Buracos').startsWith('1 · maior de')
+         && q('trajeto-aviso').textContent === 'Trajeto parcial: 1 trecho sem gravação.', `${valorDe('Buracos')} | ${q('trajeto-aviso').textContent}`);
+      ok('as retomadas ficam contadas', final2.resumo.retomadas === 2 && valorDe('Retomadas') === '2', String(final2.resumo.retomadas));
+      ok('os cortes das pontas sao os mesmos do primeiro encerramento', JSON.stringify(final2.cortes) === JSON.stringify(final1.cortes));
+      ok('o km cresceu com o trecho novo', final2.resumo.km > final1.resumo.km + 1, `${final1.resumo.km} -> ${final2.resumo.km}`);
+
+      // ── Gerar o recibo: vai o traco SEM as pontas, e o resto some com a corrida ──
+      ok('com caminho para mostrar, a caixa "Mostrar o trajeto no recibo" vem marcada', !q('trajeto-mostrar-linha').hidden && q('trajeto-mostrar').checked
+         && q('trajeto-mostrar-linha').textContent.trim() === 'Mostrar o trajeto no recibo');
+      clicar('btn-gerar-recibo'); await espera(400);
+      ok('o km do recibo vem medido pelo GPS, com o aviso para conferir', q('km').value === kmNormalizado(String(final2.resumo.km))
+         && !q('dica-km').hidden && q('dica-km').textContent.startsWith('Km medido pelo GPS') && !q('dica-km').textContent.includes('Google'), `${q('km').value} | ${q('dica-km').textContent}`);
+      q('valor').value = '61,40'; q('form-recibo').requestSubmit(); await espera(1200);
+      const recibos = await listarRecibos();
+      const textoDoRecibo = JSON.stringify(recibos[0] || {});
+      ok('o recibo leva o traco sem as pontas, e nunca o inteiro nem os pontos brutos', recibos.length === 1 && recibos[0].dados.trajeto === final2.exibido
+         && final2.exibido !== final2.traco && !textoDoRecibo.includes(final2.traco) && !/"pontos"|"traco"/.test(textoDoRecibo), `${recibos.length} ${textoDoRecibo.slice(0, 300)}`);
+      const noRecibo = q('recibo').querySelector('.recibo-mapa');
+      ok('a tela do recibo desenha o trajeto, com a legenda', !q('tela-recibo').hidden && !!noRecibo
+         && /^M[\d.]+ [\d.]+( L[\d.]+ [\d.]+)+$/.test(noRecibo.querySelector('.recibo-mapa-linha').getAttribute('d'))
+         && noRecibo.querySelector('figcaption').textContent === 'Trajeto pelo GPS do motorista (aproximado). O começo e o fim do caminho não aparecem.', noRecibo && noRecibo.outerHTML.slice(0, 200));
+      ok('o desenho fica depois da linha do tempo e antes dos dados', !!noRecibo
+         && !!(q('recibo').querySelector('.recibo-trajeto').compareDocumentPosition(noRecibo) & Node.DOCUMENT_POSITION_FOLLOWING)
+         && !!(noRecibo.compareDocumentPosition(q('recibo').querySelector('.recibo-dados')) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const caixaDoMapa = noRecibo ? noRecibo.querySelector('svg').getBoundingClientRect() : { left: -1, right: 9999, width: 0 };
+      ok('o desenho cabe no cartao do recibo', caixaDoMapa.left >= 0 && caixaDoMapa.right <= innerWidth && caixaDoMapa.width > 250, JSON.stringify([caixaDoMapa.left, caixaDoMapa.right, caixaDoMapa.width]));
+      const pdfComTrajeto = atob(pdfDoRecibo(recibos[0], { link: 'https://exemplo.invalid/recibo/X' }));
+      ok('o PDF desenha o trajeto em vetor, com a legenda', /0\.106 0\.31 0\.659 RG 1\.8 w 1 J 1 j [\d.]+ [\d.]+ m( [\d.]+ [\d.]+ l)+ S Q/.test(pdfComTrajeto)
+         && pdfComTrajeto.includes('Trajeto pelo GPS do motorista') && pdfComTrajeto.includes('O come'), pdfComTrajeto.slice(0, 80));
+      const xsDoPdf = [...(/RG 1\.8 w 1 J 1 j ([^S]+) S Q/.exec(pdfComTrajeto) || ['', ''])[1].matchAll(/([\d.]+) ([\d.]+) [ml]/g)].map((m) => [Number(m[1]), Number(m[2])]);
+      ok('no PDF, o caminho fica dentro da pagina, na coluna da direita', xsDoPdf.length >= 2 && xsDoPdf.every(([px, py]) => px >= 344 && px <= 539 && py > 200 && py < 700), JSON.stringify(xsDoPdf.slice(0, 4)));
+      const baseDaCaixa = Number((/q 0\.8 G 0\.6 w [\d.]+ [\d.]+ m [\d.]+ [\d.]+ l [\d.]+ ([\d.]+) l/.exec(pdfComTrajeto) || [0, NaN])[1]);
+      ok('no PDF, o caminho e as marcas nao descem ate a faixa da barra de escala', Number.isFinite(baseDaCaixa)
+         && xsDoPdf.every(([, py]) => py >= baseDaCaixa + 16 + 12 - 0.5), `${baseDaCaixa} ${JSON.stringify(xsDoPdf.map(([, py]) => py).sort((a, b) => a - b).slice(0, 2))}`);
+      ok('na tela do recibo, tambem nao: a barra de escala fica sozinha embaixo', (() => {
+        const ys = [...noRecibo.querySelector('.recibo-mapa-linha').getAttribute('d').matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+        const marca = noRecibo.querySelector('.recibo-mapa-chegada');
+        return ys.length >= 2 && Math.max(...ys) <= 134.5 && Number(marca.getAttribute('y')) + 10 <= 140 && !!noRecibo.querySelector('.recibo-mapa-escala');
+      })());
+      ok('recibo sem trajeto: o PDF nao ganha caixa nem legenda', (() => {
+        const semT = atob(pdfDoRecibo({ ...recibos[0], dados: { ...recibos[0].dados, trajeto: '' } }, { link: 'https://exemplo.invalid/recibo/X' }));
+        return !semT.includes(' RG 1.8 w') && !semT.includes('Trajeto pelo GPS');
+      })());
+      ok('trajeto estragado no recibo guardado: nem desenho, nem codigo na tela, nem erro no PDF', (() => {
+        const ruim = { ...recibos[0], dados: { ...recibos[0].dados, trajeto: '<img src=x onerror=alert(1)>' } };
+        const htmlRuim = montarRecibo(ruim);
+        return !htmlRuim.includes('recibo-mapa') && !htmlRuim.includes('onerror') && !atob(pdfDoRecibo(ruim)).includes(' RG 1.8 w');
+      })());
+      ok('emitido o recibo, a corrida some e o traco some junto', !corrida() && !guardado('trajeto') && !guardado('trajeto_final') && bg.log.length === 0);
+      ok('sem sessao, nada foi a rede', __buscas.slice(buscasAntes).every((u) => !/trajeto|locat|recibos/i.test(u)), __buscas.slice(buscasAntes).join(' '));
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // ── "Começar sem abrir o mapa" ──
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      clicar('btn-comecar'); await espera(400);
+      ok('"Começar sem abrir o mapa" tambem grava, e nao abre mapa nenhum', bg.ligado && bg.chamadas.join(',') === 'stop,clearLocationLog,start,checkPermissions' && saidas.length === 3, bg.chamadas.join(','));
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+
+      // ── Sem permissao: o mapa abre do mesmo jeito ──
+      const geo = window.Capacitor.Plugins.Geolocation;
+      const checar = geo.checkPermissions;
+      geo.checkPermissions = async () => ({ location: 'denied', coarseLocation: 'denied' });
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      clicar('btn-waze'); await espera(300);
+      ok('sem permissao de localizacao: o Waze abre do mesmo jeito, e o plugin nem e chamado', saidas.length === 4 && !bg.chamadas.includes('start'), bg.chamadas.join(','));
+      ok('e a tela explica', q('trajeto-estado').textContent === 'Trajeto sem gravar: sem permissão de localização.', q('trajeto-estado').textContent);
+      clicar('btn-encerrar'); await espera(500);
+      ok('no fim, o cartao diz o motivo', q('trajeto-aviso').textContent === 'O caminho não foi gravado: sem permissão de localização.', q('trajeto-aviso').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+      // So a aproximada: serve para a origem, nao para o caminho.
+      geo.checkPermissions = async () => ({ location: 'denied', coarseLocation: 'granted' });
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-waze'); await espera(300);
+      ok('localizacao aproximada: nao grava, explica, e o mapa abre', saidas.length === 5 && !bg.chamadas.includes('start')
+         && q('trajeto-estado').textContent.includes('aproximada'), q('trajeto-estado').textContent);
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+      geo.checkPermissions = checar;
+
+      // ── O plugin recusa ao ligar ──
+      bg.erro = { code: 'NOT_AUTHORIZED', message: 'Location services disabled.' };
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-waze'); await espera(500);
+      ok('GPS desligado no aparelho (NOT_AUTHORIZED): o mapa abre e a tela explica', saidas.length === 6 && !bg.ligado
+         && q('trajeto-estado').textContent.includes('o aparelho negou a localização'), q('trajeto-estado').textContent);
+      bg.erro = null;
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+
+      // ── Android: o aviso (notificacao) e pedido uma vez, e o mapa espera o servico ──
+      window.__plataforma = 'android';
+      bg.notificacao = 'prompt';
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      const antesDoToque = performance.now();
+      clicar('btn-waze'); await espera(1100);
+      ok('Android: pede a permissao de notificacao (so ela) antes de ligar', bg.chamadas.join(',') === 'checkPermissions,requestPermissions:notification,stop,clearLocationLog,start,checkPermissions', bg.chamadas.join(','));
+      ok('Android: o mapa abre depois de mais um instante para o servico subir', saidas.length === 7 && saidas[6].em - antesDoToque >= 150 + 150 + 300 - 20, String(saidas[6] && saidas[6].em - antesDoToque));
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      bg.chamadas.length = 0;
+      clicar('btn-waze'); await espera(800);
+      ok('Android: na corrida seguinte nao pergunta de novo', saidas.length === 8 && !bg.chamadas.some((c) => c.startsWith('requestPermissions')), bg.chamadas.join(','));
+      clicar('btn-encerrar'); await espera(400); clicar('btn-sem-recibo'); await espera(300);
+      window.__plataforma = 'ios';
+
+      // ── Aparelho dividido: a corrida de outro motorista some, e o traco dela tambem ──
+      inicio = corridaAntiga({ motorista: 'outro-motorista' });
+      localStorage.setItem('trajeto', JSON.stringify({ corrida: inicio, pontos: [[LAT, LNG, Date.now(), 5]], erros: [], retomadas: 0 }));
+      ok('a corrida de outro dono nao aparece', corridaAtual() === null && !localStorage.getItem('corrida'));
+      await espera(300);
+      ok('e o traco dela e apagado', !guardado('trajeto'));
+
+      // ── Sobra de traco sem corrida (app fechado no meio do descarte) ──
+      localStorage.setItem('trajeto_final', JSON.stringify({ corrida: 'x', resumo: {} }));
+      await aoVoltarComTrajeto(); await espera(200);
+      ok('ao abrir sem corrida, traco guardado e apagado', !guardado('trajeto_final'));
+
+      // ══ Chegada pelo GPS, taximetro do app e a caixa do trajeto (pedidos de 03/12/2026) ══
+      const LONGE = { lat: -23.6262, lng: -46.6566 };      // Congonhas, a 7 km da Paulista
+      const AQUI = 'Avenida Paulista, 1578 - Bela Vista';
+      const encerrarEEsperar = async () => { clicar('btn-encerrar'); await espera(900); };
+      const numeroDe = (texto) => Number(String(texto).replace(/[^\d,]/g, '').replace(',', '.'));
+
+      // ── Chegada: encerrou longe do destino digitado (no meio do caminho) ──
+      window.__ida = LONGE; window.__idas.length = 0;
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: longe do destino, o campo vem com o endereco de onde parou', q('fim-destino').value === AQUI, q('fim-destino').value);
+      ok('chegada: a tela explica, e a volta fica a um toque', !q('fim-chegada').hidden && q('fim-chegada-texto').textContent.startsWith('Você encerrou longe do destino digitado')
+         && !q('btn-fim-chegada').hidden && q('btn-fim-chegada').textContent === 'Usar o destino digitado', q('fim-chegada').textContent);
+      ok('chegada: o resumo do fim mostra o lugar de verdade', q('fim-resumo').textContent.startsWith(AQUI + ' · das '), q('fim-resumo').textContent);
+      ok('chegada: o destino digitado continua guardado, e foi ele (com a cidade) que o app procurou', corrida().destino === 'Aeroporto de Congonhas' && corrida().destino_final === AQUI
+         && __idas.join('|') === 'Aeroporto de Congonhas, São Paulo', __idas.join('|'));
+      ok('chegada: a posicao nao fica na corrida, so o texto do endereco', !/-23\.56|-46\.65/.test(JSON.stringify(corrida().chegada)) && corrida().chegada.texto === AQUI, JSON.stringify(corrida().chegada));
+      clicar('btn-fim-chegada'); await espera(30);
+      ok('chegada: "Usar o destino digitado" volta ao que ele digitou', q('fim-destino').value === 'Aeroporto de Congonhas' && q('btn-fim-chegada').textContent === 'Usar esse endereço'
+         && q('fim-chegada-texto').textContent === `Pelo GPS, você encerrou em ${AQUI}. `, q('fim-chegada').textContent);
+      clicar('btn-fim-chegada'); await espera(30);
+      ok('chegada: e "Usar esse endereço" traz o do GPS de novo', q('fim-destino').value === AQUI && corrida().destino_final === AQUI);
+      digitar('fim-destino', 'Rua Vergueiro, 1000');
+      ok('chegada: o motorista corrige a mao, e vale o que ele pos', corrida().destino_final === 'Rua Vergueiro, 1000' && q('fim-resumo').textContent.startsWith('Rua Vergueiro, 1000 · '), q('fim-resumo').textContent);
+      clicar('btn-gerar-recibo'); await espera(400);
+      ok('chegada: o recibo abre com a chegada de verdade no destino', q('destino').value === 'Rua Vergueiro, 1000' && q('origem').value === 'Avenida Paulista, 1578', q('destino').value);
+      irParaInicio(); await espera(50);
+      ok('chegada: no inicio, a corrida encerrada mostra onde terminou', q('corrida-aberta-destino').textContent === 'Rua Vergueiro, 1000', q('corrida-aberta-destino').textContent);
+      await abrirCorrida(); await espera(100);
+      clicar('btn-retomar'); await espera(500);
+      ok('chegada: "Voltar para a corrida" esquece a chegada (sera conferida de novo)', !corrida().fim && !('chegada' in corrida()) && !('destino_final' in corrida()), JSON.stringify(corrida()));
+      ok('chegada: com a corrida andando, o inicio mostra o destino digitado', (irParaInicio(), q('corrida-aberta-destino').textContent === 'Aeroporto de Congonhas'));
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      digitar('fim-valor', '30,00');
+      clicar('btn-lancar-corrida'); await espera(600);
+      const lancadosDaChegada = await listarLancamentos();
+      ok('chegada: "Só lançar no caixa" leva a chegada de verdade na rota', lancadosDaChegada.length === 1 && String(lancadosDaChegada[0].rota).includes(AQUI)
+         && !String(lancadosDaChegada[0].rota).includes('Congonhas'), JSON.stringify(lancadosDaChegada.map((l) => l.rota)) + ' ' + q('erro-fim').textContent);
+      await limparLancamentosLocais();
+
+      // ── Chegada: encerrou no destino (a 150 m): fica o que ele digitou ──
+      window.__ida = { lat: LAT + 150 / G, lng: LNG };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: perto do destino, fica o que o motorista digitou', q('fim-destino').value === 'Aeroporto de Congonhas' && !('destino_final' in corrida()), q('fim-destino').value);
+      ok('chegada: e o endereco do GPS fica a um toque', !q('fim-chegada').hidden && q('btn-fim-chegada').textContent === 'Usar esse endereço' && q('fim-chegada-texto').textContent.includes(AQUI), q('fim-chegada').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+      // O mapa nao achou o destino digitado: vale onde o carro esta.
+      window.__ida = null;
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: sem achar o destino no mapa, vale onde o carro esta', q('fim-destino').value === AQUI && corrida().chegada.longe === true);
+      clicar('btn-sem-recibo'); await espera(300);
+      // So o bairro, sem rua: diz menos que o destino digitado.
+      window.__ida = LONGE; window.__endereco = { subLocality: 'Bela Vista', locality: 'São Paulo' };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: endereco sem rua nao troca o destino digitado', q('fim-destino').value === 'Aeroporto de Congonhas' && q('fim-chegada').hidden && !corrida().chegada, q('fim-chegada').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+      // Rodovia: o aparelho da a rua sem bairro. Vai a cidade junto.
+      window.__endereco = { thoroughfare: 'BR277', locality: 'Cascavel' };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: rua sem bairro (rodovia) leva a cidade', q('fim-destino').value === 'BR277 - Cascavel', q('fim-destino').value);
+      clicar('btn-sem-recibo'); await espera(300);
+      window.__endereco = null;
+      // Sem internet para o nome da rua.
+      const geocod = window.Capacitor.Plugins.NativeGeocoder, daPosicao = geocod.reverseGeocode;
+      geocod.reverseGeocode = async () => { throw new Error('sonda: sem rede'); };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: sem o nome da rua, fica o destino digitado, sem aviso e sem travar', q('fim-destino').value === 'Aeroporto de Congonhas' && q('fim-chegada').hidden && !q('btn-gerar-recibo').disabled);
+      clicar('btn-sem-recibo'); await espera(300);
+      geocod.reverseGeocode = daPosicao;
+
+      // ── Taximetro do app: a chave ──
+      window.__ida = { lat: LAT, lng: LNG };
+      localStorage.removeItem('tarifa'); localStorage.removeItem('taximetro');
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      ok('taximetro: a chave aparece na tela da corrida, desligada e sem visor', !q('taximetro').hidden && q('taximetro-chave').getAttribute('aria-checked') === 'false'
+         && q('taximetro-chave').getAttribute('role') === 'switch' && q('taximetro-visor').hidden);
+      ok('taximetro: a tela diz que nao e taximetro aferido', q('taximetro-nota').textContent.includes('Não é taxímetro aferido') && !q('taximetro-nota').hidden);
+      const alvoDaChave = q('taximetro-chave').parentElement.getBoundingClientRect();
+      ok('taximetro: a linha da chave tem alvo de toque de 48 px e cabe na tela', alvoDaChave.height >= 48 && alvoDaChave.right <= innerWidth, JSON.stringify([alvoDaChave.height, alvoDaChave.right]));
+      clicar('taximetro-chave'); await espera(100);
+      ok('taximetro: sem tarifa, a chave leva a tela da tarifa, e ainda nao liga', !q('tela-tarifa').hidden && guardado('taximetro') !== true);
+      q('t-bandeirada').value = '6,00'; q('t-hora').value = '36,00'; q('t-km1').value = '3,00'; q('t-km2').value = '4,00';
+      q('form-tarifa').requestSubmit(); await espera(150);
+      ok('taximetro: salva a tarifa, volta para a corrida e liga a chave', !q('tela-corrida').hidden && q('taximetro-chave').getAttribute('aria-checked') === 'true' && guardado('taximetro') === true);
+      clicar('taximetro-chave'); await espera(30);
+      ok('taximetro: a chave desliga, e a escolha fica guardada', q('taximetro-chave').getAttribute('aria-checked') === 'false' && guardado('taximetro') === false);
+      clicar('taximetro-chave'); await espera(30);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-comecar'); await espera(500);
+      ok('taximetro: a corrida sai com a escolha da chave, e o visor aparece', corrida().taximetro === true && !q('taximetro-visor').hidden);
+      await atualizarTaximetro();
+      ok('taximetro: antes de andar, o visor mostra a bandeirada', /^R\$\s6,0\d$/.test(q('taximetro-valor').textContent) && q('taximetro-detalhe').textContent.includes('bandeira 1'), `${q('taximetro-valor').textContent} | ${q('taximetro-detalhe').textContent}`);
+      clicar('btn-encerrar'); await espera(700);
+      ok('taximetro: corrida sem caminho gravado nao ganha valor, e a tela explica', q('fim-valor').value === '' && !q('fim-taximetro').hidden
+         && q('fim-taximetro').textContent.startsWith('O GPS não gravou o caminho desta corrida'), q('fim-taximetro').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+
+      // ── Taximetro do app: o valor que corre, com o Waze na frente ──
+      inicio = corridaAntiga({ taximetro: true });
+      await abrirCorrida(); await espera(100);
+      clicar('btn-waze'); await espera(500);
+      bg.webview = false; andar(inicio, 200, 1); bg.webview = true;      // os 200 pontos so no log do plugin
+      await atualizarTaximetro();
+      // ~3 km a 54 km/h (R$ 3 o km) + bandeirada 6 + ~17 min parado a R$ 36 a hora = ~25.
+      ok('taximetro: o visor soma bandeirada, km e tempo parado, lendo o log do plugin', numeroDe(q('taximetro-valor').textContent) > 24 && numeroDe(q('taximetro-valor').textContent) < 27
+         && /^3(,\d)? km · 20 min · 1[67] min parado · bandeira 1\.$/.test(q('taximetro-detalhe').textContent), `${q('taximetro-valor').textContent} | ${q('taximetro-detalhe').textContent}`);
+      ok('taximetro: ler o valor nao para a gravacao', bg.ligado && !!corrida() && !corrida().fim);
+      clicar('bandeira-2'); await espera(400);
+      ok('taximetro: trocar para a bandeira 2 muda o valor na hora', numeroDe(q('taximetro-valor').textContent) > 27 && numeroDe(q('taximetro-valor').textContent) < 30.5
+         && q('taximetro-detalhe').textContent.includes('bandeira 2'), `${q('taximetro-valor').textContent} | ${q('taximetro-detalhe').textContent}`);
+      clicar('taximetro-chave'); await espera(50);
+      ok('taximetro: desligar no meio da corrida tira o visor e fica na corrida', q('taximetro-visor').hidden && corrida().taximetro === false);
+      clicar('taximetro-chave'); await espera(300);
+      ok('taximetro: religar no meio da corrida conta desde a saida', !q('taximetro-visor').hidden && corrida().taximetro === true && numeroDe(q('taximetro-valor').textContent) > 27);
+
+      // ── Taximetro do app: o fim da corrida ──
+      await encerrarEEsperar();
+      const tf = guardado('trajeto_final');
+      ok('taximetro: ao encerrar, o valor calculado entra no "Quanto cobrou?"', !!tf.taximetro && q('fim-valor').value === valorDoTaximetroNoCampo(tf.taximetro.valor)
+         && numeroDe(q('fim-valor').value) > 27 && numeroDe(q('fim-valor').value) < 30.5 && corrida().valor_cobrado === q('fim-valor').value && corrida().valor_do_taximetro === q('fim-valor').value, `${q('fim-valor').value} x ${tf.taximetro && tf.taximetro.valor}`);
+      ok('taximetro: a linha de baixo mostra a conta', /^Taxímetro do app, bandeira 2: bandeirada R\$\s6,00 \+ 3(,\d)? km R\$\s1\d,\d\d \+ 1[67] min parado R\$\s\d+,\d\d = R\$\s2\d,\d\d\. Confira antes de cobrar\.$/.test(q('fim-taximetro').textContent), q('fim-taximetro').textContent);
+      ok('taximetro: o diagnostico leva os numeros da conta, sem coordenada', textoDoDiagnosticoDoTrajeto().includes('Taxímetro: ') && !/-23[.,]5|-46[.,]6/.test(textoDoDiagnosticoDoTrajeto()));
+
+      // ── Corrida esquecida aberta: o carro parou ha 15 minutos ──
+      ok('parado: a tela oferece encerrar na hora em que o carro parou', !q('fim-parado').hidden && /^Encerrar às \d\d:\d\d$/.test(q('btn-fim-parado').textContent)
+         && q('fim-parado-texto').textContent.startsWith('Pelo GPS, o carro parou às '), q('fim-parado').textContent);
+      const antesDeCorrigir = numeroDe(q('fim-valor').value);
+      clicar('btn-fim-parado'); await espera(900);
+      const tf2 = guardado('trajeto_final');
+      ok('parado: a corrida passa a terminar quando o carro parou', new Date(corrida().fim).getTime() === tf.resumo.ultimoMovimento && tf2.resumo.fim === tf.resumo.ultimoMovimento && q('fim-parado').hidden,
+         `${corrida().fim} ${tf.resumo.ultimoMovimento}`);
+      ok('parado: o valor do taximetro perde o tempo esquecido', numeroDe(q('fim-valor').value) < antesDeCorrigir - 8 && q('fim-valor').value === valorDoTaximetroNoCampo(tf2.taximetro.valor), `${antesDeCorrigir} -> ${q('fim-valor').value}`);
+      ok('parado: e o resumo mostra a duracao corrigida', /\((4|5) min\)$/.test(q('fim-resumo').textContent), q('fim-resumo').textContent);
+
+      // ── O que o motorista digitou nunca e trocado pelo taximetro ──
+      digitar('fim-valor', '80,00');
+      clicar('btn-retomar'); await espera(500);
+      ok('taximetro: valor digitado a mao sobrevive ao "Voltar para a corrida"', corrida().valor_cobrado === '80,00' && !('valor_do_taximetro' in corrida()), JSON.stringify(corrida()));
+      await encerrarEEsperar();
+      ok('taximetro: e nao e trocado pelo calculado no encerramento seguinte', q('fim-valor').value === '80,00' && !!corrida().valor_do_taximetro && corrida().valor_do_taximetro !== '80,00', `${q('fim-valor').value} ${corrida().valor_do_taximetro}`);
+      // Ja o valor que o proprio taximetro pos e refeito.
+      digitar('fim-valor', corrida().valor_do_taximetro);
+      clicar('btn-retomar'); await espera(500);
+      ok('taximetro: o valor que ele mesmo pos sai ao voltar para a corrida', corrida().valor_cobrado === '');
+      await encerrarEEsperar();
+      ok('taximetro: e volta calculado no novo fim', q('fim-valor').value === valorDoTaximetroNoCampo(guardado('trajeto_final').taximetro.valor));
+      clicar('btn-sem-recibo'); await espera(300);
+      clicar('bandeira-1'); await espera(30);
+
+      // ── Chave desligada e caixa desmarcada: o fim de sempre, e o recibo sem trajeto ──
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      clicar('btn-waze'); await espera(500);
+      andar(inicio, 200, 1);
+      ok('taximetro desligado nesta corrida: sem visor', q('taximetro-visor').hidden && q('taximetro-chave').getAttribute('aria-checked') === 'false');
+      await encerrarEEsperar();
+      ok('taximetro desligado: o valor nasce vazio e nao ha linha da conta', q('fim-valor').value === '' && q('fim-taximetro').hidden && guardado('trajeto_final').taximetro === null);
+      q('trajeto-mostrar').checked = false; q('trajeto-mostrar').dispatchEvent(new Event('change'));
+      ok('recibo: desmarcar a caixa fica guardado na corrida', corrida().trajeto_no_recibo === false && trajetoParaORecibo() === '');
+      clicar('btn-gerar-recibo'); await espera(400);
+      q('valor').value = '50,00'; q('form-recibo').requestSubmit(); await espera(1200);
+      const semTrajeto = await listarRecibos();
+      ok('recibo: com a caixa desmarcada, sai sem o trajeto (o km medido fica)', semTrajeto.length === 1 && !('trajeto' in semTrajeto[0].dados) && !q('recibo').querySelector('.recibo-mapa')
+         && /^3,\d$/.test(semTrajeto[0].dados.km), JSON.stringify(semTrajeto[0] && semTrajeto[0].dados));
+      await limparRecibosLocais(); await limparLancamentosLocais();
+      // Corrida curta: sem as pontas nao sobra caminho.
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      clicar('btn-waze'); await espera(500);
+      andar(inicio, 20, 1);
+      await encerrarEEsperar();
+      ok('recibo: corrida curta nao tem trajeto para mostrar: sem caixa, e nada vai', q('trajeto-mostrar-linha').hidden && trajetoParaORecibo() === ''
+         && q('trajeto-aviso').textContent.startsWith('Corrida curta'), q('trajeto-aviso').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+
+      // ══ O banco do aparelho para de responder (o "Gerar recibo" que nao reagia no build 34, em 07/12/2026) ══
+      // No iPhone, depois de um tempo em segundo plano, o WebKit perde a ligacao com o IndexedDB e todo pedido falha.
+      const derrubarBanco = () => { indexedDB.open = () => { throw new DOMException('Connection to Indexed Database server lost. Refresh the page to try again', 'UnknownError'); }; };
+      const levantarBanco = () => { delete indexedDB.open; };
+      const errosAnotados = () => JSON.parse(localStorage.getItem('erros_recentes') || '[]');
+      sessionStorage.clear(); window.__recargas = 0; localStorage.removeItem('erros_recentes');
+      window.__ida = { lat: LAT, lng: LNG };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      digitar('fim-valor', '42,00');
+      derrubarBanco();
+      clicar('btn-gerar-recibo'); await espera(1300);
+      ok('banco fora do ar: o "Gerar recibo" do fim da corrida abre o formulario do mesmo jeito', !q('tela-emitir').hidden && q('destino').value === 'Aeroporto de Congonhas'
+         && q('valor').value === '42,00' && q('titulo-emitir').textContent === 'Recibo da corrida', `${q('tela-emitir').hidden} ${q('destino').value} ${q('valor').value}`);
+      ok('banco fora do ar: o app pede para recarregar a pagina, uma vez so, e marca a volta para a corrida', __recargas === 1 && sessionStorage.getItem('voltar_para_a_corrida') === '1', String(__recargas));
+      ok('banco fora do ar: o erro fica anotado no aparelho, sem nada da corrida', errosAnotados().some((x) => x.onde === 'banco' && x.msg.includes('Connection to Indexed Database server lost'))
+         && !/Congonhas|Paulista|42,00/.test(localStorage.getItem('erros_recentes')), localStorage.getItem('erros_recentes'));
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('banco fora do ar: guardar o recibo falha com aviso na tela, sem recarregar de novo e sem travar o botao', !q('erro-recibo').hidden && q('erro-recibo').textContent.includes('Feche o app, abra de novo')
+         && __recargas === 1 && emitindo === false && !!corrida() && !q('tela-emitir').hidden, `${q('erro-recibo').textContent} ${__recargas} ${emitindo}`);
+      // A pagina recarregou: o banco responde de novo, e a corrida esta la.
+      levantarBanco(); sessionStorage.removeItem('recarregou_em');
+      ok('depois de recarregar, o app volta para a corrida, com o valor que ele tinha digitado', retomarDepoisDeRecarregar() === true && sessionStorage.getItem('voltar_para_a_corrida') === null);
+      await espera(300);
+      ok('a corrida encerrada volta como estava', !q('tela-corrida').hidden && !q('corrida-fim').hidden && q('fim-valor').value === '42,00', `${q('tela-corrida').hidden} ${q('fim-valor').value}`);
+      ok('sem a marca da recarga, abrir o app nao joga ninguem na corrida', retomarDepoisDeRecarregar() === false);
+      clicar('btn-gerar-recibo'); await espera(500);
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('com o banco de volta, o recibo sai normalmente', (await listarRecibos()).length === 1 && !q('tela-recibo').hidden && !corrida(), String((await listarRecibos()).length));
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // Corrida sem origem (o GPS nao respondeu na saida): o formulario avisa o que falta, em vez de nao reagir.
+      inicio = corridaAntiga({ origem: '' });
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      digitar('fim-valor', '25,00');
+      clicar('btn-gerar-recibo'); await espera(500);
+      q('form-recibo').requestSubmit(); await espera(400);
+      ok('recibo da corrida sem origem: o toque diz o que falta e poe o campo em foco', !q('erro-recibo').hidden && q('erro-recibo').textContent === 'Preencha a origem para gerar o recibo.'
+         && document.activeElement === q('origem') && (await listarRecibos()).length === 0 && emitindo === false, q('erro-recibo').textContent);
+      digitar('origem', 'Rodoviária');
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('preenchida a origem, o mesmo toque gera o recibo', (await listarRecibos()).length === 1 && !q('tela-recibo').hidden && q('erro-recibo').hidden);
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // Recibo avulso pela metade: nunca recarrega (perderia o que ele digitou).
+      window.__recargas = 0; sessionStorage.clear();
+      irParaInicio(); await irParaEmitir(); await espera(100);
+      q('origem').value = 'Rodoviária'; q('destino').value = 'Centro'; q('valor').value = '20,00';
+      derrubarBanco();
+      ok('recibo avulso na tela: o app nao recarrega por conta propria', recuperarBanco() === false && __recargas === 0);
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('recibo avulso: guardar falha com aviso, e o que ele digitou continua na tela', !q('erro-recibo').hidden && q('origem').value === 'Rodoviária' && q('valor').value === '20,00' && __recargas === 0, q('erro-recibo').textContent);
+      levantarBanco();
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('recibo avulso: com o banco de volta, o mesmo toque gera o recibo', (await listarRecibos()).length === 1 && !q('tela-recibo').hidden);
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // Ao voltar do segundo plano, o banco e conferido antes de qualquer toque.
+      irParaInicio(); window.__recargas = 0; sessionStorage.clear();
+      ok('conferir o banco: respondendo, nada acontece', (await conferirBanco()) === true && __recargas === 0);
+      ok('voltar do segundo plano confere o banco', (__ouvintes.resume || []).some((fn) => String(fn).includes('conferirBanco')));
+      derrubarBanco();
+      ok('conferir o banco: fora do ar, pede para recarregar', (await conferirBanco()) === false && __recargas === 1);
+      ok('e nao pede de novo antes de um minuto (falha que nao passa nao vira pisca-pisca)', (await conferirBanco()) === false && __recargas === 1);
+      levantarBanco(); sessionStorage.clear();
+
+      // Um banco que nem responde: a abertura desiste no prazo.
+      window.PRAZO_DO_BANCO_MS = 150;
+      indexedDB.open = () => ({});
+      const desde = performance.now();
+      const desistiu = await abrirBanco().then(() => 'abriu', (e) => e.name);
+      ok('banco que nao responde: a abertura desiste no prazo, em vez de esperar para sempre', desistiu === 'TimeoutError' && performance.now() - desde < 2000, `${desistiu} ${Math.round(performance.now() - desde)} ms`);
+      delete indexedDB.open; delete window.PRAZO_DO_BANCO_MS;
+      ok('e o app volta a abrir o banco em seguida', !!(await abrirBanco().then((db) => { db.close(); return true; })));
+
+      // Um registro estragado nao pendura a lista de recibos (que e o que a tela do recibo le).
+      await salvarRecibo({ rid: 'SEMDATA0000001', dono: 'web-motorista', pendente: false, motorista: {}, dados: { origem: 'x', destino: 'y' } });
+      ok('recibo guardado sem data nao pendura a lista', (await Promise.race([todosOsRecibos().then((l) => l.length), espera(1500).then(() => -1)])) >= 1);
+      await limparRecibosLocais();
+
+      // O registro de erros: curto, sem repetir, e no texto do diagnostico.
+      localStorage.removeItem('erros_recentes');
+      anotarErro('teste', new TypeError('uma falha')); anotarErro('teste', new TypeError('uma falha')); anotarErro('outro', 'x'.repeat(500));
+      ok('erros iguais em seguida contam, em vez de encher a lista; mensagem longa e cortada', errosAnotados().length === 2 && errosAnotados()[1].vezes === 2
+         && errosAnotados()[1].msg === 'TypeError: uma falha' && errosAnotados()[0].msg.length === 180, JSON.stringify(errosAnotados()));
+      for (let i = 0; i < 30; i++) anotarErro('muitos', `erro ${i}`);
+      ok('a lista de erros guarda so os 15 ultimos', errosAnotados().length === 15 && errosAnotados()[0].msg === 'erro 29');
+      ok('o "Enviar diagnóstico" leva os erros recentes', textoDoDiagnosticoDoTrajeto().includes('Erros recentes do app:') && textoDoDiagnosticoDoTrajeto().includes('muitos · erro 29'));
+      localStorage.removeItem('erros_recentes');
+
+      // ── Flag desligada, com o plugin presente: o app e a 1.8 (mais a chegada pelo GPS) ──
+      window.TRAJETO_PROTOTIPO = false;
+      window.__ida = LONGE;
+      const saidasAteAqui = saidas.length;     // com a flag desligada, a sonda nao ve mais saida nenhuma
+      bg.chamadas.length = 0;
+      irParaInicio(); await abrirCorrida(); await espera(250);
+      digitar('corrida-destino', 'Rodoviária');
+      clicar('btn-waze'); await espera(400);
+      ok('flag desligada: o link do Waze segue sozinho (o app nao segura nem abre por conta propria)', saidas.length === saidasAteAqui && !!corrida() && !corrida().fim);
+      ok('flag desligada: o plugin de segundo plano nao recebe pedido nenhum', bg.chamadas.length === 0, bg.chamadas.join(','));
+      ok('flag desligada: sem estado de gravacao', q('trajeto-estado').hidden);
+      clicar('btn-encerrar'); await espera(400);
+      ok('flag desligada: sem cartao no fim da corrida', q('trajeto-cartao').hidden && !q('corrida-fim').hidden);
+      ok('flag desligada: sem chave nem linha de taximetro, e sem aviso de carro parado', q('taximetro').hidden && q('fim-taximetro').hidden && q('fim-parado').hidden && q('fim-valor').value === '');
+      await espera(500);
+      ok('flag desligada: a chegada pelo GPS funciona do mesmo jeito', q('fim-destino').value === AQUI && q('btn-fim-chegada').textContent === 'Usar o destino digitado', q('fim-destino').value);
+      clicar('btn-retomar'); await espera(300);
+      clicar('btn-encerrar'); await espera(300);
+      clicar('btn-sem-recibo'); await espera(300);
+      ok('flag desligada: encerrar, voltar e nao lancar sem tocar no plugin nem guardar nada', bg.chamadas.length === 0 && !guardado('trajeto') && !guardado('trajeto_final') && !corrida(), bg.chamadas.join(','));
+      await aoVoltarComTrajeto();
+      ok('flag desligada: voltar para o app nao toca no plugin', bg.chamadas.length === 0);
+    } catch (e) {
+      r.push(`FALHA trajeto: excecao: ${e && e.stack || e}`);
     }
     terminar(r);
     return;

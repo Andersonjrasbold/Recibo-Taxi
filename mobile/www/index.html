@@ -284,8 +284,10 @@
 </section>
 
 <!-- ── Corrida ─────────────────────────────────────────────────────────── -->
-<!-- O app nao mede a corrida: quem mede e cobra e o taximetro. Aqui ficam a
-     origem, o destino, a hora de saida e uma estimativa para conferir. -->
+<!-- Origem, destino, hora de saida e uma estimativa para conferir. Com o GPS
+     em segundo plano ligado (flag TRAJETO_PROTOTIPO), tambem o caminho feito
+     e, se o motorista ligar, o valor pelo taximetro do app. Onde o taximetro
+     do carro e obrigatorio, quem mede e cobra e ele: o app so sugere. -->
 <section id="tela-corrida" class="tela" hidden>
   <div class="cabecalho-tela">
     <h1 id="titulo-corrida">Nova corrida</h1>
@@ -297,6 +299,9 @@
     <!-- No alto: o motorista volta do Waze no fim da corrida, e e isto que
          ele procura. Embaixo, num celular pequeno, ficaria fora da tela. -->
     <button type="button" id="btn-encerrar" class="primario botao-encerrar" hidden>Encerrar corrida</button>
+    <!-- PROTÓTIPO do trajeto (flag TRAJETO_PROTOTIPO): se o GPS esta gravando
+         o caminho ou por que nao esta. Com a flag desligada, nunca aparece. -->
+    <p id="trajeto-estado" class="dica dica-neutra" role="status" hidden></p>
 
     <label for="corrida-origem">Origem</label>
     <div class="campo-com-botao">
@@ -324,6 +329,26 @@
         <button type="button" id="bandeira-1" class="bandeira" role="radio" aria-checked="true">Bandeira 1</button>
         <button type="button" id="bandeira-2" class="bandeira" role="radio" aria-checked="false">Bandeira 2</button>
       </div>
+      <!-- Taximetro do app (so com a flag TRAJETO_PROTOTIPO; sem ela, nunca
+           aparece). Ligado, o valor da corrida e calculado pelo caminho e pelo
+           tempo que o GPS gravou, com a tarifa e a bandeira daqui. A chave
+           lembra a ultima escolha e pode mudar no meio da corrida. -->
+      <div id="taximetro" class="taximetro" hidden>
+        <div class="taximetro-linha">
+          <span id="taximetro-rotulo" class="taximetro-rotulo">Taxímetro pelo GPS</span>
+          <button type="button" id="taximetro-chave" class="chave" role="switch" aria-checked="false"
+                  aria-labelledby="taximetro-rotulo"><span class="chave-bola" aria-hidden="true"></span></button>
+        </div>
+        <div id="taximetro-visor" class="taximetro-visor" role="status" hidden>
+          <span class="resultado-rotulo">Valor até agora</span>
+          <strong id="taximetro-valor"></strong>
+          <small id="taximetro-detalhe"></small>
+        </div>
+        <p id="taximetro-nota" class="ajuda taximetro-nota">
+          Calcula o valor pelo caminho e pelo tempo da corrida, com a sua tarifa.
+          Não é taxímetro aferido: onde o do carro é obrigatório, vale o dele.
+        </p>
+      </div>
       <button type="button" id="btn-estimar" class="secundario">Estimar valor</button>
       <div id="resultado-estimativa" class="resultado-estimativa" hidden>
         <span class="resultado-rotulo">Estimativa</span>
@@ -335,7 +360,7 @@
       </div>
       <p id="aviso-estimativa" class="dica" hidden></p>
       <p class="ajuda estimativa-nota">
-        É só uma referência: quem define o valor é o taxímetro.
+        A estimativa é só uma referência, calculada pela rota do mapa.
         <button type="button" id="btn-editar-tarifa" class="texto">Editar tarifa</button>
       </p>
     </div>
@@ -355,11 +380,29 @@
        por cima dos botoes. -->
   <div id="corrida-fim" hidden>
     <div id="fim-resumo" class="aviso"></div>
+    <!-- Corrida esquecida aberta (so com o caminho gravado): o carro parou
+         faz tempo, e a chegada do recibo sairia com a hora do toque. -->
+    <p id="fim-parado" class="dica dica-neutra" hidden>
+      <span id="fim-parado-texto"></span>
+      <button type="button" id="btn-fim-parado" class="texto"></button>
+    </p>
+    <!-- Onde a corrida terminou de verdade. Nasce com o destino digitado; ao
+         encerrar, o app olha o GPS: se parou longe do destino (a corrida
+         acabou no meio do caminho), troca pelo endereco de onde parou. O
+         motorista corrige ou volta atras com um toque. E o que sai no recibo. -->
+    <label for="fim-destino">Chegada (sai no recibo)</label>
+    <input type="text" id="fim-destino" maxlength="200" autocomplete="off" autocorrect="off">
+    <p id="fim-chegada" class="dica dica-neutra" hidden>
+      <span id="fim-chegada-texto"></span>
+      <button type="button" id="btn-fim-chegada" class="texto" hidden></button>
+    </p>
     <label for="fim-valor">Quanto cobrou? (<span class="simbolo-moeda">R$</span>)</label>
     <input type="text" id="fim-valor" class="campo-valor campo-valor-fim" inputmode="decimal"
            autocomplete="off" placeholder="0,00">
     <!-- Logo abaixo do campo: com o teclado aberto, e o que fica a vista. -->
     <p id="erro-fim" class="erro erro-campo" role="alert" hidden></p>
+    <!-- Com o taximetro do app ligado: de onde saiu o valor que veio no campo. -->
+    <p id="fim-taximetro" class="dica dica-neutra" hidden></p>
     <p id="fim-estimativa" class="dica dica-neutra" hidden></p>
     <label for="fim-forma">Pagamento</label>
     <select id="fim-forma">
@@ -372,6 +415,36 @@
     <button type="button" id="btn-lancar-corrida" class="secundario fim-lancar">Só lançar no caixa</button>
     <button type="button" id="btn-sem-recibo" class="texto texto-alvo fim-texto">Não lançar</button>
     <button type="button" id="btn-retomar" class="texto texto-alvo fim-texto">Voltar para a corrida</button>
+
+    <!-- Trajeto da corrida (flag TRAJETO_PROTOTIPO): o caminho que o GPS
+         gravou. O desenho mostrado ja e o que sai no recibo, sem as pontas;
+         a caixa decide se ele vai. Embaixo dos botoes de proposito: o
+         motorista decide a corrida primeiro. Os numeros do GPS ficam
+         recolhidos, para o teste interno. Com a flag desligada, nunca aparece. -->
+    <section id="trajeto-cartao" class="trajeto-cartao" aria-labelledby="trajeto-titulo" hidden>
+      <h2 id="trajeto-titulo">Trajeto da corrida</h2>
+      <p id="trajeto-aviso" class="trajeto-aviso" hidden></p>
+      <!-- O "hidden" fica na div: num <svg> a propriedade hidden do JavaScript
+           nao mexe no atributo, e o desenho nunca apareceria. -->
+      <div id="trajeto-quadro" class="trajeto-quadro" hidden>
+        <svg id="trajeto-desenho" viewBox="0 0 320 180" role="img" aria-label="Desenho do caminho gravado pelo GPS">
+          <path id="trajeto-linha" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle id="trajeto-saida" r="5"/>
+          <rect id="trajeto-chegada" width="10" height="10" rx="2"/>
+        </svg>
+      </div>
+      <label id="trajeto-mostrar-linha" class="logo-caixa trajeto-caixa" hidden>
+        <input type="checkbox" id="trajeto-mostrar" checked>
+        <span>Mostrar o trajeto no recibo</span>
+      </label>
+      <p class="ajuda trajeto-nota">O desenho tira um trecho de cada ponta, para não mostrar a porta de onde o passageiro saiu nem a de onde chegou. Sem a caixa marcada, o caminho não sai do aparelho.</p>
+      <details id="trajeto-diagnostico" class="trajeto-diagnostico">
+        <summary>Números do GPS (teste interno)</summary>
+        <dl id="trajeto-numeros" class="trajeto-numeros"></dl>
+        <button type="button" id="btn-trajeto-inteiro" class="texto texto-alvo" aria-pressed="false" hidden>Ver o traço inteiro</button>
+        <button type="button" id="btn-trajeto-enviar" class="secundario" hidden>Enviar diagnóstico</button>
+      </details>
+    </section>
   </div>
 </section>
 
@@ -384,8 +457,8 @@
     <button id="btn-fechar-tarifa" class="texto">Voltar</button>
   </div>
   <p class="ajuda">
-    Use os valores da tabela oficial da sua cidade. Eles servem só para a
-    estimativa e ficam guardados neste aparelho.
+    Use os valores da tabela oficial da sua cidade. Eles servem para a
+    estimativa e para o taxímetro do app, e ficam guardados neste aparelho.
   </p>
   <form id="form-tarifa" novalidate>
     <div class="linha">
@@ -419,7 +492,10 @@
 
   <div id="aviso-fila" class="aviso" hidden></div>
 
-  <form id="form-recibo">
+  <!-- novalidate: os campos obrigatorios sao conferidos pelo app.js, com aviso
+       na tela. A conferencia do navegador barrava o envio sem dizer nada quando
+       o campo vazio estava fora da vista. -->
+  <form id="form-recibo" novalidate>
     <!-- Os tres campos do passageiro vem primeiro: e o que o motorista pergunta
          com o passageiro ainda no carro. Data e hora ja nascem preenchidas, e
          origem, destino e valor ele sabe de cor. -->
@@ -1080,6 +1156,7 @@
 <!-- As contas do caixa (receitas e despesas), sem tela: o app.js usa o
      window.Caixa, e o teste mobile/testes/caixa.mjs roda o mesmo arquivo no Node. -->
 <script src="caixa.js"></script>
+<script src="trajeto.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

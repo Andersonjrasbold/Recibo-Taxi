@@ -492,7 +492,10 @@
 
   <div id="aviso-fila" class="aviso" hidden></div>
 
-  <form id="form-recibo">
+  <!-- novalidate: os campos obrigatorios sao conferidos pelo app.js, com aviso
+       na tela. A conferencia do navegador barrava o envio sem dizer nada quando
+       o campo vazio estava fora da vista. -->
+  <form id="form-recibo" novalidate>
     <!-- Os tres campos do passageiro vem primeiro: e o que o motorista pergunta
          com o passageiro ainda no carro. Data e hora ja nascem preenchidas, e
          origem, destino e valor ele sabe de cor. -->

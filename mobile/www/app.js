@@ -51,9 +51,29 @@ const Guardado = {
 // Versao 2 (app 1.8): a loja dos lancamentos do caixa. Versao 3 (app 1.9): a
 // dos logos do motorista. Versao 4 (app 1.9): a dos mapas de ruas do trajeto.
 // Quem vem de uma anterior ganha a loja nova e fica com o resto como estava.
-function abrirBanco() {
+//
+// O banco do aparelho pode parar de responder. No iPhone e uma falha conhecida
+// do WebKit: depois de um tempo com o app em segundo plano (a corrida inteira,
+// com o Waze na frente), a pagina perde a ligacao com o IndexedDB ("Connection
+// to Indexed Database server lost. Refresh the page to try again") e todo
+// pedido falha, ou nem responde, ate a pagina recarregar. Foi o "Gerar recibo"
+// que nao reagia no build 34 (07/12/2026). Por isso:
+//   * cada abertura tem prazo e uma segunda tentativa;
+//   * nenhuma tela espera pelo banco para abrir (ver irParaEmitir);
+//   * quando o banco falha de vez, o app recarrega a pagina sozinho, se nao ha
+//     nada digitado a perder (ver recuperarBanco). A corrida, o valor e a
+//     chegada vivem no localStorage e voltam como estavam.
+// (O teste encurta o prazo por window.PRAZO_DO_BANCO_MS.)
+const prazoDoBanco = () => window.PRAZO_DO_BANCO_MS || 5000;
+
+function abrirBancoUmaVez() {
   return new Promise((ok, falha) => {
-    const req = indexedDB.open('recibo-taxi', 4);
+    let decidido = false;
+    let prazo = null;
+    const decidir = (fn, valor) => { if (decidido) return; decidido = true; clearTimeout(prazo); fn(valor); };
+    let req;
+    try { req = indexedDB.open('recibo-taxi', 4); } catch (e) { falha(e); return; }
+    prazo = setTimeout(() => decidir(falha, new DOMException('O banco do aparelho não respondeu', 'TimeoutError')), prazoDoBanco());
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('recibos')) {
@@ -76,15 +96,113 @@ function abrirBanco() {
     };
     req.onsuccess = () => {
       const db = req.result;
+      // Chegou depois do prazo: ninguem mais espera por esta conexao.
+      if (decidido) { db.close(); return; }
       // Cada chamada abre uma conexao, que fecha quando a transacao dela acaba
       // (ver transacao). A que ainda estiver aberta (uma leitura em voo) fecha
       // aqui quando alguem pede a subida de versao (ou o deleteDatabase dos
       // testes): sem isto, a subida esperaria por ela para sempre.
       db.onversionchange = () => db.close();
-      ok(db);
+      decidir(ok, db);
     };
-    req.onerror = () => falha(req.error);
+    req.onerror = () => decidir(falha, req.error || new DOMException('Falha ao abrir o banco do aparelho', 'UnknownError'));
   });
+}
+
+let bancoFalhando = false;    // a ultima abertura falhou nas duas tentativas
+
+async function abrirBanco() {
+  try {
+    const db = await abrirBancoUmaVez();
+    bancoFalhando = false;
+    return db;
+  } catch (primeira) {
+    // Uma segunda vez, logo depois: a falha de um instante (o sistema ocupado
+    // ao voltar do segundo plano) nao pode derrubar o recibo.
+    await new Promise((ok) => { setTimeout(ok, 250); });
+    try {
+      const db = await abrirBancoUmaVez();
+      bancoFalhando = false;
+      return db;
+    } catch (segunda) {
+      bancoFalhando = true;
+      anotarErro('banco', segunda);
+      throw segunda;
+    }
+  }
+}
+
+// Os ultimos erros do app, so neste aparelho: sem isto, uma falha em corrida
+// de verdade nao deixa rastro nenhum (o botao so "nao funciona"). Vao no texto
+// do "Enviar diagnóstico". So a mensagem tecnica do erro: nada do motorista,
+// do passageiro ou da corrida.
+function anotarErro(onde, erro) {
+  try {
+    const nome = erro && erro.name ? `${erro.name}: ` : '';
+    const texto = `${nome}${(erro && erro.message) || erro || 'erro'}`.slice(0, 180);
+    const lista = (Guardado.get('erros_recentes') || []).filter((x) => x && typeof x.msg === 'string');
+    // O mesmo erro em seguida (um botao tocado dez vezes) conta, nao enche a lista.
+    if (lista[0] && lista[0].msg === texto && lista[0].onde === onde) lista[0] = { ...lista[0], t: new Date().toISOString(), vezes: (lista[0].vezes || 1) + 1 };
+    else lista.unshift({ t: new Date().toISOString(), onde: String(onde).slice(0, 40), msg: texto });
+    Guardado.set('erros_recentes', lista.slice(0, 15));
+  } catch { /* o registro nunca atrapalha o app */ }
+}
+window.addEventListener('error', (ev) => { anotarErro('erro', ev.error || ev.message); });
+window.addEventListener('unhandledrejection', (ev) => { anotarErro('promessa', ev.reason); });
+
+// O banco parou de responder: recarregar a pagina e o que o proprio WebKit
+// manda fazer. So quando nao ha nada digitado a perder (o recibo avulso pela
+// metade, um lancamento do caixa, o cadastro), e no maximo uma vez por minuto,
+// para uma falha que nao passa nao virar um pisca-pisca. Devolve true se vai
+// recarregar.
+function podeRecarregar() {
+  const aVista = (id) => $(id) && !$(id).hidden;
+  if (['tela-inicio', 'tela-corrida', 'tela-recibo', 'tela-historico', 'tela-caixa', 'tela-caixa-mes'].some(aVista)) return true;
+  // O recibo que veio da corrida se refaz com um toque: os dados estao na corrida guardada.
+  return aVista('tela-emitir') && reciboDaCorrida && !!corridaAtual();
+}
+
+function recuperarBanco() {
+  let ultima = 0;
+  try { ultima = Number(sessionStorage.getItem('recarregou_em')) || 0; } catch { /* sem sessionStorage, nao recarrega */ return false; }
+  if (Date.now() - ultima < 60000 || !podeRecarregar()) return false;
+  try {
+    sessionStorage.setItem('recarregou_em', String(Date.now()));
+    // Com corrida guardada, a pagina nova volta direto para ela.
+    if (corridaAtual()) sessionStorage.setItem('voltar_para_a_corrida', '1');
+  } catch { return false; }
+  anotarErro('banco', 'pagina recarregada para recuperar o banco do aparelho');
+  recarregarPagina();
+  return true;
+}
+// A parte, para o teste trocar: recarregar de verdade acabaria com a sonda.
+function recarregarPagina() { window.location.reload(); }
+
+// A pagina foi recarregada para recuperar o banco no meio de uma corrida:
+// volta para ela, que e onde o motorista estava. true se voltou.
+function retomarDepoisDeRecarregar() {
+  let voltar = false;
+  try {
+    voltar = sessionStorage.getItem('voltar_para_a_corrida') === '1';
+    sessionStorage.removeItem('voltar_para_a_corrida');
+  } catch { /* sem sessionStorage */ }
+  if (!voltar || !corridaAtual()) return false;
+  vitrineCheiaNestaAbertura = true;     // os planos em tela cheia nao entram por cima da corrida
+  abrirCorrida();
+  return true;
+}
+
+// Ao voltar do segundo plano, confere se o banco responde ANTES de o motorista
+// tocar em qualquer coisa. Se nao responde, recupera.
+async function conferirBanco() {
+  try {
+    const db = await abrirBanco();
+    db.close();
+    return true;
+  } catch {
+    recuperarBanco();
+    return false;
+  }
 }
 
 // A transacao de cada operacao, numa conexao que fecha quando ela acaba (bem
@@ -117,7 +235,9 @@ async function todosOsRecibos() {
   const db = await abrirBanco();
   return new Promise((ok, falha) => {
     const req = transacao(db, 'recibos', 'readonly').objectStore('recibos').getAll();
-    req.onsuccess = () => ok(req.result.sort((a, b) => b.criado_em.localeCompare(a.criado_em)));
+    // Um erro dentro deste ouvinte deixaria a promessa sem resposta para sempre:
+    // o registro sem data (nao deveria existir) vai para o fim, sem derrubar a lista.
+    req.onsuccess = () => ok((req.result || []).sort((a, b) => String(b.criado_em || '').localeCompare(String(a.criado_em || ''))));
     req.onerror = () => falha(req.error);
   });
 }
@@ -2070,6 +2190,17 @@ $('form-recibo').addEventListener('submit', async (ev) => {
   if (emitindo) return;
   const erroRecibo = $('erro-recibo');
   erroRecibo.hidden = true;
+  // Os campos obrigatorios, com aviso na tela e o campo a vista. Antes, quem
+  // barrava era o proprio navegador (required), e com o campo vazio fora da
+  // vista (a origem de uma corrida em que o GPS nao respondeu na saida) o
+  // botao simplesmente nao reagia.
+  const vazio = [['data', 'a data'], ['origem', 'a origem'], ['destino', 'o destino']].find(([id]) => !$(id).value.trim());
+  if (vazio) {
+    erroRecibo.textContent = `Preencha ${vazio[1]} para gerar o recibo.`;
+    erroRecibo.hidden = false;
+    $(vazio[0]).focus();
+    return;
+  }
   const km = kmNormalizado($('km').value);
   if (km === null) {
     erroRecibo.textContent = 'Km rodado: só o número, ex.: 12,4. Ou deixe em branco.';
@@ -2143,7 +2274,12 @@ $('form-recibo').addEventListener('submit', async (ev) => {
     try {
       await salvarRecibo(recibo);        // primeiro guarda, depois tenta enviar
     } catch (e) {
-      erroRecibo.textContent = 'Não foi possível guardar o recibo no aparelho. Tente de novo.';
+      anotarErro('guardar-recibo', e);
+      // No recibo da corrida, recarregar resolve e nao perde nada: a corrida
+      // encerrada volta no inicio, com o valor e a chegada. No avulso, fica o
+      // aviso, com o que ele digitou na tela.
+      if (recuperarBanco()) return;
+      erroRecibo.textContent = 'Não foi possível guardar o recibo no aparelho. Feche o app, abra de novo e tente outra vez.';
       erroRecibo.hidden = false;
       return;
     }
@@ -3258,9 +3394,15 @@ async function irParaEmitir({ comHoraDeAgora = true, daCorrida = null } = {}) {
     if (reciboDaCorrida) limparCorridaDoFormulario();
     if (comHoraDeAgora) preencherDataEHora();
   }
-  await atualizarSugestoesDeLocal();   // aprende o local que acabou de ser usado
-  await atualizarAvisoFila();
+  // A tela abre primeiro. A lista de locais e o aviso da fila leem o banco do
+  // aparelho, que pode falhar ou demorar (ver abrirBanco): antes, eram
+  // esperados ANTES de trocar de tela, e com o banco fora do ar o "Gerar
+  // recibo" do fim da corrida simplesmente nao reagia, sem mensagem nenhuma.
   mostrar('tela-emitir');
+  try { await atualizarSugestoesDeLocal(); } catch (e) { anotarErro('sugestoes', e); }   // aprende o local que acabou de ser usado
+  try { await atualizarAvisoFila(); } catch (e) { anotarErro('aviso-fila', e); }
+  // O banco nao respondeu: melhor recuperar agora do que na hora de guardar o recibo.
+  if (bancoFalhando) recuperarBanco();
 }
 
 // O valor e o que ele digitou no "Quanto cobrou?" do fim da corrida, ou
@@ -5402,7 +5544,10 @@ $('btn-gerar-recibo').addEventListener('click', () => {
   const c = guardarFimDaCorrida() || corridaAtual();
   if (!c) { irParaInicio(); return; }
   vibrar('LIGHT');
-  irParaEmitir({ daCorrida: c });
+  irParaEmitir({ daCorrida: c }).catch((e) => {
+    anotarErro('gerar-recibo', e);
+    erroNoFim('Não deu para abrir o recibo. Toque em "Gerar recibo" de novo.');
+  });
 });
 
 // ── Fim da corrida: "Quanto cobrou?" ───────────────────────────────────────
@@ -5978,7 +6123,12 @@ function textoDoDiagnosticoDoTrajeto() {
     return [cabeca, ...linhasDoTrajeto(s).map(([rotulo, valor]) => `  ${rotulo}: ${valor}`)].join('\n');
   };
   const lista = Guardado.get('trajeto_historico') || [];
-  return ['Recibo Táxi · trajeto pelo GPS (teste interno)', ...lista.slice(0, 10).map(uma)].join('\n\n');
+  const erros = (Guardado.get('erros_recentes') || []).map((x) => {
+    const quando = agoraLocal(new Date(x.t));
+    return `  ${quando.data.split('-').reverse().slice(0, 2).join('/')} ${quando.hora} · ${x.onde}${x.vezes ? ` (${x.vezes}x)` : ''} · ${x.msg}`;
+  });
+  return ['Recibo Táxi · trajeto pelo GPS (teste interno)', ...lista.slice(0, 10).map(uma),
+    ...(erros.length ? [['Erros recentes do app:', ...erros].join('\n')] : [])].join('\n\n');
 }
 
 // Marcada de saida (maquete aprovada em 01/12/2026). Desmarcada, o recibo sai
@@ -6030,6 +6180,8 @@ async function aoVoltarComTrajeto() {
   if (g.gravando() !== c.inicio) await gravarTrajeto({ retomada: true, pedir: false });
 }
 if (P().App) P().App.addListener('resume', () => { aoVoltarComTrajeto(); });
+// O banco do aparelho e conferido a cada volta do segundo plano (ver abrirBanco).
+if (P().App) P().App.addListener('resume', () => { conferirBanco(); });
 setTimeout(aoVoltarComTrajeto, 0);
 
 // ── Taxímetro do app ───────────────────────────────────────────────────────
@@ -6499,6 +6651,7 @@ async function iniciar() {
   if (!token()) { mostrar('tela-login'); return; }
   const inicioDesde = performance.now();   // a tela cheia da abertura so cobre quem ainda nao tocou em nada
   irParaInicio();
+  retomarDepoisDeRecarregar();
   // Antes de qualquer envio: recibos de antes desta versao ganham o dono, com
   // ou sem sinal, para a fila deste motorista nao se misturar com a de outro.
   // Se o banco local falhar, o app segue (a corrida ja vive sem ele).

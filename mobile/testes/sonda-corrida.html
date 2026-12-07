@@ -259,6 +259,10 @@ document.addEventListener('click', (e) => {
 });
 
 window.addEventListener('load', async () => {
+  // O app recarrega a pagina quando o banco do aparelho para de responder
+  // (recuperarBanco). Aqui isso acabaria com a sonda: so conta os pedidos.
+  window.__recargas = 0;
+  recarregarPagina = () => { window.__recargas++; };
   const q = (id) => document.getElementById(id);
   const espera = (ms) => new Promise((ok) => setTimeout(ok, ms));
   const digitar = (id, v) => { q(id).value = v; q(id).dispatchEvent(new Event('input')); };
@@ -4380,6 +4384,98 @@ window.addEventListener('load', async () => {
       ok('recibo: corrida curta nao tem trajeto para mostrar: sem caixa, e nada vai', q('trajeto-mostrar-linha').hidden && trajetoParaORecibo() === ''
          && q('trajeto-aviso').textContent.startsWith('Corrida curta'), q('trajeto-aviso').textContent);
       clicar('btn-sem-recibo'); await espera(300);
+
+      // ══ O banco do aparelho para de responder (o "Gerar recibo" que nao reagia no build 34, em 07/12/2026) ══
+      // No iPhone, depois de um tempo em segundo plano, o WebKit perde a ligacao com o IndexedDB e todo pedido falha.
+      const derrubarBanco = () => { indexedDB.open = () => { throw new DOMException('Connection to Indexed Database server lost. Refresh the page to try again', 'UnknownError'); }; };
+      const levantarBanco = () => { delete indexedDB.open; };
+      const errosAnotados = () => JSON.parse(localStorage.getItem('erros_recentes') || '[]');
+      sessionStorage.clear(); window.__recargas = 0; localStorage.removeItem('erros_recentes');
+      window.__ida = { lat: LAT, lng: LNG };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      digitar('fim-valor', '42,00');
+      derrubarBanco();
+      clicar('btn-gerar-recibo'); await espera(1300);
+      ok('banco fora do ar: o "Gerar recibo" do fim da corrida abre o formulario do mesmo jeito', !q('tela-emitir').hidden && q('destino').value === 'Aeroporto de Congonhas'
+         && q('valor').value === '42,00' && q('titulo-emitir').textContent === 'Recibo da corrida', `${q('tela-emitir').hidden} ${q('destino').value} ${q('valor').value}`);
+      ok('banco fora do ar: o app pede para recarregar a pagina, uma vez so, e marca a volta para a corrida', __recargas === 1 && sessionStorage.getItem('voltar_para_a_corrida') === '1', String(__recargas));
+      ok('banco fora do ar: o erro fica anotado no aparelho, sem nada da corrida', errosAnotados().some((x) => x.onde === 'banco' && x.msg.includes('Connection to Indexed Database server lost'))
+         && !/Congonhas|Paulista|42,00/.test(localStorage.getItem('erros_recentes')), localStorage.getItem('erros_recentes'));
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('banco fora do ar: guardar o recibo falha com aviso na tela, sem recarregar de novo e sem travar o botao', !q('erro-recibo').hidden && q('erro-recibo').textContent.includes('Feche o app, abra de novo')
+         && __recargas === 1 && emitindo === false && !!corrida() && !q('tela-emitir').hidden, `${q('erro-recibo').textContent} ${__recargas} ${emitindo}`);
+      // A pagina recarregou: o banco responde de novo, e a corrida esta la.
+      levantarBanco(); sessionStorage.removeItem('recarregou_em');
+      ok('depois de recarregar, o app volta para a corrida, com o valor que ele tinha digitado', retomarDepoisDeRecarregar() === true && sessionStorage.getItem('voltar_para_a_corrida') === null);
+      await espera(300);
+      ok('a corrida encerrada volta como estava', !q('tela-corrida').hidden && !q('corrida-fim').hidden && q('fim-valor').value === '42,00', `${q('tela-corrida').hidden} ${q('fim-valor').value}`);
+      ok('sem a marca da recarga, abrir o app nao joga ninguem na corrida', retomarDepoisDeRecarregar() === false);
+      clicar('btn-gerar-recibo'); await espera(500);
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('com o banco de volta, o recibo sai normalmente', (await listarRecibos()).length === 1 && !q('tela-recibo').hidden && !corrida(), String((await listarRecibos()).length));
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // Corrida sem origem (o GPS nao respondeu na saida): o formulario avisa o que falta, em vez de nao reagir.
+      inicio = corridaAntiga({ origem: '' });
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      digitar('fim-valor', '25,00');
+      clicar('btn-gerar-recibo'); await espera(500);
+      q('form-recibo').requestSubmit(); await espera(400);
+      ok('recibo da corrida sem origem: o toque diz o que falta e poe o campo em foco', !q('erro-recibo').hidden && q('erro-recibo').textContent === 'Preencha a origem para gerar o recibo.'
+         && document.activeElement === q('origem') && (await listarRecibos()).length === 0 && emitindo === false, q('erro-recibo').textContent);
+      digitar('origem', 'Rodoviária');
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('preenchida a origem, o mesmo toque gera o recibo', (await listarRecibos()).length === 1 && !q('tela-recibo').hidden && q('erro-recibo').hidden);
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // Recibo avulso pela metade: nunca recarrega (perderia o que ele digitou).
+      window.__recargas = 0; sessionStorage.clear();
+      irParaInicio(); await irParaEmitir(); await espera(100);
+      q('origem').value = 'Rodoviária'; q('destino').value = 'Centro'; q('valor').value = '20,00';
+      derrubarBanco();
+      ok('recibo avulso na tela: o app nao recarrega por conta propria', recuperarBanco() === false && __recargas === 0);
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('recibo avulso: guardar falha com aviso, e o que ele digitou continua na tela', !q('erro-recibo').hidden && q('origem').value === 'Rodoviária' && q('valor').value === '20,00' && __recargas === 0, q('erro-recibo').textContent);
+      levantarBanco();
+      q('form-recibo').requestSubmit(); await espera(1300);
+      ok('recibo avulso: com o banco de volta, o mesmo toque gera o recibo', (await listarRecibos()).length === 1 && !q('tela-recibo').hidden);
+      await limparRecibosLocais(); await limparLancamentosLocais();
+
+      // Ao voltar do segundo plano, o banco e conferido antes de qualquer toque.
+      irParaInicio(); window.__recargas = 0; sessionStorage.clear();
+      ok('conferir o banco: respondendo, nada acontece', (await conferirBanco()) === true && __recargas === 0);
+      ok('voltar do segundo plano confere o banco', (__ouvintes.resume || []).some((fn) => String(fn).includes('conferirBanco')));
+      derrubarBanco();
+      ok('conferir o banco: fora do ar, pede para recarregar', (await conferirBanco()) === false && __recargas === 1);
+      ok('e nao pede de novo antes de um minuto (falha que nao passa nao vira pisca-pisca)', (await conferirBanco()) === false && __recargas === 1);
+      levantarBanco(); sessionStorage.clear();
+
+      // Um banco que nem responde: a abertura desiste no prazo.
+      window.PRAZO_DO_BANCO_MS = 150;
+      indexedDB.open = () => ({});
+      const desde = performance.now();
+      const desistiu = await abrirBanco().then(() => 'abriu', (e) => e.name);
+      ok('banco que nao responde: a abertura desiste no prazo, em vez de esperar para sempre', desistiu === 'TimeoutError' && performance.now() - desde < 2000, `${desistiu} ${Math.round(performance.now() - desde)} ms`);
+      delete indexedDB.open; delete window.PRAZO_DO_BANCO_MS;
+      ok('e o app volta a abrir o banco em seguida', !!(await abrirBanco().then((db) => { db.close(); return true; })));
+
+      // Um registro estragado nao pendura a lista de recibos (que e o que a tela do recibo le).
+      await salvarRecibo({ rid: 'SEMDATA0000001', dono: 'web-motorista', pendente: false, motorista: {}, dados: { origem: 'x', destino: 'y' } });
+      ok('recibo guardado sem data nao pendura a lista', (await Promise.race([todosOsRecibos().then((l) => l.length), espera(1500).then(() => -1)])) >= 1);
+      await limparRecibosLocais();
+
+      // O registro de erros: curto, sem repetir, e no texto do diagnostico.
+      localStorage.removeItem('erros_recentes');
+      anotarErro('teste', new TypeError('uma falha')); anotarErro('teste', new TypeError('uma falha')); anotarErro('outro', 'x'.repeat(500));
+      ok('erros iguais em seguida contam, em vez de encher a lista; mensagem longa e cortada', errosAnotados().length === 2 && errosAnotados()[1].vezes === 2
+         && errosAnotados()[1].msg === 'TypeError: uma falha' && errosAnotados()[0].msg.length === 180, JSON.stringify(errosAnotados()));
+      for (let i = 0; i < 30; i++) anotarErro('muitos', `erro ${i}`);
+      ok('a lista de erros guarda so os 15 ultimos', errosAnotados().length === 15 && errosAnotados()[0].msg === 'erro 29');
+      ok('o "Enviar diagnóstico" leva os erros recentes', textoDoDiagnosticoDoTrajeto().includes('Erros recentes do app:') && textoDoDiagnosticoDoTrajeto().includes('muitos · erro 29'));
+      localStorage.removeItem('erros_recentes');
 
       // ── Flag desligada, com o plugin presente: o app e a 1.8 (mais a chegada pelo GPS) ──
       window.TRAJETO_PROTOTIPO = false;

@@ -238,6 +238,18 @@ Três coisas, pedidas em 03/12/2026 depois do teste do build 32:
    é o que o motorista confirma. Corrida esquecida aberta: se o carro parou há
    mais de 10 minutos, o fim oferece "Encerrar às HH:MM".
 
+**Banco do aparelho fora do ar (build 35).** No iPhone, depois de um tempo em
+segundo plano (a corrida inteira, com o Waze na frente), o WebKit pode perder a
+ligação com o IndexedDB: todo pedido falha até a página recarregar. No build 34
+isso fez o "Gerar recibo" do fim da corrida não reagir, sem mensagem (a tela só
+abria depois de ler o banco). Agora: cada abertura do banco tem prazo de 5 s e
+uma segunda tentativa; a tela do recibo abre antes de ler o banco; ao voltar do
+segundo plano o banco é conferido (`conferirBanco`) e, se não responde, a
+página recarrega sozinha quando não há nada digitado a perder
+(`recuperarBanco`, no máximo uma vez por minuto) e volta para a corrida; e os
+últimos erros ficam anotados no aparelho (`erros_recentes`) e vão no "Enviar
+diagnóstico".
+
 A flag continua **desligada** no repositório. Antes de ligar num build de
 loja: Política e Termos (o caminho gravado, o traço no servidor, o taxímetro),
 fichas de privacidade das duas lojas (localização precisa) e a declaração de

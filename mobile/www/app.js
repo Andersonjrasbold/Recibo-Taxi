@@ -1319,7 +1319,8 @@ function paradaDoRecibo(classe, rotulo, hora, onde) {
 // '' sem trajeto.
 function mapaDoRecibo(d) {
   const T = window.Trajeto;
-  const forma = T && d ? T.paraSvg(T.doRecibo(d.trajeto), { largura: 320, altura: 170, margem: 18 }) : null;
+  // Os 18 de baixo sao da barra de escala: o traco e as marcas nao descem ate la.
+  const forma = T && d ? T.paraSvg(T.doRecibo(d.trajeto), { largura: 320, altura: 152, margem: 18 }) : null;
   if (!forma) return '';
   const escala = T.escalaDoDesenho(forma.metrosPorPixel);
   const [x0, y0] = forma.inicio, [x1, y1] = forma.fim;
@@ -6016,10 +6017,12 @@ function linhaDoTaximetro(c) {
 // Rua e numero primeiro: e o que a empresa do passageiro espera ler no recibo.
 function enderecoLegivel(a) {
   const rua = [a.thoroughfare, a.subThoroughfare].filter(Boolean).join(', ');
-  const bairro = a.subLocality || '';
+  // Rua sem bairro (rodovia, estrada): vai a cidade, senao o recibo diz so
+  // "BR277" (o primeiro recibo de verdade com a chegada pelo GPS, em 04/12/2026).
+  const bairro = a.subLocality || a.locality || '';
   const texto = rua
     ? (bairro ? `${rua} - ${bairro}` : rua)
-    : ((a.areasOfInterest || [])[0] || bairro || a.locality || '');
+    : ((a.areasOfInterest || [])[0] || bairro || '');
   return texto.slice(0, 200);
 }
 

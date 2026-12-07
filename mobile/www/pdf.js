@@ -235,9 +235,12 @@ function pdfDoRecibo(recibo, { link = '', qr = null, logo = null } = {}) {
   // tempo. Os enderecos ficam na coluna da esquerda, e ganham uma linha a
   // mais para nao perder texto com a coluna mais estreita.
   const T = (typeof globalThis !== 'undefined' && globalThis.Trajeto) || null;
-  const CAIXA = { x: COL2 + 14, largura: R - COL2 - 14, altura: 112 };
+  // A faixa de baixo da caixa e da barra de escala: o traco e as marcas nao
+  // descem ate ela (no primeiro recibo de verdade, de 04/12/2026, a chegada
+  // caiu em cima do "5 km").
+  const CAIXA = { x: COL2 + 14, largura: R - COL2 - 14, altura: 112, faixa: 16 };
   const forma = T && d.trajeto
-    ? T.paraSvg(T.doRecibo(d.trajeto), { largura: CAIXA.largura, altura: CAIXA.altura, margem: 12 }) : null;
+    ? T.paraSvg(T.doRecibo(d.trajeto), { largura: CAIXA.largura, altura: CAIXA.altura - CAIXA.faixa, margem: 12 }) : null;
   const larguraDaParada = forma ? CAIXA.x - L - 16 : undefined;
   const parada = (rotulo, hora, endereco) => {
     y -= 24;
@@ -275,7 +278,7 @@ function pdfDoRecibo(recibo, { link = '', qr = null, logo = null } = {}) {
     // Barra de escala no canto de baixo, e a legenda sob a caixa.
     const escala = T.escalaDoDesenho(forma.metrosPorPixel, 60);
     if (escala) {
-      const ex = x0 + 6, ey = base + 6;
+      const ex = x0 + 6, ey = base + 5;
       linhas.push(`q 0.35 G 0.7 w ${n2(ex)} ${n2(ey + 3)} m ${n2(ex)} ${n2(ey)} l ${n2(ex + escala.pixels)} ${n2(ey)} l `
         + `${n2(ex + escala.pixels)} ${n2(ey + 3)} l S Q`);
       escrever(escala.texto, ex + escala.pixels + 4, ey - 1, { tam: 6.5 });

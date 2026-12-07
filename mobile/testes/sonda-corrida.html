@@ -3994,6 +3994,14 @@ window.addEventListener('load', async () => {
          && pdfComTrajeto.includes('Trajeto pelo GPS do motorista') && pdfComTrajeto.includes('O come'), pdfComTrajeto.slice(0, 80));
       const xsDoPdf = [...(/RG 1\.8 w 1 J 1 j ([^S]+) S Q/.exec(pdfComTrajeto) || ['', ''])[1].matchAll(/([\d.]+) ([\d.]+) [ml]/g)].map((m) => [Number(m[1]), Number(m[2])]);
       ok('no PDF, o caminho fica dentro da pagina, na coluna da direita', xsDoPdf.length >= 2 && xsDoPdf.every(([px, py]) => px >= 344 && px <= 539 && py > 200 && py < 700), JSON.stringify(xsDoPdf.slice(0, 4)));
+      const baseDaCaixa = Number((/q 0\.8 G 0\.6 w [\d.]+ [\d.]+ m [\d.]+ [\d.]+ l [\d.]+ ([\d.]+) l/.exec(pdfComTrajeto) || [0, NaN])[1]);
+      ok('no PDF, o caminho e as marcas nao descem ate a faixa da barra de escala', Number.isFinite(baseDaCaixa)
+         && xsDoPdf.every(([, py]) => py >= baseDaCaixa + 16 + 12 - 0.5), `${baseDaCaixa} ${JSON.stringify(xsDoPdf.map(([, py]) => py).sort((a, b) => a - b).slice(0, 2))}`);
+      ok('na tela do recibo, tambem nao: a barra de escala fica sozinha embaixo', (() => {
+        const ys = [...noRecibo.querySelector('.recibo-mapa-linha').getAttribute('d').matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+        const marca = noRecibo.querySelector('.recibo-mapa-chegada');
+        return ys.length >= 2 && Math.max(...ys) <= 134.5 && Number(marca.getAttribute('y')) + 10 <= 140 && !!noRecibo.querySelector('.recibo-mapa-escala');
+      })());
       ok('recibo sem trajeto: o PDF nao ganha caixa nem legenda', (() => {
         const semT = atob(pdfDoRecibo({ ...recibos[0], dados: { ...recibos[0].dados, trajeto: '' } }, { link: 'https://exemplo.invalid/recibo/X' }));
         return !semT.includes(' RG 1.8 w') && !semT.includes('Trajeto pelo GPS');
@@ -4142,6 +4150,13 @@ window.addEventListener('load', async () => {
       await abrirCorrida(); await espera(100);
       await encerrarEEsperar();
       ok('chegada: endereco sem rua nao troca o destino digitado', q('fim-destino').value === 'Aeroporto de Congonhas' && q('fim-chegada').hidden && !corrida().chegada, q('fim-chegada').textContent);
+      clicar('btn-sem-recibo'); await espera(300);
+      // Rodovia: o aparelho da a rua sem bairro. Vai a cidade junto.
+      window.__endereco = { thoroughfare: 'BR277', locality: 'Cascavel' };
+      inicio = corridaAntiga();
+      await abrirCorrida(); await espera(100);
+      await encerrarEEsperar();
+      ok('chegada: rua sem bairro (rodovia) leva a cidade', q('fim-destino').value === 'BR277 - Cascavel', q('fim-destino').value);
       clicar('btn-sem-recibo'); await espera(300);
       window.__endereco = null;
       // Sem internet para o nome da rua.

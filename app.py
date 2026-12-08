@@ -118,6 +118,11 @@ SITE_URL = "https://www.recibotaxi.com.br"
 # "São Paulo", e o painel deixa de ter dez grafias da mesma cidade. Os nomes
 # ficam em public/static/data/municipios/UF.json — o mesmo arquivo que o
 # formulário carrega para o filtro — e o servidor confere por aqui.
+#
+# Na Vercel o builder do Python deixa TUDO que está em public/ fora da função
+# (vai só para o CDN). Estes arquivos entram pelo "includeFiles" do vercel.json;
+# sem ele o open() abaixo não acha nada e o cadastro do site cai inteiro (foi o
+# que aconteceu até 2026-12-07: 500 em todo POST /cadastro do Brasil).
 UFS = {
     "AC": "Acre", "AL": "Alagoas", "AP": "Amapá", "AM": "Amazonas", "BA": "Bahia", "CE": "Ceará",
     "DF": "Distrito Federal", "ES": "Espírito Santo", "GO": "Goiás", "MA": "Maranhão", "MT": "Mato Grosso",
@@ -145,9 +150,20 @@ def municipios_da_uf(uf: str) -> dict[str, str]:
 
 
 def cidade_do_brasil(uf, cidade) -> tuple[str, str]:
-    """(UF, nome oficial) quando a cidade existe na UF; ("", "") quando não."""
+    """(UF, nome oficial) quando a cidade existe na UF; ("", "") quando não.
+
+    Se a lista não puder ser lida (arquivo fora da função, JSON quebrado), o
+    cadastro não pode cair por isso: vale a cidade como a pessoa digitou, com a
+    UF conferida, e o erro vai para o log. É a grafia livre de antes da lista —
+    pior para o painel, mas o motorista entra.
+    """
     uf = str(uf or "").strip().upper()
-    nome = municipios_da_uf(uf).get(sem_acento(str(cidade or "")))
+    try:
+        nome = municipios_da_uf(uf).get(sem_acento(str(cidade or "")))
+    except (OSError, ValueError) as exc:
+        app.logger.error("lista de municípios de %s indisponível, cidade aceita como digitada: %s", uf, exc)
+        digitada = " ".join(str(cidade or "").split())
+        return (uf, digitada) if digitada else ("", "")
     return (uf, nome) if nome else ("", "")
 
 

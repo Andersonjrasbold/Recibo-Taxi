@@ -14,6 +14,7 @@ rodar por acidente. Toda conta que ela cria usa o dominio @teste.invalid
 Sai com codigo 1 se algum teste falhar.
 """
 import base64
+import glob
 import hashlib
 import hmac as _hmac
 import io
@@ -3260,6 +3261,36 @@ check("cidade_do_brasil aceita sem acento e em qualquer caixa e devolve o nome o
       A.cidade_do_brasil("sp", "SAO PAULO") == ("SP", "São Paulo") and A.cidade_do_brasil("PR", " cascavel ") == ("PR", "Cascavel")
       and A.cidade_do_brasil("SP", "Cascavel") == ("", "") and A.cidade_do_brasil("XX", "São Paulo") == ("", "")
       and A.cidade_do_brasil("", "") == ("", "") and A.cidade_do_brasil(None, None) == ("", ""))
+# A Vercel deixa public/ FORA da funcao (vai so para o CDN): sem o includeFiles
+# do vercel.json o servidor nao acha a lista e o cadastro do site cai inteiro
+# (500 em todo POST /cadastro do Brasil ate 2026-12-07). Local o arquivo existe
+# sempre, entao so a conferencia do vercel.json pega essa regressao.
+_raiz_cc = os.path.dirname(os.path.abspath(A.__file__))
+with open(os.path.join(_raiz_cc, "vercel.json"), encoding="utf-8") as _arq_vj:
+    _builds_vj = json.load(_arq_vj)["builds"]
+_inc_vj = [(_b.get("config") or {}).get("includeFiles") or [] for _b in _builds_vj if _b.get("use") == "@vercel/python"]
+_inc_vj = [_p for _i in _inc_vj for _p in ([_i] if isinstance(_i, str) else _i)]
+_na_funcao = {os.path.abspath(_f) for _p in _inc_vj for _f in glob.glob(os.path.join(_raiz_cc, _p), recursive=True)}
+_fora_da_funcao = [f"{_u}.json" for _u in A.UFS
+                   if "public" in os.path.relpath(A.MUNICIPIOS_DIR, _raiz_cc).split(os.sep)
+                   and os.path.abspath(os.path.join(A.MUNICIPIOS_DIR, f"{_u}.json")) not in _na_funcao]
+check("municipios chegam a funcao da Vercel: fora de public/ ou no includeFiles do vercel.json",
+      not _fora_da_funcao, _fora_da_funcao[:3])
+# E, se mesmo assim a lista sumir, o cadastro nao pode cair: vale a cidade
+# digitada (a grafia livre de antes da lista), com a UF conferida.
+_dir_mun = A.MUNICIPIOS_DIR
+A.MUNICIPIOS_DIR = os.path.join(_dir_mun, "nao-existe")
+A.municipios_da_uf.cache_clear()
+try:
+    _sem_lista = (A.cidade_do_brasil("sp", "  sao   paulo "), A.cidade_do_brasil("XX", "São Paulo"),
+                  A.cidade_do_brasil("SP", "  "))
+finally:
+    A.MUNICIPIOS_DIR = _dir_mun
+    A.municipios_da_uf.cache_clear()
+check("sem a lista de municipios o cadastro nao cai: vale a cidade digitada, com a UF conferida",
+      _sem_lista == (("SP", "sao paulo"), ("", ""), ("", "")), _sem_lista)
+check("com a lista de volta, a cidade que nao e da UF continua recusada",
+      A.cidade_do_brasil("SP", "Cascavel") == ("", "") and A.cidade_do_brasil("pr", "cascavel") == ("PR", "Cascavel"))
 _base_cc = {"nome_completo": "Curto Silva", "uf": "SP", "cidade": "sao paulo"}
 check("canal do /baixar vai escondido no formulario, normalizado", 'name="canal" value="meta_taxista"' in _h_cc)
 check("canal fora do padrao nao entra no formulario",
